@@ -1,0 +1,766 @@
+const apiModels=globalThis.NkcolorApiModels;
+const {ApiClient}=globalThis.NkcolorApiClient;
+const {ObjectUrlStore,WorkerPool}=globalThis.NkcolorBrowserResources;
+const {KeyedList,AppStore}=globalThis.NkcolorBrowserState;
+const {ImageThumbnail,ThumbnailBlobLoader}=globalThis.NkcolorImageThumbnail;
+const {FrameCard,createScanModeAdapter,createEditModeAdapter,createPrecalModeAdapter}=globalThis.NkcolorFrameCard;
+const {CurveEditor,evaluateCurve,curveFunctionsEqual:sharedCurveFunctionsEqual}=globalThis.NkcolorCurveEditor;
+const {HistogramView,histogramValueAt:sharedHistogramValueAt}=globalThis.NkcolorHistogramView;
+const {RangeControl}=globalThis.NkcolorRangeControl;
+const {ScrubNumber}=globalThis.NkcolorScrubNumber;
+const {RectangleTool,createCropRectangleAdapter,createAnalysisRectangleAdapter}=globalThis.NkcolorRectangleTool;
+const {ImageViewport,transformedSize:viewportTransformedSize}=globalThis.NkcolorImageViewport;
+const {geometryMetadata:cropGeometryMetadata}=globalThis.NkcolorCropGeometry;
+const {PreferencesFeature,DEFAULTS:preferenceDefaults,DEFAULT_MODULES:moduleCatalog}=globalThis.NkcolorPreferencesFeature;
+const {HotkeysFeature,HOTKEY_CATALOG:hotkeyCatalog}=globalThis.NkcolorHotkeysFeature;
+const {ExportFeature}=globalThis.NkcolorExportFeature;
+const {PrecalibrationFeature}=globalThis.NkcolorPrecalibrationFeature;
+const {PrecalibrationClientRenderer}=globalThis.NkcolorPrecalibrationClient;
+const {BandingFeature}=globalThis.NkcolorBandingFeature;
+const {RollNegativeFeature}=globalThis.NkcolorRollNegativeFeature;
+const {RollAnalysisFeature}=globalThis.NkcolorRollAnalysisFeature;
+const {TestChartIdentifier}=globalThis.NkcolorTestChartIdentifier;
+const {ACTIVE_JOB_STATES:activeJobStates,SHARED_CONTROL_IDS:sharedScannerIds,ScanApplicationState,ScanFeature,formatEta,scanEta}=globalThis.NkcolorScanFeature;
+const {EditFeature,EditLifecycle}=globalThis.NkcolorEditFeature;
+const {EditPreviewFeature}=globalThis.NkcolorEditPreviewFeature;
+const {EditRenderFeature}=globalThis.NkcolorEditRenderFeature;
+const {ScanFrameListFeature,ScannerActivityView}=globalThis.NkcolorScanFramesFeature;
+const {ProjectFeature}=globalThis.NkcolorProjectFeature;
+const {SessionFeature}=globalThis.NkcolorSessionFeature;
+const {SessionDocumentSection}=globalThis.NkcolorSessionDocument;
+const {WorkspaceStateController}=globalThis.NkcolorWorkspaceState;
+const {FrameListCoordinator}=globalThis.NkcolorFrameListCoordinator;
+const {ApplicationStartupController}=globalThis.NkcolorApplicationStartup;
+const {ScanWorkspaceCoordinator}=globalThis.NkcolorScanWorkspace;
+const {EditWorkspaceCoordinator}=globalThis.NkcolorEditWorkspace;
+const {EditColorFeature}=globalThis.NkcolorEditColorFeature;
+const {SavedEditState,mergeDefaults:mergedDefaults}=globalThis.NkcolorSavedEditState;
+const {ShellFeature}=globalThis.NkcolorShellFeature;
+const {FrameLibraryFeature,ThumbnailPipeline}=globalThis.NkcolorFrameLibraryFeature;
+const {EditGeometryFeature}=globalThis.NkcolorEditGeometryFeature;
+const {EditPixelsFeature,createPixelMath}=globalThis.NkcolorEditPixelsFeature;
+const {EditViewportFeature}=globalThis.NkcolorEditViewportFeature;
+function $(id){return document.getElementById(id)}
+function svgElement(name,attributes={}){const item=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [key,value] of Object.entries(attributes))item.setAttribute(key,value);return item}
+const channels=['red','green','blue'];
+const clientBuild='2026-09-14-client-processing-3';
+const defaultScanQuarterTurns=apiModels.DEFAULT_SCAN_QUARTER_TURNS;
+const identity=()=>[[0,0],[1,1]];
+const hueIdentity=()=>[];
+const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],light:'tungsten',analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:false,enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:true,autocrop_buffer:0,debug_crop:false}});
+const sharedStateSchema=apiModels.SHARED_STATE_SCHEMA;
+let preferences=JSON.parse(JSON.stringify(preferenceDefaults));
+const scannerDefaults={device:'',scanFolder:'',namePrefix:'Scan (',startingIndex:'1',nameDigits:'3',nameSuffix:')',film:'negative',format:'',dpi:'4000',previewDpi:'500',overscan:'0',samples:'1',superfine:false,bandingCorrection:false,irDustRemoval:'during_scan',dustQuality:'normal',whiteBalance:'default',lockAe:false,meter:true,nikonMeter:true,focusMode:'default',focusX:'0.5',focusY:'0.5',focusPosition:'0',forceAutofocus:false,exposureR:'',exposureG:'',exposureB:'',lockPipeline:true,saveThumbnail:false,ejectAfterScan:false};
+function normalizedScanner(saved,schema=0){const legacy=saved||{};const result={...scannerDefaults,...legacy};if(!Object.hasOwn(legacy,'irDustRemoval')){const hasLegacy=['dustDriver','clean','infrared'].some(name=>Object.hasOwn(legacy,name));result.irDustRemoval=!hasLegacy||legacy.dustDriver==='nkscan'||legacy.dustDriver==='openice'||legacy.clean===true?'during_scan':legacy.infrared===true?'after_scan':'none'}if(Number(schema||0)<6)Object.assign(result,{film:'negative',whiteBalance:'default',irDustRemoval:'during_scan',meter:true,nikonMeter:true,focusMode:'default',lockPipeline:true,ejectAfterScan:false});for(const id of ['dustDriver','previewDust','infrared','clean','previewClean'])delete result[id];for(const id of ['dpi','previewDpi','overscan','samples','focusX','focusY','focusPosition'])if(result[id]===undefined||result[id]===null||result[id]==='')result[id]=scannerDefaults[id];return result}
+const state=editDefaults();
+const savedEditState=new SavedEditState({state,defaults:editDefaults,cleanGeometry,debugCrop:()=>$('geometrySection')?.open});
+const objectUrls=new ObjectUrlStore();
+let precalibrationDragActive=false;
+let scanFrames=[],libraryItems=[],directScanner=false,scannerConnected=false;
+let scanFeature=null;
+let scanApplicationState=null;
+let scanWorkspace=null;
+let scanRotationTarget=null;
+let editWorkspace=null;
+let editPreviewFeature=null;
+let editRenderFeature=null;
+let editColorFeature=null;
+let editGeometryFeature=null;
+let editPixelsFeature=null;
+let editViewportFeature=null;
+let bandingFeature=null;
+let rollNegativeFeature=null;
+let rollAnalysisFeature=null;
+let testChartIdentifier=null;
+let frameLists=null,scanFrameListFeature=null,frameLibraryFeature=null,scannerAddressDpi=4000;
+let exportFormats={tiff:true,png:true,jxl:false};
+let dustDrivers={off:{available:true},nkscan:{available:true}};
+let currentProjectPath='',followSession=new URLSearchParams(location.search).get('follow')!=='0';
+let projectFeature=null;
+const workspaceState=new WorkspaceStateController({components:{AppStore},initial:{project:{path:currentProjectPath,library:libraryItems},scannerJob:null,exportFormats,preferences},normalizePreferences:value=>mergedDefaults(preferenceDefaults,value)});
+const framingStripImage=new Image();let framingStripVersion='',framingStripLoading=false;
+const clientId=globalThis.crypto&&crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`;
+let imageOpenOperationId='';
+let shellFeature=null;
+let applicationStartup=null;
+function debugEvent(_event,_details={}){}
+function statusEvent(event,details={}){
+  try{
+    const body=apiModels.serializeDebugEventRequest({event,details,client_id:clientId});
+    void apiClient.request('/api/debug-log',body).catch(()=>{});
+  }catch{}
+}
+function recordPerformance(_name,_elapsedMs,_bytes=0){}
+const apiClient=new ApiClient({onWork:renderWorkActivity,onPerformance:recordPerformance});
+const thumbnailLoadLimit=Math.max(2,Math.min(6,Number(navigator.hardwareConcurrency)||4));
+const thumbnailPipeline=new ThumbnailPipeline({components:{ImageThumbnail,ThumbnailBlobLoader,ObjectUrlStore},concurrency:thumbnailLoadLimit,maxEntries:Number.MAX_SAFE_INTEGER,maxBytes:Number.MAX_SAFE_INTEGER,loadBlob:async(url,{signal})=>(await apiClient.request(url,undefined,{signal})).blob()});
+let forceClientProcessing=false;try{forceClientProcessing=localStorage.getItem('nkcolor-force-client-processing')==='1'}catch{}
+const precalibrationClientRenderer=new PrecalibrationClientRenderer({components:{WorkerPool},workerCount:thumbnailLoadLimit,createWorker:()=>new Worker('/static/precal-worker.js'),request:api,serializers:{source:apiModels.serializeClientPrecalSourceRequest,model:apiModels.serializeClientPrecalModelRequest,capture:apiModels.serializeCaptureIdRequest,reference:apiModels.serializeClientPrecalReferenceRequest},cleanGeometry,defaultOutput:editDefaults().output,factories:{createCanvas:()=>document.createElement('canvas'),createImageData:(data,width,height)=>new ImageData(data,width,height)},storage:localStorage,clientBuild,status:value=>{$('clientProcessingStatus').textContent=value},report:rows=>globalThis.NkcolorPreferencesFeature.renderPerformanceReadout($('clientProcessingReadout'),rows),forceClient:forceClientProcessing});
+function loadThumbnail(image,url){return thumbnailPipeline.load(image,url)}
+function releaseThumbnail(image){thumbnailPipeline.release(image)}
+function clientPrecalEdit(item){const saved=savedEditState.complete(savedEditState.read(savedEditState.keyFor(item)));return{...saved,curves:JSON.parse(JSON.stringify(state.curves)),matrix:JSON.parse(JSON.stringify(state.matrix)),light:state.light||'tungsten',density_bounds:precalibrationFeature?.densityBounds||null}}
+let initialClientPrecalibrationEnabled=true;try{initialClientPrecalibrationEnabled=localStorage.getItem('nkcolor-client-precalibration')!=='0'}catch{}
+function renderWorkActivity(work={}){shellFeature?.renderWork(work)}
+let sessionFeature=null;
+let lastSharedLibrary='',lastSharedJob='';
+const sharedSectionIds=['preCalibration','geometrySection','colorSection','toneCurveSection','colorBalanceSection','colorGradingSection'];
+
+function cleanGeometry(geometry){const result=apiModels.serializeGeometry(geometry);delete result.debug_crop;return result}
+function scannerSnapshot(){if(scanFeature)return scanFeature.snapshot();const scanner={};for(const id of sharedScannerIds){const element=$(id);if(element)scanner[id]=element.type==='checkbox'?element.checked:element.value}return scanner}
+function publishProjectSection(){workspaceState.setProject({path:currentProjectPath,library:libraryItems})}
+function publishScannerSection(job=null){workspaceState.setScannerJob(job)}
+function publishAppSections(job=null){publishProjectSection();publishScannerSection(job);workspaceState.setExportFormats(exportFormats);workspaceState.setPreferences(preferences)}
+function scheduleSharedState(){return sessionFeature?.scheduleSave()||false}
+function syncRenderActivity(activity){if(!activity)return;if(activity.state==='running'){const percent=Number.isFinite(activity.progress)?` · ${Math.round(activity.progress*100)}%`:'';if(String(activity.phase).startsWith('Export'))$('exportStatus').textContent=`${activity.phase}${percent}`;showViewerProcessing(true,`${activity.phase}${percent}`);setRenderStatus(`${activity.phase}${percent}`)}else if(!document.body.classList.contains('busy'))showViewerProcessing(false)}
+async function pushSharedState(){const saved=await sessionFeature.saveNow();if(saved)renderFrameLists();return saved}
+function syncEditorControls(){return editWorkspace?.syncControls()}
+function editSelectionSnapshot(){return editWorkspace?.selectionSnapshot()||{version:0,active:false,pending:false,targetId:null}}
+function editPreviewSnapshot(){return editPreviewFeature?.viewSnapshot()||{resolution:'fast',sourceMode:'rendered',rawActive:false}}
+function editGeometrySnapshot(){return editGeometryFeature?.interactionSnapshot()||{hasCurrentDraft:false,activeGesture:false,levelMode:false}}
+function editorIsAvailable(){return editWorkspace?.available||false}
+function activeCapture(){return editWorkspace?.activeId||null}
+function currentCropGeometry(){return editWorkspace?.cropGeometry||null}
+function cropEditIsActive(){return editWorkspace?.cropEditing||false}
+function writeApplicationRuntime(patch){if('scanFrames' in patch)scanFrames=patch.scanFrames;if('directScanner' in patch)directScanner=patch.directScanner;if('scannerConnected' in patch)scannerConnected=patch.scannerConnected;if('exportFormats' in patch)exportFormats=patch.exportFormats;if('currentProjectPath' in patch)throw new Error('Only applyOpenFolder sets the open folder.');if('libraryItems' in patch)libraryItems=patch.libraryItems;if('libraryItems' in patch){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}if('dustDrivers' in patch)dustDrivers=patch.dustDrivers;const editPatch={};if('libraryItems' in patch)editPatch.libraryItems=patch.libraryItems;if('activeCaptureId' in patch)editPatch.activeId=patch.activeCaptureId;if('editorAvailable' in patch)editPatch.available=patch.editorAvailable;if('exactNikonAvailable' in patch)editPatch.exactNikonAvailable=patch.exactNikonAvailable;if('sourceQuarterTurns' in patch)editPatch.sourceQuarterTurns=patch.sourceQuarterTurns;if('cropGeometry' in patch)editPatch.cropGeometry=patch.cropGeometry;if('cropEditing' in patch)editPatch.cropEditing=patch.cropEditing;if(Object.keys(editPatch).length)editWorkspace?.hydrate(editPatch,{render:false});if('activeCaptureId' in patch)rollAnalysisFeature?.setActive()}
+function frameQuarterTurns(item){const value=Number(item?.quarterTurns);return Number.isFinite(value)?((Math.round(value)%4)+4)%4:defaultScanQuarterTurns}
+function formatFrameOffset(value){const mm=(Number(value)||0)*25.4/scannerAddressDpi;return (Math.abs(mm)<.005?0:mm).toFixed(2)}
+function parseFrameOffset(value){return Math.round((Number(value)||0)*scannerAddressDpi/25.4)}
+function scanIndexValue(value,fallback=1){const number=Number(value);return Number.isFinite(number)&&number>=0?Math.trunc(number):fallback}
+function normalizeFrame(item){return{...item,scanIndex:Math.max(0,Math.trunc(Number(item.scanIndex ?? item.scan_index ?? item.frame) || 0)),autoOffset:0,offset:Number(item.offset)||0,quarterTurns:frameQuarterTurns(item)}}
+function frameAdjustmentLimits(item){const rect=item.rect||[],bounds=item.thumbnailBounds||[];if(rect.length!==4)return[-Infinity,Infinity];const low=bounds.length===4?Number(bounds[0]):0,high=bounds.length===4?Number(bounds[2]):Infinity,extent=Array.isArray(item.thumbnailFrame)&&item.thumbnailFrame.length===3?Number(item.thumbnailFrame[2]):Number(rect[2])-Number(rect[0]);return[low-Number(rect[0]),high-Number(rect[0])-extent]}
+function clampFrameAdjustment(item,value){const [low,high]=frameAdjustmentLimits(item);return Math.round(Math.max(low,Math.min(high,Number(value)||0)))}
+function adjustedFrameRect(item){if(!Array.isArray(item.rect)||item.rect.length!==4)return item.rect;const shift=clampFrameAdjustment(item,item.offset),[top,left,bottom,right]=item.rect.map(Number);return[top+shift,left,bottom+shift,right]}
+function mergeSharedFrames(saved){
+  const localFrames=new Map(scanFrames.map(item=>[item.frame,item]));
+  let reused=0,created=0;
+  const merged=saved.map(raw=>{
+    const incoming=normalizeFrame(raw),existing=localFrames.get(incoming.frame);
+    if(!existing){created++;return{...incoming,queued:true}}
+    const queued=existing.queued;
+    for(const key of Object.keys(existing))if(key!=='queued'&&!(key in incoming))delete existing[key];
+    Object.assign(existing,incoming);
+    existing.queued=queued;
+    reused++;
+    return existing;
+  });
+  debugEvent('frame-list.reconcile',{reused,created,frame_count:merged.length,queued_count:merged.filter(item=>item.queued).length});
+  return merged;
+}
+function clearEditorState(){return editWorkspace?.clear()}
+async function observeSessionEnvelope(envelope){
+  const project=applyOpenFolder(envelope.project_path,envelope.project_generation);
+  let libraryChanged=false;
+  if(project&&Array.isArray(envelope.library)){const encoded=JSON.stringify(envelope.library);if(encoded!==lastSharedLibrary){lastSharedLibrary=encoded;libraryItems=envelope.library;libraryChanged=true}}
+  let jobChanged=false;
+  if(envelope.job){const encoded=JSON.stringify(envelope.job);if(encoded!==lastSharedJob){lastSharedJob=encoded;syncJob(envelope.job);jobChanged=true}}
+  if(libraryChanged){projectFeature?.setProject(currentProjectPath,libraryItems);workspaceState.setProject({path:currentProjectPath,library:libraryItems});editWorkspace?.update({libraryItems},{render:false})}if(libraryChanged&&!jobChanged)renderFrameLists();
+  const selection=editSelectionSnapshot();
+  // Follow only a selection newer than every one this page has seen. An
+  // answer that left the server before this page's own selection names the
+  // image the page left (user report, 2026-10-30). The selection is not
+  // awaited: the shared state is still being applied, and edits made while
+  // the image opens must be saved.
+  const newerSelection=noteActiveSerial(envelope.active_serial);
+  if(project&&followSession&&newerSelection&&!selection.active&&envelope.active_capture_id&&envelope.active_capture_id!==activeCapture()){const item=libraryItems.find(entry=>entry.id===envelope.active_capture_id);if(item)void selectLibraryItem(item,false)}
+  else if(project&&!envelope.active_capture_id&&activeCapture()&&!libraryItems.some(item=>item.id===activeCapture())){clearEditorState();renderFrameLists(true)}
+  publishProjectSection();publishScannerSection(envelope.job||null);
+}
+async function applySharedState(envelope){return sessionFeature.apply(envelope)}
+// The largest selection count of this server that the page has seen.
+let knownActiveSerial=-1;
+function noteActiveSerial(value){const serial=Number(value);if(!Number.isFinite(serial)||serial<=knownActiveSerial)return false;knownActiveSerial=serial;return true}
+
+function api(path,body,options){return apiClient.request(path,body,options)}
+function showViewerProcessing(show,message='Processing image…'){$('viewerProcessing').title=message;$('viewerProcessing').setAttribute('aria-label',message);$('viewerProcessing').classList.toggle('hidden',!show)}
+// A folder open takes time. Every poll during it still answers with the old
+// folder, and a poll that started before it can land after it. Both would put
+// the old folder back in the header. Count the open, and keep the generation
+// the server gave, so a late answer about an older folder is ignored.
+let projectOpensPending=0,appliedProjectGeneration=-1;
+function followsProject(envelope){
+  if(projectOpensPending>0)return false;
+  const generation=Number(envelope?.project_generation);
+  if(!Number.isFinite(generation))return true;
+  if(generation<appliedProjectGeneration)return false;
+  appliedProjectGeneration=generation;
+  return true;
+}
+// The one writer of the open folder from a server answer (status or shared
+// state). A finished Open Folder sets it in handleProjectFeature. Nothing else
+// may: a scanner job's folder is where that job writes, not the open folder.
+function applyOpenFolder(path,generation){
+  if(!followsProject({project_generation:generation}))return false;
+  if(path&&String(path)!==currentProjectPath){currentProjectPath=String(path);projectFeature?.setProject(currentProjectPath,libraryItems);rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}
+  return true;
+}
+// One reader for scanner work that an Open Folder must report. Active and
+// queued scans keep the folder they were queued for.
+function scannerHoldState(){
+  const job=workspaceState.getScannerJob();
+  if(!job)return null;
+  const items=Array.isArray(job.items)?job.items:[];
+  const held=items.filter(item=>activeJobStates.includes(String(item?.state||'')));
+  const busy=activeJobStates.includes(String(job.state||'idle'));
+  if(!busy&&!held.length)return null;
+  const folders=Array.isArray(job.scan_folders)
+    ? job.scan_folders.map(String).filter(Boolean) : [];
+  return {frames:held.length,folders};
+}
+function handleProjectFeature(type,detail){
+  if(type==='opening'){projectOpensPending+=1;editWorkspace?.clear('Opening folder…');return}
+  if(type==='error'){projectOpensPending=Math.max(0,projectOpensPending-1);return}
+  if(type!=='opened')return;
+  if(detail.mode!=='export')projectOpensPending=Math.max(0,projectOpensPending-1);
+  if(detail.mode==='export')return;
+  if(Number.isFinite(detail.generation))appliedProjectGeneration=detail.generation;
+  workspaceState.setProject({path:detail.path,library:detail.library||[]});
+  ({path:currentProjectPath,library:libraryItems}=workspaceState.getProject());
+  lastSharedLibrary=JSON.stringify(libraryItems);
+  editWorkspace?.update({available:false,activeId:null,libraryItems},{render:false});
+  renderFrameLists(true);
+}
+projectFeature=new ProjectFeature({
+  elements:{fileMenuButton:$('fileMenuButton'),fileMenu:$('fileMenu'),openFolderButton:$('openFolderButton'),scanFolderBrowse:$('scanFolderBrowse'),exportFolderBrowse:$('exportFolderBrowse'),dialog:$('folderDialog'),title:$('folderDialogTitle'),path:$('folderPath'),up:$('folderUp'),go:$('folderGo'),places:$('folderPlaces'),breadcrumbs:$('folderBreadcrumbs'),list:$('folderList'),newFolderName:$('newFolderName'),createFolder:$('createFolder'),chooseFolder:$('chooseFolder'),scanFolder:$('scanFolder'),exportFolder:$('exportFolder'),connection:$('connection'),projectName:$('projectName'),emptyPreview:$('emptyPreview'),viewerProcessing:$('viewerProcessing')},
+  request:api,
+  serializers:{openFolder:apiModels.serializeFolderOpenRequest,createFolder:apiModels.serializeFolderCreateRequest},
+  readStartPath:()=>workspaceState.getProject().path,
+  scannerHold:scannerHoldState,
+  notify:handleProjectFeature,
+}).bind();
+const preferencesFeature=new PreferencesFeature({
+  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),colorSection:$('colorSection'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[document.querySelector('[data-control-module="histogram"]'),$('geometrySection'),$('colorSection'),document.querySelector('[data-control-module="output"]')]},
+  defaults:preferenceDefaults,
+  modules:moduleCatalog,
+  quickActionSpecs:[
+    {id:'rotate-ccw',glyph:'rotateLeft',title:'Rotate counterclockwise',run:()=>{quarterTurnGeometry('ccw');if(!$('geometrySection').open)finishGeometryEdits()}},
+    {id:'rotate-cw',glyph:'rotateRight',title:'Rotate clockwise',run:()=>{quarterTurnGeometry('cw');if(!$('geometrySection').open)finishGeometryEdits()}},
+    {id:'auto-black',label:'Auto black',title:'Set all channel black points from the active crop',run:()=>editColorFeature?.autoToneEndpoint('black')},
+  ],
+  isAvailable:editorIsAvailable,
+  onSave:saved=>{workspaceState.setPreferences(saved);preferences=workspaceState.getPreferences();hotkeysFeature?.apply(preferences);applyOpenZoomMode();scheduleSharedState();if(editorIsAvailable()){editPixelsFeature?.invalidateBase();loadFullPreview(false,true)}},
+});
+function openZoomMode(){return workspaceState.getPreferences().openZoom==='fit'?'fit':'fit-buffer'}
+function applyOpenZoomMode(){
+  if(!editViewportFeature)return false;
+  const mode=editViewportFeature.zoomMode;
+  if(mode!=='fit'&&mode!=='fit-buffer')return false;
+  editViewportFeature.setZoomMode(openZoomMode());
+  editViewportFeature.relayout();
+  return true;
+}
+function cycleViewerBackground(){
+  const order=['black','dark','middle','white'],current=editViewportFeature?.background||'black';
+  editViewportFeature?.setBackground(order[(order.indexOf(current)+1)%order.length]);
+}
+function selectToneCurveChannel(channel){
+  const select=$('toneCurveChannel');
+  if(!select)return false;
+  select.value=channel;
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+  return true;
+}
+const hotkeysFeature=new HotkeysFeature({
+  target:globalThis,
+  catalog:hotkeyCatalog,
+  contexts:{
+    edit:()=>shellFeature?.activeTab==='edit'&&editorIsAvailable(),
+    color:()=>shellFeature?.activeTab==='edit'&&editorIsAvailable()&&Boolean($('colorSection')?.open),
+  },
+  actions:[
+    {id:'tab-scan',run:()=>void shellFeature?.activate('scan')},
+    {id:'tab-precalibration',run:()=>void shellFeature?.activate('precalibration')},
+    {id:'tab-edit',run:()=>void shellFeature?.activate('edit')},
+    {id:'tab-export',run:()=>void shellFeature?.activate('export')},
+    {id:'crop-rotate',run:()=>{const section=$('geometrySection');if(section)section.open=!section.open}},
+    {id:'zoom-fit',run:()=>editViewportFeature?.fit()},
+    {id:'zoom-100',run:()=>setZoom(1)},
+    {id:'full-detail',run:()=>void editPreviewFeature?.toggleDetail()},
+    {id:'raw-negative',run:()=>void editPreviewFeature?.toggleRaw()},
+    {id:'highlight-recovery',run:()=>$('highlightRecovery')?.click()},
+    {id:'background-cycle',run:cycleViewerBackground},
+    {id:'curve-rgb',run:()=>selectToneCurveChannel('master')},
+    {id:'curve-red',run:()=>selectToneCurveChannel('red')},
+    {id:'curve-green',run:()=>selectToneCurveChannel('green')},
+    {id:'curve-blue',run:()=>selectToneCurveChannel('blue')},
+  ],
+});
+hotkeysFeature.bind();
+const forceClientProcessingControl=$('forceClientProcessing');
+forceClientProcessingControl.checked=forceClientProcessing;
+forceClientProcessingControl.addEventListener('change',()=>{
+  forceClientProcessing=forceClientProcessingControl.checked;
+  try{localStorage.setItem('nkcolor-force-client-processing',forceClientProcessing?'1':'0')}catch{}
+  precalibrationClientRenderer.setForceClient(forceClientProcessing);
+  editPixelsFeature?.invalidateBase();
+  renderFrameLists(true);
+  if(editorIsAvailable())void rebuildNikon();
+});
+function setRenderStatus(message){$('renderStatus').textContent=message}
+function curveIsIdentity(points){return points.length>=2&&points[0][0]===0&&points[0][1]===0&&points.at(-1)[0]===1&&points.at(-1)[1]===1&&points.every(point=>Math.abs(point[0]-point[1])<1e-12)}
+const {hueCurveIsIdentity}=globalThis.NkcolorHueCurve;
+function editPayload(quality='display',original=false){return editWorkspace?.payload(quality,original)}
+function queueRender(quality='draft',original=false){return editWorkspace?.queueRender(quality,original)||false}
+function loadFullPreview(original=false,preserveView=true){return editWorkspace?.loadFullPreview(original,preserveView)}
+function settled(){return editWorkspace?.settle()}
+async function refreshClientEditorBase(original=false){
+  const item=libraryItems.find(entry=>entry.id===activeCapture());
+  const edit=editPayload('display',original);
+  if(!precalibrationClientRenderer.editorEligible(item,edit))return false;
+  try{
+    const result=await precalibrationClientRenderer.renderEditor(item,edit);
+    if(!result||result.serverFallback)return false;
+    editPixelsFeature.acceptClientBase(result,editPixelsFeature.baseKeyFor(edit,original));
+    editPixelsFeature.renderLive();
+    $('emptyPreview').style.display='none';
+    $('viewLabel').textContent=original?'Original Nikon output':'Edited Nikon output';
+    $('timing').textContent=`browser · Nikon ${result.modelMs.toFixed(1)} ms · pixels ${result.renderMs.toFixed(1)} ms`;
+    setRenderStatus('Browser preview is ready.');
+    updateActiveThumbnail();
+    renderFrameLists();
+    return true;
+  }catch(error){setRenderStatus(error.message);return false}
+}
+async function loadSettledEditorPreview(){
+  const item=libraryItems.find(entry=>entry.id===activeCapture());
+  const edit=editPayload('display',false);
+  if(precalibrationClientRenderer.editorEligible(item,edit)){
+    try{
+      if(await editPixelsFeature.ensureBase(false)){
+        editPixelsFeature.renderLive();
+        updateActiveThumbnail();
+        renderFrameLists();
+        return true;
+      }
+    }catch(error){setRenderStatus(error.message)}
+  }
+  return loadFullPreview(false);
+}
+async function rebuildNikon(){
+  if(!$('mainLayout').classList.contains('precalibration-mode')&&await refreshClientEditorBase(false))return true;
+  return editWorkspace?.requestNikonRebuild();
+}
+
+function displayedGeometry(){return editWorkspace?.displayedGeometry()||state.geometry}
+function transformedSize(width,height,geometry=state.geometry){return viewportTransformedSize(width,height,geometry)}
+function sourceDetail(width,height,geometry=displayedGeometry()){
+  const shape=currentCropGeometry()?.output_shape;
+  if(!Array.isArray(shape)||shape.length<2)return 1;
+  const full=Number(shape[1]),[outputWidth]=transformedSize(Number(width)||0,Number(height)||0,geometry);
+  if(!Number.isFinite(full)||full<=0||!Number.isFinite(outputWidth)||outputWidth<=0)return 1;
+  const ratio=full/outputWidth;
+  return ratio>1.002?ratio:1;
+}
+function cropOutputSize(geometry=state.geometry){const image=$('preview'),source=editViewportFeature?.source;return transformedSize(source?.width||image.naturalWidth,source?.height||image.naturalHeight,geometry)}
+editViewportFeature=new EditViewportFeature({elements:{viewer:$('viewer'),stage:$('imageStage'),frame:$('imageFrame'),preview:$('preview'),liveLayer:$('livePreview'),zoomValue:$('zoomValue'),zoomOut:$('zoomOut'),zoomIn:$('zoomIn'),zoomButtons:document.querySelectorAll('[data-zoom]'),backgroundButtons:document.querySelectorAll('[data-background]'),showOriginal:$('showOriginal')},components:{ImageViewport},services:{displayedGeometry,cropGeometry:currentCropGeometry,sourceDetail,sourceMode:()=>editPreviewSnapshot().sourceMode,imageIdentity:activeCapture,cropEditing:cropEditIsActive,gestureBlocked:()=>{const snapshot=editGeometrySnapshot();return snapshot.activeGesture||snapshot.levelMode},isAvailable:editorIsAvailable,scheduleState:scheduleSharedState,redrawGuides:()=>drawGuides(),showOriginal:()=>editWorkspace?.loadFullPreview(true),restoreSettled:settled}});
+function layoutImage(){return editViewportFeature.layout()}
+function centerImage(){return editViewportFeature.center()}
+function relayoutImage(){return editViewportFeature.relayout()}
+function setZoom(value,anchorX=null,anchorY=null){return editViewportFeature.setZoom(value,anchorX,anchorY)}
+editPreviewFeature=new EditPreviewFeature({
+  elements:{image:$('preview'),fullDetail:$('fullDetail'),rawNegative:$('rawNegative')},
+  viewport:editViewportFeature,
+  objectUrls,
+  services:{
+    isAvailable:editorIsAvailable,
+    activeId:activeCapture,
+    loadPreview:async({original,resolution,signal})=>{
+      const item=libraryItems.find(entry=>entry.id===activeCapture()),edit=editPayload('display',original);
+      edit.operation_id=imageOpenOperationId;
+      const requestGeometry=()=>api('/api/geometry',apiModels.serializeGeometry(state.geometry),{signal});
+      let geometryRequest=null;
+      if(!original&&resolution!=='full'&&precalibrationClientRenderer.editorEligible(item,edit)){
+        statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'browser',resolution});
+        geometryRequest=requestGeometry();
+        try{
+          statusEvent('image.preview.browser',{stage:'browser-source-start',operation_id:imageOpenOperationId,capture_id:item?.id||null});
+          const ready=await editPixelsFeature.ensureBase(original);
+          statusEvent('image.preview.browser',{stage:'browser-source-done',operation_id:imageOpenOperationId,capture_id:item?.id||null,ready:Boolean(ready)});
+          if(ready){
+            editPixelsFeature.renderLive();
+            const geometry=await geometryRequest,canvas=$('livePreview');
+            return{client:true,width:canvas.width,height:canvas.height,geometry};
+          }
+        }catch(error){if(signal.aborted)throw error}
+      }
+      statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'server',resolution});
+      const [response,geometry]=await Promise.all([api('/api/crop-source.jpg',apiModels.serializeRenderRequest(edit),{signal}),geometryRequest||requestGeometry()]);
+      statusEvent('image.preview.browser',{stage:'headers-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,status:response.status});
+      const bodyStarted=performance.now(),blob=await response.blob();recordPerformance('editor preview body',performance.now()-bodyStarted,blob.size);statusEvent('image.preview.browser',{stage:'body-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,bytes:blob.size});return{blob,geometry,renderMs:response.headers.get('X-Nkcolor-Render-Ms'),serverTiming:response.headers.get('Server-Timing')||''}
+    },
+    loadRaw:async({signal})=>{const response=await api('/api/raw-negative.jpg',apiModels.serializeEmptyJsonRequest({}),{signal});return{blob:await response.blob(),captureId:response.headers.get('X-Nkcolor-Capture-Id')}},
+    sourceFor:({result,image})=>{const cropGeometry=currentCropGeometry(),width=result.client?result.width:image.naturalWidth,height=result.client?result.height:image.naturalHeight,geometry=displayedGeometry();return{width,height,mode:'source',geometry,detail:sourceDetail(width,height,geometry),crop:!cropEditIsActive()&&cropGeometry?.real_crop?cropGeometry.real_crop:[0,0,1,1]}},
+    acceptGeometry:geometry=>editWorkspace?.acceptPreviewGeometry(geometry),
+    invalidateBase:()=>editPixelsFeature.invalidateBase(),
+    updateThumbnail:updateActiveThumbnail,
+    renderFrames:renderFrameLists,
+    queueHistogram:({original=false,captureId=null,path='unknown'}={})=>{
+      statusEvent('image.preview.browser',{stage:'histogram-start',operation_id:imageOpenOperationId,capture_id:captureId,path});
+      return editPixelsFeature.prepareHistograms(original).then(ready=>{
+        statusEvent('image.preview.browser',{stage:ready?'histogram-ready':'histogram-stale',operation_id:imageOpenOperationId,capture_id:captureId,path});
+        return ready;
+      }).catch(error=>{
+        statusEvent('image.preview.browser',{stage:'histogram-failed',operation_id:imageOpenOperationId,capture_id:captureId,path,error:error instanceof Error?error.message:String(error)});
+        return false;
+      });
+    },
+    setBusy:value=>document.body.classList.toggle('busy',value),
+    setProcessing:showViewerProcessing,
+    setStatus:setRenderStatus,
+    setLabel:value=>{$('emptyPreview').style.display='none';$('viewLabel').textContent=value},
+    setTiming:value=>{$('timing').textContent=value},
+    setLive:value=>$('imageFrame').classList.toggle('live',value),
+    scheduleState:scheduleSharedState,
+    recordTiming:recordPerformance,
+    operationId:()=>imageOpenOperationId,
+    report:statusEvent,
+  },
+});
+editPreviewFeature.bind();
+editRenderFeature=new EditRenderFeature({
+  elements:{body:document.body,liveCanvas:$('livePreview'),imageFrame:$('imageFrame'),emptyPreview:$('emptyPreview'),viewLabel:$('viewLabel'),timing:$('timing')},
+  objectUrls,
+  services:{
+    isAvailable:editorIsAvailable,
+    activeId:activeCapture,
+    clearRaw:()=>editPreviewFeature.clearRaw(),
+    payloadFor:editPayload,
+    serializePayload:apiModels.serializeRenderRequest,
+    requestRender:(payload,{signal}={})=>api('/api/render',payload,{signal}),
+    setCropGeometry:geometry=>editWorkspace?.acceptPreviewGeometry(geometry),
+    publishDisplay:blob=>editPreviewFeature.publishRendered(blob),
+    setCropEditing:value=>editWorkspace?.setCropEditing(value),
+    setStatus:setRenderStatus,
+    recordPerformance,
+    createImage:()=>new Image(),
+  },
+});
+
+function evaluate(points,x){return evaluateCurve(points,x)}
+function curveFunctionsEqual(first,second){return sharedCurveFunctionsEqual(first,second)}
+const editPixelMath=createPixelMath({evaluate,curveIsIdentity,hueCurveIsIdentity});
+editPixelsFeature=new EditPixelsFeature({
+  elements:{liveCanvas:$('livePreview'),liveContainer:$('imageFrame')},
+  objectUrls,
+  curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
+  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async payload=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload);return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance},
+});
+editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
+const hslFeature=new NkcolorEditHslFeature.HslFeature({elements:{parts:$('hslParts')},services:{readOutput:()=>state.output,syncControls:()=>editColorFeature?.sync()}});
+const outputSliders=[['brightness','brightness'],['contrast','contrast'],['balanceRed','balance',0],['balanceGreen','balance',1],['balanceBlue','balance',2],['temperature','temperature'],['luminance','luminance'],['saturation','saturation'],['vibrance','vibrance'],['hue','hue']].map(([id,key,index])=>({input:$(id),output:$(`${id}Value`),read:()=>100*(index===undefined?state.output[key]:state.output[key][index]),write:value=>{if(index===undefined)state.output[key]=value/100;else state.output[key][index]=value/100}})).concat([...document.querySelectorAll('.hsl-color-slider')].map(input=>({input,output:$(`${input.id}Value`),read:()=>hslFeature.read(input.dataset.hslColor),write:value=>hslFeature.write(input.dataset.hslColor,value)})));
+editColorFeature=new EditColorFeature({
+  elements:{sidebar:$('editPanel'),overviewCanvas:$('histogramCombined'),shadowClipping:$('shadowClipping'),highlightClipping:$('highlightClipping'),histogramModeToggle:$('histogramModeToggle'),tone:{plot:$('toneCurvePlot'),line:$('toneCurveLine'),handles:$('toneHandles'),histogram:$('toneHistogram'),channel:$('toneCurveChannel'),axisHandles:$('toneAxisHandles'),midpoint:$('toneMidpointHandle'),pixelProbe:$('tonePixelProbe'),reset:$('toneResetCurve'),resetAll:$('toneResetAll'),autoBlack:$('autoBlack'),autoWhite:$('autoWhite'),autoBoth:$('autoBlackWhite')},lch:{plot:$('lchCurvePlot'),line:$('lchCurveLine'),handles:$('lchCurveHandles'),histogram:$('lchHistogram'),reference:$('lchReference'),channel:$('lchCurveChannel'),reset:$('lchResetCurve'),resetAll:$('lchResetAll'),grid:$('lchGrid'),hueBackground:$('lchHueBackground'),hueParts:$('lchHueParts'),hueReadout:$('lchHueReadout'),hueInput:$('lchHueInput'),hueOutput:$('lchHueOutput')},sliders:outputSliders,gradingWheels:[...document.querySelectorAll('.grading-wheel')],gradeNumbers:[...document.querySelectorAll('.grade-number')],exactModeStatus:$('exactModeStatus'),cms:$('cms'),cmsControl:$('cmsControl'),highlightRecovery:$('highlightRecovery'),infraredDust:$('editorDustRemoval'),infraredDustControl:$('editorDustRemovalControl'),infraredDustHelp:$('editorDustRemovalHelp'),enhancementRoc:$('enhancementRoc'),enhancementRocValue:$('enhancementRocValue'),enhancementGem:$('enhancementGem'),enhancementGemValue:$('enhancementGemValue'),enhancementDeeEnabled:$('enhancementDeeEnabled'),enhancementDeeControls:$('enhancementDeeControls'),enhancementDeeShadow:$('enhancementDeeShadow'),enhancementDeeShadowValue:$('enhancementDeeShadowValue'),enhancementDeeHighlight:$('enhancementDeeHighlight'),enhancementDeeHighlightValue:$('enhancementDeeHighlightValue'),enhancementDeeThreshold:$('enhancementDeeThreshold'),enhancementDeeThresholdValue:$('enhancementDeeThresholdValue'),resetAll:$('resetAll'),histogramReadout:$('histogramReadout')},
+  state,
+  components:{CurveEditor,HistogramView,RangeControl,ScrubNumber},
+  curves:{evaluate,toneValue:editPixelMath.toneCurveValue,toneMidpoint:editPixelMath.toneMidpointInput,toneGamma:editPixelMath.toneGammaForMidpoint,hueShift:editPixelMath.hueCurveShift,hueColor:globalThis.NkcolorHueCurve.backgroundColor,equal:curveFunctionsEqual,identity,hueIdentity},
+  pixels:{analyze:pixels=>editPixelMath.analyze(pixels,state.output)},
+  readCropPixels:()=>editPixelsFeature.cropPixels(),
+  lifecycle:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,queueLive:()=>editPixelsFeature.queueLive(),loadSettledPreview:loadSettledEditorPreview,queueHistograms:()=>editPixelsFeature.queueHistograms(),markNikonRebuild:()=>editWorkspace?.markNikonRebuild(),reload:()=>location.reload()},
+  exact:{available:()=>editWorkspace?.exactNikonAvailable||false},
+  callbacks:{synced:()=>hslFeature.sync()},
+}).bind();
+
+function committedGeometry(key){return editWorkspace?.committedGeometry(key)||savedEditState.geometry(key)}
+async function commitGeometryChanges(options){return editWorkspace?.commitGeometryChanges(options)}
+editGeometryFeature=new EditGeometryFeature({
+  state,
+  elements:{sidebar:$('editPanel'),section:$('geometrySection'),viewer:$('viewer'),overlay:$('levelOverlay'),autocrop:$('autocrop'),autocropBuffer:$('autocropBuffer'),rotationValue:$('rotationValue'),rotationDown:$('rotationDown'),rotationUp:$('rotationUp'),rotateCcw:$('rotateCcw'),rotateCw:$('rotateCw'),flipHorizontal:$('flipHorizontal'),flipVertical:$('flipVertical'),guidedLevel:$('guidedLevel'),applyLevel:$('applyLevel'),levelStatus:$('levelStatus'),acceptCrop:$('acceptCrop'),resetGeometry:$('resetGeometry')},
+  components:{RectangleTool,createCropRectangleAdapter,ScrubNumber},
+  cleanGeometry,
+  committedGeometry,
+  services:{
+    isAvailable:editorIsAvailable,
+    activeId:activeCapture,
+    imageBounds:()=>editViewportFeature.frameState,
+    relayout:()=>relayoutImage(),
+    setZoomMode:value=>editViewportFeature.setZoomMode(value),
+    getZoomMode:()=>editViewportFeature.zoomMode,
+    loadFullPreview:({original,preserveView})=>loadFullPreview(original,preserveView),
+    requestGeometry:({geometry})=>editPreviewSnapshot().sourceMode==='raw'?api('/api/geometry',apiModels.serializeGeometry(geometry)):null,
+    computeGeometry:({geometry,current})=>{
+      const source=current||currentCropGeometry();
+      if(!Array.isArray(source?.detected_raw)||!Array.isArray(source?.source_shape))return null;
+      return cropGeometryMetadata(geometry,source.detected_raw,source.source_shape);
+    },
+    acceptGeometry:geometry=>editWorkspace?.acceptEditedGeometry(geometry),
+    quarterTurnsChanged:syncFrameQuarterTurns,
+    requestLevel:request=>api('/api/level',apiModels.serializeLevelRequest(request)),
+    commit:commitGeometryChanges,
+    setLabel:value=>{$('viewLabel').textContent=value},
+    setError:value=>{if(editorIsAvailable())$('renderStatus').textContent=value},
+    onEditing:value=>editWorkspace?.setCropEditing(value),
+    // A crop draft is part of the shared state. Save it like any other edit.
+    onDraft:()=>scheduleSharedState(),
+    editShortcut:event=>{const delta=event.key==='['?1:-1,scanTarget=scanRotationTarget||scanFrames[0];if(document.body.classList.contains('scan-mode')&&scanTarget){event.preventDefault();rotateScanFrame(scanTarget,delta);return false}return true},
+  },
+}).bind();
+function finishGeometryEdits(){return editWorkspace?.finishGeometryEdits()}
+function openCropEditor(){return editWorkspace?.openCropEditor()}
+function quarterTurnGeometry(kind){return editWorkspace?.quarterTurnGeometry(kind)}
+function markCustom(){$('preset').value='custom';savedEditState.commitBatch();editColorFeature?.syncExactStatus();scheduleSharedState()}
+const markDensityCustom=markCustom;
+
+function drawGuides(){return editGeometryFeature?.draw()}
+
+function scanSettings(selectedFrames=null){return scanFeature.settings(selectedFrames)}
+function syncFocusControls(){scanFeature?.syncFocusControls()}
+// A frame keeps the link to a preview or scan this page just made until a
+// server library lists it. A library answer that left before the capture was
+// made does not list it yet, and must not cut the link (2026-10-28).
+const unconfirmedCaptures=new Set();
+function mergeFrameSources(){const available=new Set(libraryItems.map(source=>source.id));for(const id of available)unconfirmedCaptures.delete(id);const missing=id=>!!id&&!available.has(id)&&!unconfirmedCaptures.has(id);for(const item of scanFrames){if(missing(item.preview_capture_id)){delete item.preview_capture_id;delete item.preview_offset}if(missing(item.scan_capture_id)){delete item.scan_capture_id;delete item.scan_offset}}}
+function copyFrameEdit(sourceKey,captureId,quarterTurns){if(!sourceKey||!captureId)return;const target=`capture:${captureId}`,source=savedEditState.read(sourceKey);if(savedEditState.read(target)||!source)return;const copy=JSON.parse(JSON.stringify(source));const turns=Number(quarterTurns);if(Number.isFinite(turns)){copy.geometry={...(copy.geometry||{}),quarter_turns:((Math.round(turns)%4)+4)%4}}savedEditState.write(target,copy)}
+function frameCapture(item){const id=item.scan_capture_id||item.preview_capture_id;return id?libraryItems.find(entry=>entry.id===id)||null:null}
+function captureMatchesFrameOffset(item,kind){const id=item[`${kind}_capture_id`],captured=item[`${kind}_offset`];return !!id&&Number(captured===undefined?item.offset:captured)===Number(item.offset||0)}
+function scanFrameCapture(item){const id=captureMatchesFrameOffset(item,'scan')?item.scan_capture_id:captureMatchesFrameOffset(item,'preview')?item.preview_capture_id:null;return id?libraryItems.find(entry=>entry.id===id)||null:null}
+function editedThumbnailUrl(item){return frameLibraryFeature?.thumbnailSource(item)||''}
+function captureItem(captureId,fallbackFrame){return libraryItems.find(entry=>entry.id===captureId)||{id:captureId,frame:fallbackFrame}}
+function frameImageUrl(item){if(item.scan_capture_id)return editedThumbnailUrl(captureItem(item.scan_capture_id,item.index));if(item.preview_capture_id)return editedThumbnailUrl(captureItem(item.preview_capture_id,item.index));return''}
+function scanFrameImageUrl(item){const capture=scanFrameCapture(item);return capture?editedThumbnailUrl(capture):''}
+function stripVersionFor(item){return String(item?.thumbnailVersion||scanFrames.find(frame=>frame.thumbnailVersion)?.thumbnailVersion||0)}
+function loadFramingStrip(version){const key=String(version||0);if(!key||key==='0'||framingStripLoading||framingStripVersion===key&&framingStripImage.complete&&framingStripImage.naturalWidth)return;framingStripLoading=true;framingStripVersion=key;framingStripImage.onload=()=>{framingStripLoading=false;renderFrameLists(true)};framingStripImage.onerror=()=>{framingStripLoading=false;framingStripVersion=''};framingStripImage.src=`/api/scanner/strip-thumbnail.jpg?v=${encodeURIComponent(key)}`}
+function drawFramingThumbnail(canvas,item){if(!framingStripImage.complete||!framingStripImage.naturalWidth||!Array.isArray(item.rect)||!Array.isArray(item.thumbnailBounds))return false;const [top,,bottom]=adjustedFrameRect(item).map(Number),height=framingStripImage.naturalHeight;let sourceX,sourceWidth;if(Array.isArray(item.thumbnailFrame)&&item.thumbnailFrame.length===3){const [start,end,extent]=item.thumbnailFrame.map(Number);sourceWidth=end-start;sourceX=start+(top-Number(item.rect[0]))*sourceWidth/Math.max(1,extent)}else{const [boundTop,,boundBottom]=item.thumbnailBounds.map(Number),scale=(boundBottom-boundTop)/Math.max(1,framingStripImage.naturalWidth);if(!Number.isFinite(scale)||scale<=0)return false;sourceX=(top-boundTop)/scale;sourceWidth=(bottom-top)/scale}if(!Number.isFinite(sourceX)||!Number.isFinite(sourceWidth)||sourceWidth<=0)return false;const width=Math.max(1,Math.round(sourceWidth)),turns=frameQuarterTurns(item),sideways=turns%2===1;canvas.width=sideways?height:width;canvas.height=sideways?width:height;const context=canvas.getContext('2d');context.clearRect(0,0,canvas.width,canvas.height);context.translate(canvas.width/2,canvas.height/2);context.rotate(-turns*Math.PI/2);context.drawImage(framingStripImage,sourceX,0,sourceWidth,height,-width/2,-height/2,width,height);return true}
+let frameThumbnailUpdate=0;
+function updateFrameOffsetThumbnails(item){cancelAnimationFrame(frameThumbnailUpdate);frameThumbnailUpdate=requestAnimationFrame(()=>{const model=scanFrames.find(candidate=>candidate.frame===item.frame)||item;document.querySelectorAll(`canvas[data-framing-frame="${model.frame}"]`).forEach(canvas=>drawFramingThumbnail(canvas,model))})}
+function frameStateText(item){if(item.state==='processing')return'Processing';if(item.state==='scanning')return'Scanning';if(item.scan_capture_id)return'Scanned';if(item.preview_capture_id)return'Preview';return item.queued?'Queued':'Not queued'}
+function scanFrameStateText(item){if(item.state==='processing')return'Processing';if(item.state==='preview-queued')return'Preview queued';if(item.state==='scanning'||item.state==='previewing')return item.state==='previewing'?'Previewing':'Scanning';if(captureMatchesFrameOffset(item,'scan'))return'Scanned';if(captureMatchesFrameOffset(item,'preview'))return'Preview';if(item.scan_capture_id||item.preview_capture_id)return'Position changed';return item.queued?'Queued':'Not queued'}
+function selectLibraryItem(item,showEditor=true){return editWorkspace?.select(item,showEditor)}
+function updateActiveThumbnail(){const activeCaptureId=activeCapture(),cropGeometry=currentCropGeometry();if(!activeCaptureId||!$('preview').naturalWidth||!cropGeometry)return;const image=$('preview'),geometry=displayedGeometry(),[outputWidth,outputHeight]=cropOutputSize(geometry),crop=cropGeometry.real_crop||[0,0,1,1],cropWidth=Math.max(1,(crop[2]-crop[0])*outputWidth),cropHeight=Math.max(1,(crop[3]-crop[1])*outputHeight),scale=Math.min(1,280/Math.max(cropWidth,cropHeight)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(cropWidth*scale));canvas.height=Math.max(1,Math.round(cropHeight*scale));const context=canvas.getContext('2d');context.translate(-crop[0]*outputWidth*scale,-crop[1]*outputHeight*scale);context.translate(outputWidth*scale/2,outputHeight*scale/2);context.rotate(geometry.rotation*Math.PI/180);context.scale(geometry.flip_horizontal?-1:1,geometry.flip_vertical?-1:1);context.rotate(-geometry.quarter_turns*Math.PI/2);context.drawImage(image,-image.naturalWidth*scale/2,-image.naturalHeight*scale/2,image.naturalWidth*scale,image.naturalHeight*scale);const thumbnailUrl=canvas.toDataURL('image/jpeg',.82);if(!editGeometrySnapshot().hasCurrentDraft)frameLibraryFeature?.setCaptureThumbnail(activeCaptureId,thumbnailUrl);document.querySelectorAll('.edit-frame-card').forEach(card=>{if(card.dataset.captureId===activeCaptureId){const thumbnail=card.querySelector('img');if(thumbnail)loadThumbnail(thumbnail,thumbnailUrl)}})}
+function openFrameMenu(event,item){return frameLibraryFeature?.openContextMenu(event,item)}
+function selectableCaptures(){return frameLibraryFeature?.selectableCaptures()||[]}
+function selectedCaptures(){return frameLibraryFeature?.selectedCaptures()||[]}
+function updateExportSummary(){exportFeature.refreshSelection()}
+function createFrameMedia(kind){if(kind!=='canvas')return document.createElement('img');const holder=document.createElement('div'),canvas=document.createElement('canvas');holder.className='framing-thumbnail';holder.append(canvas);return holder}
+function drawFrameMedia(element,item){const canvas=element.localName==='canvas'?element:element.querySelector('canvas');canvas.dataset.framingFrame=item.frame;if(!drawFramingThumbnail(canvas,item))loadFramingStrip(stripVersionFor(item))}
+function renderPreCalibrationFrames(){return frameLists?.render({sections:['precalibration']})}
+bandingFeature=new BandingFeature({
+  elements:{toggle:$('bandingCorrection'),calibrate:$('calibrateBanding'),diagnose:$('bandingDiagnostics'),status:$('bandingStatus')},
+  services:{
+    requestStatus:()=>api('/api/scanner/banding',apiModels.serializeScanSettings(scanFeature.settings([]))),
+    checkReady:kind=>scanFrames.some(item=>item.queued)?'':kind==='banding-diagnostics'?'Select a frame to capture banding diagnostics.':'Select a frame to calibrate banding.',
+    requestCalibrate:()=>api('/api/scanner/banding/calibrate',apiModels.serializeScanSettings(scanFeature.settings([scanFrames.find(item=>item.queued)]))),
+    requestDiagnostics:()=>api('/api/scanner/banding/diagnostics',apiModels.serializeScanSettings(scanFeature.settings([scanFrames.find(item=>item.queued)]))),
+    followJob:job=>scanFeature.followJob(job),
+    onError:error=>{$('scannerStatus').textContent=error.message},
+  },
+});
+rollNegativeFeature=new RollNegativeFeature({
+  elements:{status:$('rollNegativeStatus')},
+  services:{
+    requestStatus:()=>api('/api/precalibration/roll-negative'),
+    onChanged:async()=>{
+      precalibrationClientRenderer.clearSources();
+      editPixelsFeature?.invalidateBase();
+      precalibrationFeature?.invalidate();
+      frameLists?.invalidate(['scan','precalibration','edit']);
+      await applicationStartup?.refreshStatus();
+      await editWorkspace?.requestNikonRebuild();
+      renderFrameLists(true);
+    },
+    onError:error=>{setRenderStatus(error.message)},
+  },
+});
+rollAnalysisFeature=new RollAnalysisFeature({
+  elements:{analyze:$('analyzeRoll'),identify:$('identifyTestCharts'),neutralize:$('autoNeutralize'),neutralizeHost:$('autoNeutralizeHost'),greyLine:[$('greyLineToggle'),$('rollGreyLineToggle')],chartNeutralize:$('chartNeutralize'),chartNeutralizeHost:$('chartNeutralizeHost'),status:$('rollAnalysisStatus'),chart:$('rollGreyChart'),lines:$('rollGreyLines'),target:$('rollChartTarget'),targetImage:$('rollChartTargetImage'),targetCaption:$('rollChartTargetCaption')},
+  services:{
+    requestStatus:()=>api('/api/precalibration/roll-analysis'),
+    requestCollect:()=>api('/api/precalibration/roll-analysis/collect',apiModels.serializeEmptyJsonRequest({})),
+    requestNeutralize:()=>api('/api/precalibration/roll-analysis/neutralize',apiModels.serializeEmptyJsonRequest({})),
+    requestGreyLine:on=>api('/api/precalibration/grey-line',apiModels.serializeGreyLineRequest({on})),
+    requestChartNeutralize:()=>api('/api/precalibration/test-chart/neutralize',apiModels.serializeEmptyJsonRequest({})),
+    onRollConversionChanged:()=>rollNegativeFeature?.refresh(),
+    requestLight:(captureId,light)=>api('/api/precalibration/roll-analysis/light',apiModels.serializeRollFrameLightRequest({capture_id:captureId,light})),
+    requestChart:(captureId,chart)=>api('/api/precalibration/roll-analysis/chart',apiModels.serializeRollFrameChartRequest({capture_id:captureId,chart})),
+    requestTestChart:marks=>api('/api/precalibration/test-chart',apiModels.serializeTestChartMarksRequest(marks)),
+    onIdentifyChanged:enabled=>{precalibrationFeature.setIdentifyMode(enabled,globalThis.NkcolorRollAnalysisFeature.COPY.identifyHover)},
+    applyCurves:curves=>precalibrationFeature.applyDensityCurves(curves),
+    onFramesChanged:()=>{frameLists?.render({sections:['precalibration','edit'],force:true})},
+    currentCaptureId:()=>activeCapture(),
+    frameName:id=>libraryItems.find(item=>String(item.id)===String(id))?.name||String(id),
+    chartImageUrl:(id,version)=>`/api/precalibration/roll-analysis/chart-image.jpg?id=${encodeURIComponent(id)}&v=${encodeURIComponent(version)}`,
+    onError:error=>{setRenderStatus(error.message)},
+  },
+});
+const precalibrationFeature=new PrecalibrationFeature({elements:{panel:$('preCalibrationPanel'),controls:$('preCalibration'),grid:$('preCalibrationGrid'),status:$('preCalibrationWorkspaceStatus'),clientToggle:$('clientPrecalibration'),analysisUnavailable:$('analysisRectangleUnavailable'),analysisViewer:$('analysisRectangleViewer'),analysisImage:$('analysisImage'),analysisOverlay:$('analysisOverlay'),analysisRectangle:$('analysisRectangle'),analysisReadout:$('analysisRectangleReadout'),analysisReset:$('resetAnalysisRectangle'),densityPlot:$('curvePlot'),densityCurveLine:$('curveLine'),densityHistogram:$('histogram'),densityHandles:$('handles'),densityProbe:$('densityPixelProbe'),densityChannel:$('curveChannel'),densityAdd:$('addPoint'),densityUndo:$('densityUndo'),densityReset:$('resetCurve'),densityEditor:$('densityCurveEditor'),densityHome:$('densityCurveHome'),densityPopout:$('densityPopout'),matrixHost:$('matrixControls'),lightToggle:$('sunlightConversion'),presetSelect:$('preset'),presetStock:$('presetStock'),presetDevelopment:$('presetDevelopment'),presetSave:$('savePreset')},components:{FrameCard,KeyedList,createPrecalModeAdapter,RectangleTool,createAnalysisRectangleAdapter,CurveEditor,evaluateCurve,curveFunctionsEqual:sharedCurveFunctionsEqual,HistogramView,histogramValueAt:sharedHistogramValueAt,RangeControl,ObjectUrlStore},thumbnails:thumbnailPipeline,services:{captureForFrame:frameCapture,clientEdit:clientPrecalEdit,clientEligible:(item,edit,enabled)=>!rollNegativeFeature?.slopeActive()&&!rollAnalysisFeature?.greyLineOn()&&precalibrationClientRenderer.eligible(item,edit,enabled),thumbnailSource:editedThumbnailUrl,renderClientThumbnail:(item,edit,generation,options)=>precalibrationClientRenderer.render(item,edit,generation,options),preloadClient:(item,edit)=>precalibrationClientRenderer.preload(item,edit),frameLight:item=>rollAnalysisFeature?.frameLight(item.id)??null,toggleFrameLight:item=>rollAnalysisFeature?.toggleFrameLight(item.id),frameChart:item=>rollAnalysisFeature?.frameChart(item.id)??null,toggleFrameChart:item=>rollAnalysisFeature?.toggleFrameChart(item.id),identifyFrame:item=>Boolean(testChartIdentifier?.open(item)),selectItem:selectLibraryItem,requestHistogram:()=>api('/api/histograms'),currentCaptureId:activeCapture,currentSelectionVersion:()=>editSelectionSnapshot().version,requestAnalysis:async(captureId,{signal})=>{const response=await api(`/api/analysis-image.jpg?v=${encodeURIComponent(captureId)}`,undefined,{signal});return{captureId:response.headers.get('X-Nkcolor-Capture-Id'),shape:JSON.parse(response.headers.get('X-Nkcolor-Analysis-Shape')||'null'),rect:JSON.parse(response.headers.get('X-Nkcolor-Analysis-Rect')||'null'),blob:await response.blob()}},readAnalysisRect:()=>state.analysis_rect,writeAnalysisRect:rect=>{state.analysis_rect=rect},saveAnalysisRect:()=>savedEditState.saveCurrent(),scheduleSharedState,updateExactMode:()=>editColorFeature?.syncExactStatus(),rebuild:rebuildNikon,onAnalysisEditing:value=>{precalibrationDragActive=value},readDensityCurve:channel=>state.curves[channel],writeDensityCurve:(channel,points)=>{state.curves[channel]=points},markDensityCustom,setStatus:setRenderStatus,createSvgNode:svgElement,readMatrix:()=>state.matrix,writeMatrix:value=>{state.matrix=value},readLight:()=>state.light||'tungsten',writeLight:value=>{state.light=value},commitBatchEdits:()=>savedEditState.commitBatch(),onMatrixDrag:value=>{precalibrationDragActive=value},requestPresetList:()=>api('/api/presets'),serializePreset:apiModels.serializeSavePrecalPresetRequest,requestPresetSave:payload=>api('/api/presets',payload),persistClientEnabled:enabled=>{try{localStorage.setItem('nkcolor-client-precalibration',enabled?'1':'0')}catch{}},clearClientSources:()=>precalibrationClientRenderer.clearSources(),invalidate:()=>frameLists?.invalidate(['scan','edit']),onError:error=>{$('renderStatus').textContent=error.message}},initialClientEnabled:initialClientPrecalibrationEnabled});
+testChartIdentifier=new TestChartIdentifier({
+  elements:{dialog:$('testChartDialog'),title:$('testChartTitle'),close:$('testChartClose'),viewer:$('testChartViewer'),stage:$('testChartStage'),frame:$('testChartFrame'),layer:$('testChartLayer'),image:$('testChartImage'),marks:$('testChartMarks'),tools:document.querySelectorAll('#testChartDialog [data-tool]'),reset:$('testChartReset'),hint:$('testChartHint'),patchTools:$('testChartPatchTools')},
+  services:{
+    imageUrl:(id,view)=>`/api/precalibration/test-chart/image.jpg?id=${encodeURIComponent(id)}&view=${view==='chart'?'chart':'frame'}&v=${Date.now().toString(36)}`,
+    read:id=>rollAnalysisFeature?.testChart(id)??null,
+    save:(id,marks)=>rollAnalysisFeature.saveTestChart(id,marks),
+    name:id=>libraryItems.find(item=>String(item.id)===String(id))?.name||String(id),
+    onError:error=>{setRenderStatus(error.message)},
+  },
+});
+frameLibraryFeature=new FrameLibraryFeature({elements:{editList:$('editFrameList'),editPanel:$('editPanel'),selectionBar:$('editSelectionBar'),selectionCount:$('editSelectionCount'),selectAllButton:$('selectAllEdits'),batchToggle:$('batchEdits'),contextMenu:$('frameContextMenu')},components:{FrameCard,KeyedList,createEditModeAdapter},thumbnails:thumbnailPipeline,readEdit:item=>savedEditState.read(savedEditState.keyFor(item))||{},readServerId:()=>sessionFeature?.serverId||'',readPrecalibration:()=>({curves:state.curves,matrix:state.matrix,light:state.light||'tungsten'}),light:{read:item=>rollAnalysisFeature?.frameLight(item.id)??null,toggle:item=>rollAnalysisFeature?.toggleFrameLight(item.id)},chart:{read:item=>rollAnalysisFeature?.frameChart(item.id)??null,toggle:item=>rollAnalysisFeature?.toggleFrameChart(item.id)},editKey:item=>savedEditState.keyFor(item),media:{create:createFrameMedia,loadFraming:(element,item)=>drawFrameMedia(element,item),release:()=>{}},actions:{activate:item=>selectLibraryItem(item),unavailable:item=>{$('renderStatus').textContent=`Frame ${item.frame} is ${frameStateText(item).toLowerCase()}.`},preview:previewFrame,scan:scanOneFrame,remove:deleteFrameScan,selectionChanged:detail=>{savedEditState.setSelection(detail.selected.map(item=>savedEditState.keyFor(item)),detail.batchEdits);frameLists?.invalidate('edit');updateExportSummary()}}});
+function renderEditFrames(force=false){return frameLists?.render({force,sections:['edit']})}
+async function autofocusFrame(item){
+  try{
+    const settings=scanSettings();
+    const adjustment=clampFrameAdjustment(item,item.offset);
+    $('scannerStatus').textContent=`Focusing frame ${item.frame}…`;
+    const job=await api('/api/scanner/focus',apiModels.serializeScanSettings({...settings,
+      frame:item.index,frame_number:item.frame,frame_rect:item.rect,
+      frame_adjustment:adjustment,quarter_turns:frameQuarterTurns(item)}));
+    syncJob(job);
+  }catch(error){
+    $('scannerStatus').textContent=error.message;
+  }
+}
+async function previewFrame(item){
+  try {
+    item.state='preview-queued';
+    renderFrameLists(true);
+    const settings=scanSettings();
+    const frameRect=item.rect;
+    const adjustment=clampFrameAdjustment(item,item.offset);
+    const submittedRect=adjustedFrameRect(item);
+    const pendingEdit=savedEditState.keyFor(item);
+    debugEvent('preview.settings.before',{frame:item.frame,detected_rect:item.rect,adjustment,submitted_rect:submittedRect,scanner:settings.ui_scanner});
+    const result=await api('/api/scanner/preview',apiModels.serializeScanSettings({...settings,frame:item.index,frame_number:item.frame,scan_index:item.scanIndex,frame_rect:frameRect,frame_adjustment:adjustment,quarter_turns:frameQuarterTurns(item)}));
+    copyFrameEdit(pendingEdit,result.capture_id);
+    unconfirmedCaptures.add(result.capture_id);
+    item.preview=true;
+    item.preview_capture_id=result.capture_id;
+    item.preview_offset=adjustment;
+    libraryItems=result.library||libraryItems;
+    publishProjectSection();
+    item.version=Date.now();
+    item.state='preview';
+    renderFrameLists(true);
+    scheduleSharedState();
+    syncJob(await api('/api/scanner/job'));
+    debugEvent('preview.settings.after',{frame:item.frame,scanner:scannerSnapshot()});
+  } catch(error) {
+    item.state='failed';
+    item.error=error.message;
+    $('scannerStatus').textContent=error.message;
+    renderScannerActivity({state:'failed',error:error.message,items:[]});
+    renderFrameLists(true);
+  }
+}
+async function submitScan(selectedFrames=null){const settings=scanSettings(selectedFrames);debugEvent('scan.settings.before',{frames:settings.frame_items});return scanFeature.scan(selectedFrames)}
+async function scanOneFrame(item){try{await submitScan([item])}catch(error){$('scannerStatus').textContent=error.message}}
+async function deleteFrameScan(item){return scanWorkspace.deleteScan(item)}
+async function rotateScanFrame(item,delta){const model=scanFrames.find(candidate=>candidate.frame===item.frame)||item,key=savedEditState.keyFor(model),turns=(frameQuarterTurns(model)+delta+4)%4,edit=savedEditState.complete(savedEditState.read(key));model.quarterTurns=turns;edit.geometry.quarter_turns=turns;delete edit.curves;delete edit.matrix;delete edit.light;savedEditState.write(key,edit);for(const id of [model.preview_capture_id,model.scan_capture_id]){if(!id)continue;const captureKey=`capture:${id}`,captureEdit=savedEditState.complete(savedEditState.read(captureKey)||edit);captureEdit.geometry.quarter_turns=turns;delete captureEdit.curves;delete captureEdit.matrix;delete captureEdit.light;savedEditState.write(captureKey,captureEdit);frameLibraryFeature?.invalidateCapture(id)}const activeCaptureId=activeCapture();if(activeCaptureId&&(activeCaptureId===model.preview_capture_id||activeCaptureId===model.scan_capture_id)){state.geometry.quarter_turns=turns;syncEditorControls();settled()}model.version=Date.now();frameLists?.invalidate();if(!scanFrameCapture(model))renderFrameLists(true);scheduleSharedState();await pushSharedState();renderFrameLists(true)}
+function scanFrameModel(item){return scanFrames.find(candidate=>candidate.frame===item.frame)||item.sourceItem||item}
+function scanFrameView(item){const url=scanFrameImageUrl(item),capture=scanFrameCapture(item),rawIndex=Number(item.scanIndex ?? item.frame),view={key:`frame:${item.index}`,sourceItem:item,contextItem:item,frame:item.frame,scanIndex:!item.queued?'':Number.isFinite(rawIndex)?Math.max(0,Math.trunc(rawIndex)):item.frame,scanIndexDisabled:!item.queued,queued:item.queued,offset:Number(item.offset)||0,status:scanFrameStateText(item),interactive:false,imageInteractive:!!capture,captureItem:capture,focusDisabled:!Array.isArray(item.rect)||item.rect.length!==4};if(url)view.image={source:url,alt:`Frame ${item.frame}`};else if(item.hasThumbnail)view.image={kind:'canvas',alt:`Frame ${item.frame}`,version:`${stripVersionFor(item)}:${item.offset}:${frameQuarterTurns(item)}`};return view}
+function handleScanFrameList(type,detail){const model=detail?.model;if(type==='activate'){selectLibraryItem(detail.capture);return}if(type==='context'){openFrameMenu(detail.event,model);return}if(type==='preview'){previewFrame(model);return}if(type==='autofocus'){autofocusFrame(model);return}if(type==='rotate'){rotateScanFrame(model,detail.delta);return}if(type==='rotation-target'){scanRotationTarget=model;return}if(type==='names-renumbered'){renderFrameLists();return}if(type==='scan-index-change'){scheduleSharedState();debugEvent('frame.scan-index.change',{frame:detail.frame,index:detail.value});renderFrameLists(true);return}if(type==='control-begin'){debugEvent('scan-control.begin',{kind:detail.kind,frame:detail.frame});if(detail.kind.startsWith('queue')){const controller=scanFrameListFeature.card(`frame:${model?.index??detail.frame-1}`);debugEvent('frame.queue.pointerdown',{frame:detail.frame,model:model?.queued,dom_checked:controller?.element.querySelector('[data-frame-control="queue"]')?.checked})}return}if(type==='control-end'){debugEvent('scan-control.end',{kind:detail.kind,frame:detail.frame,render_pending:detail.renderPending});return}if(type==='render-deferred'){debugEvent('frame-list.defer',{active:detail.active});return}if(type==='queue-change'){scanFeature.renumberFrames();frameLists?.invalidate('edit');renderEditFrames();debugEvent('frame.queue.change',{frame:detail.frame,before:detail.before,after:detail.after,dom_checked:detail.after});return}if(type==='offset-input'){frameLists?.invalidate(['edit','precalibration']);updateFrameOffsetThumbnails(model);debugEvent('frame.offset.input',{frame:detail.frame,display:detail.value,model:model.offset});return}if(type==='offset-commit'){updateFrameOffsetThumbnails(model);frameLists?.invalidate(['edit','precalibration']);frameLists?.render({sections:['edit','precalibration']});scheduleSharedState();debugEvent('frame.offset.commit',{frame:detail.frame,reason:detail.reason,before:detail.before,after:detail.after,display:detail.value,automatic:model.autoOffset,rect:adjustedFrameRect(model),scan_current:captureMatchesFrameOffset(model,'scan'),preview_current:captureMatchesFrameOffset(model,'preview')})}}
+scanFrameListFeature=new ScanFrameListFeature({
+  elements:{grid:$('scanFrameGrid'),summary:$('scanWorkspaceStatus')},
+  components:{FrameCard,KeyedList,createScanModeAdapter,ScrubNumber},
+  frames:{list:()=>scanFrames,view:scanFrameView,resolve:scanFrameModel,clampOffset:clampFrameAdjustment,formatOffset:formatFrameOffset,parseOffset:parseFrameOffset,offsetDragStep:.05,offsetUnit:'mm'},
+  media:{create:createFrameMedia,load:(element,source,item)=>{if(item.image?.kind==='canvas')drawFrameMedia(element,item.sourceItem);else loadThumbnail(element,source)},release:element=>{if(element.localName==='img')releaseThumbnail(element)}},
+  notify:handleScanFrameList,
+});
+frameLists=new FrameListCoordinator({features:{scan:scanFrameListFeature,library:frameLibraryFeature,precalibration:precalibrationFeature},readModel:()=>({scanFrames,libraryItems,activeCaptureId:activeCapture(),editorAvailable:editorIsAvailable(),selection:savedEditState.selection,batchEdits:savedEditState.batchEnabled,exactNikonAvailable:editWorkspace?.exactNikonAvailable||false,analysisRect:state.analysis_rect,selectionActive:editSelectionSnapshot().active,histogramCaptureId:precalibrationFeature.histograms&&activeCapture(),thumbnailEdits:{curves:state.curves,matrix:state.matrix,light:state.light||'tungsten',frame_edits:savedEditState.serializeFrameEdits()}}),beforeRender:()=>{mergeFrameSources();publishProjectSection()},recordRender:detail=>debugEvent('frame-list.render',detail),recordPerformance});
+function renderFrameLists(force=false){return frameLists?.render({force})}
+const exportFeature=new ExportFeature({lookup:$,getSelection:()=>({selected:selectedCaptures(),active:libraryItems.find(item=>item.id===activeCapture())||null}),targetState:{saveCurrent:()=>savedEditState.saveCurrent(),readEdit:item=>savedEditState.read(savedEditState.keyFor(item)),completeEdit:saved=>savedEditState.complete(saved),readPrecalibration:()=>({curves:state.curves,matrix:state.matrix,light:state.light||'tungsten',densityBounds:precalibrationFeature.densityBounds})},serializeRequest:apiModels.serializeExportRequest,request:api});
+exportFeature.bind();
+const scannerActivityView=new ScannerActivityView({elements:{root:$('scannerActivity'),dot:$('scannerActivityDot'),text:$('scannerActivityText'),progressBar:$('scannerProgressBar'),taskList:$('scannerTaskList')},eta:scanEta});
+function renderScannerActivity(job={}){return scannerActivityView.render(job,scannerConnected)}
+function createDiscoveredFrames(result,thumbnailVersion){const start=scanIndexValue($('startingIndex')?.value);return result.frames.map((rect,index)=>({index,frame:index+1,scanIndex:start+index,rect,thumbnailBounds:result.thumbnail_bounds,thumbnailFrame:result.thumbnail_frames?.[index]||null,baseDensity:Array.isArray(result.base_density)?result.base_density:null,autoOffset:Number(result.default_offsets?.[index])||0,offset:0,quarterTurns:defaultScanQuarterTurns,queued:true,hasThumbnail:result.thumbnail,state:'queued',version:thumbnailVersion,thumbnailVersion}))}
+function updatePreviewJob(item,update){item.state=update.state==='queued'?'preview-queued':update.state==='processing'?'processing':'previewing'}
+// A scan frame has one orientation, frame.quarterTurns. A turn of its preview
+// or scan in the editor turns the frame, so the next scan and the frame card
+// use it (2026-10-28: an editor turn on a preview was lost when the scan came in).
+function syncFrameQuarterTurns(turns){const id=activeCapture();if(!id)return false;const model=scanFrames.find(frame=>frame.preview_capture_id===id||frame.scan_capture_id===id);if(!model)return false;const value=((Math.round(Number(turns))%4)+4)%4;if(!Number.isFinite(value)||frameQuarterTurns(model)===value)return false;model.quarterTurns=value;const key=savedEditState.keyFor(model),edit=savedEditState.complete(savedEditState.read(key));edit.geometry.quarter_turns=value;savedEditState.write(key,edit);for(const other of [model.preview_capture_id,model.scan_capture_id]){if(!other||other===id)continue;const otherKey=`capture:${other}`,otherEdit=savedEditState.complete(savedEditState.read(otherKey)||edit);otherEdit.geometry.quarter_turns=value;savedEditState.write(otherKey,otherEdit);frameLibraryFeature?.invalidateCapture(other)}model.version=Date.now();frameLists?.invalidate();renderFrameLists(true);scheduleSharedState();return true}
+function resolveScanJobFrame(frames,update){let item=frames.find(frame=>frame.frame===update.frame);if(!item){const start=scanIndexValue($('startingIndex')?.value);item={index:update.frame-1,frame:update.frame,scanIndex:start+update.frame-1,autoOffset:0,offset:0,quarterTurns:frameQuarterTurns({quarterTurns:update.quarter_turns}),queued:true,hasThumbnail:!!update.thumbnail,preview:!!update.preview,version:0};frames.push(item)}return item}
+function applyScanCapture(item,update){unconfirmedCaptures.add(update.capture_id);item.scan_capture_id=update.capture_id;item.scan_offset=Number(update.offset)||0}
+function captureLibraryItem(item,update){return{id:update.capture_id,name:`Frame ${update.frame}`,active:false,preview:false,frame:update.frame-1,frame_offset:Number(update.offset)||0,frame_rotation:frameQuarterTurns(item)}}
+function resolveScannedCapture(item,library){if(item?.id&&!item.preview)return item;const id=item?.scan_capture_id;return id?library.find(entry=>entry.id===id)||null:null}
+function clearScanCapture(frame,captureId){if(frame.scan_capture_id===captureId)delete frame.scan_capture_id}
+function syncJob(job){return scanApplicationState.syncJob(job)}
+editWorkspace=new EditWorkspaceCoordinator({
+  components:{EditFeature,EditLifecycle},
+  state,
+  savedEdits:savedEditState,
+  features:{render:editRenderFeature,pixels:editPixelsFeature,geometry:{saveCurrentDraft:()=>editGeometryFeature.saveCurrentDraft(),hasDraft:()=>editGeometrySnapshot().hasCurrentDraft,clearSelection:()=>editGeometryFeature.clearSelection(),select:context=>editGeometryFeature.select(context),sync:()=>editGeometryFeature.sync(),setCropGeometry:value=>editGeometryFeature.setCropGeometry(value),displayedGeometry:()=>editGeometryFeature.displayedGeometry(),open:()=>editGeometryFeature.open(),finish:()=>editGeometryFeature.finish(),quarterTurn:value=>editGeometryFeature.quarterTurn(value)},preview:editPreviewFeature,viewport:editViewportFeature,precalibration:precalibrationFeature,color:editColorFeature,preferences:{apply:value=>{hotkeysFeature.apply(value);return preferencesFeature.apply(value)}},frameLibrary:frameLibraryFeature,frameLists},
+  elements:{window,editPanel:$('editPanel'),levelOverlay:$('levelOverlay'),emptyPreview:$('emptyPreview'),viewLabel:$('viewLabel'),timing:$('timing'),renderStatus:$('renderStatus'),cms:$('cms'),highlightRecovery:$('highlightRecovery')},
+  runtime:{readLibrary:()=>workspaceState.getProject().library,writeLibrary:value=>{workspaceState.setLibrary(value);libraryItems=workspaceState.getProject().library}},
+  services:{selectImage:async(item,context)=>{const result=await api('/api/library/select',apiModels.serializeCaptureIdRequest({id:item.id,operation_id:context.operationId}));noteActiveSerial(result?.active_serial);return result},activateEdit:()=>document.querySelector('.tab[data-tab=edit]').click(),scheduleState:scheduleSharedState,pushState:pushSharedState,readPreferences:()=>preferences,defaultEdit:editDefaults,readDensityBounds:()=>precalibrationFeature.densityBounds,setProcessing:showViewerProcessing,setStatus:setRenderStatus,setCropEditingClass:value=>$('viewer').classList.toggle('crop-editing',value),isPrecalibrationActive:()=>$('mainLayout').classList.contains('precalibration-mode'),isCropOpen:()=>$('geometrySection').open,renderPrecalibration:renderPreCalibrationFrames,updateActiveThumbnail,recordTiming:recordPerformance,createOperationId:version=>{imageOpenOperationId=`${clientId.slice(0,8)}-${version}`;return imageOpenOperationId},report:statusEvent},
+});
+function scannerFrameRequest(item){return{frame:item.frame,scan_index:scanIndexValue(item.scanIndex,item.frame),rect:item.rect,adjustment:clampFrameAdjustment(item,item.offset),quarter_turns:frameQuarterTurns(item),thumbnail:item.hasThumbnail,preview:!!item.preview_capture_id,replace_scan_capture_id:item.scan_capture_id||null}}
+function scannerFrameTableItem(item){const value={frame:item.frame,rect:item.rect};if(Array.isArray(item.baseDensity))value.base_density=item.baseDensity;return value}
+async function handleScanFeature(type,detail){
+  if(type==='cms-availability'){editColorFeature.setCmsAvailability(detail);if(detail&&state.cms)$('cms').checked=true;return}
+  if(type==='capabilities'){bandingFeature.setScanner(detail?.model,detail?.capabilities?.multi_line);const range=detail?.capabilities?.x_dpi_range,maximum=Number(Array.isArray(range)?range[1]:0);if(Number.isFinite(maximum)&&maximum>0){scannerAddressDpi=maximum;renderFrameLists()}return}
+  if(type==='activity'){renderScannerActivity(detail);return}
+  if(type==='job'){bandingFeature.jobChanged(detail);scanWorkspace.applyJob(detail);return}
+  if(type==='submitted'){scanWorkspace.markSubmitted(detail.frames);return}
+  if(type==='clear-frames'){scanWorkspace.clearFrames();return}
+  if(type==='shared-state'){sessionFeature.cancelPendingSave();await applySharedState(detail);return}
+  if(type==='media-status'){scanApplicationState.applyMediaStatus(detail);return}
+  if(type==='media-error'){scanApplicationState.applyMediaError(detail);return}
+  if(type==='status'){scanApplicationState.applyStatus(detail);return}
+  if(type==='error'&&['discover','scan','job'].includes(detail.scope))renderScannerActivity({state:'failed',error:detail.message,items:[]});
+}
+const scanControlIds=[...sharedScannerIds,'exposureRSlider','exposureGSlider','exposureBSlider','scanPreset','saveScanPreset','dustSettings','focusPointControls','focusPositionControl','focusModeHelp','thumbnailButton','scanButton','cancelButton','ejectButton','calibrateButton','scannerStatus','scanWorkspaceStatus','scanLog','nameExample'];
+scanFeature=new ScanFeature({
+  controls:Object.fromEntries(scanControlIds.map(id=>[id,$(id)])),
+  request:api,
+  serializers:{settings:apiModels.serializeScanSettings,capabilities:apiModels.serializeScannerCapabilitiesRequest,empty:apiModels.serializeEmptyJsonRequest,savePreset:apiModels.serializeSaveScanPresetRequest},
+  frames:{list:()=>scanFrames,requestItem:scannerFrameRequest,tableItem:scannerFrameTableItem},
+  notify:handleScanFeature,
+  getCms:()=>state.cms,
+  getScannerAddressDpi:()=>scannerAddressDpi,
+  ScrubNumber,
+  normalizeSettings:normalizedScanner,
+  scheduleState:scheduleSharedState,
+}).bind();
+scanWorkspace=new ScanWorkspaceCoordinator({
+  runtime:{read:()=>({scanFrames,libraryItems,activeCaptureId:activeCapture(),currentProjectPath}),write:writeApplicationRuntime},
+  positioning:{createDiscoveredFrames,updatePreviewJob,resolveScanJobFrame,applyScanCapture,captureLibraryItem,resolveScannedCapture,clearScanCapture},
+  edits:{serializeFrameEdits:()=>savedEditState.serializeFrameEdits(),replaceAll:value=>savedEditState.replaceAll(value),keyFor:item=>savedEditState.keyFor(item),copy:(source,update)=>copyFrameEdit(source,update.capture_id,update.quarter_turns)},
+  requests:{deleteCapture:item=>api('/api/library/delete',apiModels.serializeCaptureIdRequest({id:item.id}))},
+  services:{now:()=>Date.now(),publishProject:publishProjectSection,setMediaLoaded:value=>scanFeature.setMediaLoaded(value),clearFramingStrip:()=>{framingStripVersion='';framingStripLoading=false},loadFramingStrip,renderFrames:renderFrameLists,renderActivity:renderScannerActivity,scheduleState:scheduleSharedState,clearEditor:clearEditorState,selectReplacement:selectLibraryItem,scheduleMicrotask:callback=>queueMicrotask(callback)},
+  elements:{scannerStatus:$('scannerStatus'),scanWorkspaceStatus:$('scanWorkspaceStatus'),renderStatus:$('renderStatus')},
+});
+scanApplicationState=new ScanApplicationState({
+  runtime:{read:()=>({scanFrames,libraryItems,activeCaptureId:activeCapture(),editorAvailable:editorIsAvailable(),directScanner,scannerConnected,dustDrivers}),write:writeApplicationRuntime},
+  elements:{connection:$('connection')},
+  services:{publishJob:job=>workspaceState.setScannerJob(job),syncFeatureJob:job=>scanFeature.syncJob(job),setDirectScanner:value=>scanFeature.setDirectScanner(value),clearFramingStrip:()=>{framingStripVersion='';framingStripLoading=false;framingStripImage.removeAttribute('src')},clearEditor:clearEditorState,renderFrames:renderFrameLists,renderActivity:renderScannerActivity},
+});
+const sessionDocumentSection=new SessionDocumentSection({
+  schema:sharedStateSchema,
+  savedEdits:savedEditState,
+  geometry:{snapshotDrafts:()=>editGeometryFeature?.snapshotDrafts()||{},restoreDrafts:value=>editGeometryFeature?.restoreDrafts(value),activeContext:()=>({key:savedEditState.activeKey,geometry:state.geometry,sourceQuarterTurns:editWorkspace?.sourceQuarterTurns||0,cropGeometry:currentCropGeometry()}),select:context=>editGeometryFeature?.select(context)},
+  scanner:{snapshot:scannerSnapshot,normalize:normalizedScanner,applyControls:value=>{for(const id of sharedScannerIds){const element=$(id),saved=value?.[id];if(!element||saved===undefined)continue;if(element.type==='checkbox')element.checked=!!saved;else if(id!=='device'||Array.from(element.options).some(option=>option.value===String(saved)))element.value=saved}scanFeature.syncExposureControls();scanFeature.syncOverscanControls();scanFeature.syncNameControls();syncFocusControls()},mergeFrames:mergeSharedFrames,setFrames:value=>{scanFrames=value}},
+  frames:{read:()=>scanFrames,render:()=>renderFrameLists()},
+  preferences:{read:()=>workspaceState.getPreferences(),normalize:value=>mergedDefaults(preferenceDefaults,value),write:value=>{workspaceState.setPreferences(value);preferences=workspaceState.getPreferences()},apply:value=>{hotkeysFeature?.apply(value);return preferencesFeature?.apply(value)}},
+  precalibration:{clearDensityHistory:()=>precalibrationFeature?.clearDensityHistory()},
+  editor:{syncControls:syncEditorControls,layout:layoutImage,drawGuides,available:editorIsAvailable,settle:settled},
+  publish:publishAppSections,
+});
+sessionFeature=new SessionFeature({
+  request:api,
+  serializeUpdate:apiModels.serializeSharedStateUpdate,
+  clientId,
+  sections:{document:{snapshot:()=>sessionDocumentSection.snapshot(),observe:observeSessionEnvelope,apply:(saved,envelope)=>sessionDocumentSection.apply(saved,envelope)}},
+  guards:{hasGeometryDraft:()=>editGeometrySnapshot().hasCurrentDraft,hasPrecalibrationDrag:()=>precalibrationDragActive,hasColorInteraction:()=>Boolean(editColorFeature?.interactionActive),hasScanQueueAction:()=>!!scanFrameListFeature?.active},
+  activity:{renderWork:renderWorkActivity,renderServerRender:syncRenderActivity},
+  report:(name,detail)=>{if(name==='server.changed'){lastSharedLibrary='';lastSharedJob='';knownActiveSerial=-1}debugEvent(name,detail)},
+  reportError:error=>{$('connection').textContent=error.message},
+});
+shellFeature=new ShellFeature({
+  document,
+  window,
+  elements:{body:document.body,root:document.documentElement,mainLayout:$('mainLayout'),tabs:[...document.querySelectorAll('.tab')],panels:{scan:$('scanPanel'),precalibration:$('preCalibrationPanel'),edit:$('editPanel'),export:$('exportPanel')},editRail:$('editRail'),editRailResize:$('editRailResize'),fullscreenViewer:$('fullscreenViewer'),followSession:$('followSession'),workActivityText:$('workActivityText'),workActivityDot:$('workActivityDot'),workProgressBar:$('workProgressBar'),workTaskList:$('workTaskList'),debugLogSection:$('debugLogSection'),debugLog:$('debugLog'),copyDebugLog:$('copyDebugLog'),downloadDebugLog:$('downloadDebugLog'),clearDebugLog:$('clearDebugLog'),preview:$('preview')},
+  workspaces:{scan:{setActive:()=>{}},precalibration:{setActive:active=>precalibrationFeature.setActive(active),activate:()=>precalibrationFeature.loadAnalysis()},edit:{setActive:active=>editWorkspace?.setActive(active)},export:{setActive:()=>{}}},
+  layout:{relayout:layoutImage,center:centerImage},
+  request:api,
+  serializeEmpty:apiModels.serializeEmptyJsonRequest,
+  initialFollowing:followSession,
+  initialViewerOnly:new URLSearchParams(location.search).get('viewer')==='1',
+  flushSession:()=>sessionFeature.flushOnPageHide(),
+  cleanup:[()=>applicationStartup?.dispose(),()=>scanFeature.dispose(),()=>editWorkspace.dispose(),()=>preferencesFeature.dispose(),()=>hotkeysFeature.dispose(),()=>editRenderFeature.dispose(),()=>editPixelsFeature.dispose(),()=>editViewportFeature.dispose(),()=>bandingFeature.dispose(),()=>rollNegativeFeature.dispose(),()=>precalibrationFeature.dispose(),()=>precalibrationClientRenderer.dispose(),()=>frameLists.dispose(),()=>workspaceState.dispose(),()=>thumbnailPipeline.dispose(),()=>objectUrls.clear()],
+  notify:(type,detail)=>{if(type==='following')followSession=detail.active;else if(type==='activate'){renderFrameLists();updateExportSummary()}else if(type==='error')$('connection').textContent=detail.error.message},
+}).bind();
+applicationStartup=new ApplicationStartupController({
+  elements:{cms:$('cms'),connection:$('connection'),scanFolder:$('scanFolder'),exportFolder:$('exportFolder'),scannerStatus:$('scannerStatus')},
+  sharedControls:sharedScannerIds.map(id=>$(id)).filter(Boolean),
+  features:{session:sessionFeature,scan:scanFeature,project:projectFeature,export:exportFeature,color:editColorFeature,edit:editWorkspace,geometry:editGeometryFeature,preferences:{apply:value=>{hotkeysFeature.apply(value);return preferencesFeature.apply(value)}},precalibration:precalibrationFeature,frames:frameLists,shell:shellFeature},
+  state:{workspace:workspaceState,savedEdits:savedEditState,readEditState:()=>state,readCropGeometry:currentCropGeometry,readExportFormats:()=>exportFormats,readPreferences:()=>preferences,readDustDrivers:()=>dustDrivers,readLibrary:()=>libraryItems,write:writeApplicationRuntime,applyOpenFolder},
+  services:{requestStatus:async()=>{const status=await api('/api/status');noteActiveSerial(status?.active_serial);return status},sourceQuarterTurns:frameQuarterTurns,scheduleSharedState,publish:publishAppSections,clearEditor:clearEditorState,settle:settled,reportStart:detail=>debugEvent('client.start',detail),recordPerformance},
+  client:{build:clientBuild,userAgent:navigator.userAgent,location:location.href},
+});
+applicationStartup.start().then(()=>precalibrationClientRenderer.benchmarkEnvironment(location.origin)).catch(()=>{});

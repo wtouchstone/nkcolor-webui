@@ -1,0 +1,129 @@
+"""Local pre-calibration presets selected by stock and development process."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Dict, List, Mapping
+
+from nkcolor.nikon import EditSettings
+
+from .models.persistence import PrecalPresetFileRecord, ScanPresetFileRecord
+
+
+SCAN_SETTING_KEYS = (
+    "film",
+    "format",
+    "dpi",
+    "previewDpi",
+    "samples",
+    "superfine",
+    "bandingCorrection",
+    "irDustRemoval",
+    "dustQuality",
+    "whiteBalance",
+    "lockAe",
+    "meter",
+    "nikonMeter",
+    "focusMode",
+    "focusX",
+    "focusY",
+    "focusPosition",
+    "forceAutofocus",
+    "exposureR",
+    "exposureG",
+    "exposureB",
+    "lockPipeline",
+    "saveThumbnail",
+)
+
+
+class PresetStore:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def list(self) -> List[Dict[str, object]]:
+        result: List[Dict[str, object]] = [
+            {
+                "id": "neutral",
+                "stock": "Any stock",
+                "development": "No pre-calibration",
+                "curves": {},
+                "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "built_in": True,
+            }
+        ]
+        for path in sorted(self.root.glob("*.json")):
+            try:
+                value = PrecalPresetFileRecord.from_mapping(
+                    json.loads(path.read_text())
+                ).to_mapping()
+                result.append({**value, "id": path.stem, "built_in": False})
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+        return result
+
+    def save(self, data: Mapping[str, object]) -> Dict[str, object]:
+        stock = str(data.get("stock", "")).strip()
+        development = str(data.get("development", "")).strip()
+        if not stock or not development:
+            raise ValueError("enter both a stock and a development process")
+        settings = EditSettings.from_mapping(data)
+        slug = re.sub(r"[^a-z0-9]+", "-", f"{stock}-{development}".lower()).strip("-")
+        if not slug:
+            raise ValueError("the preset name has no usable characters")
+        value = {
+            "format": "nkcolor-precalibration-v1",
+            "stock": stock,
+            "development": development,
+            "curves": {
+                name: [list(point) for point in settings.curves[index]]
+                for index, name in enumerate(("red", "green", "blue"))
+            },
+            "matrix": settings.matrix.tolist(),
+        }
+        value = PrecalPresetFileRecord.from_mapping(value).to_mapping()
+        (self.root / f"{slug}.json").write_text(json.dumps(value, indent=2) + "\n")
+        return {**value, "id": slug, "built_in": False}
+
+
+class ScanPresetStore:
+    """Named scanner settings that stay available across project folders."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def list(self) -> List[Dict[str, object]]:
+        result = []
+        for path in sorted(self.root.glob("*.json")):
+            try:
+                value = ScanPresetFileRecord.from_mapping(
+                    json.loads(path.read_text())
+                ).to_mapping()
+                result.append({**value, "id": path.stem})
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+        return result
+
+    def save(self, data: Mapping[str, object]) -> Dict[str, object]:
+        name = str(data.get("name", "")).strip()
+        if not name:
+            raise ValueError("enter a name for these scan settings")
+        submitted = data.get("settings", {})
+        if not isinstance(submitted, Mapping):
+            raise ValueError("scan settings must be an object")
+        settings = {key: submitted[key] for key in SCAN_SETTING_KEYS if key in submitted}
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if not slug:
+            raise ValueError("the settings name has no usable characters")
+        value = {
+            "format": "nkcolor-scan-preset-v1",
+            "name": name,
+            "settings": settings,
+        }
+        value = ScanPresetFileRecord.from_mapping(value).to_mapping()
+        (self.root / f"{slug}.json").write_text(json.dumps(value, indent=2) + "\n")
+        return {**value, "id": slug}

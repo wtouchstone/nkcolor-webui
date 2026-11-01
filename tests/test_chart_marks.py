@@ -1,0 +1,710 @@
+"""Hand-marked test charts (user direction, 2026-10-30).
+
+"Identify test charts" opens a frame; the user clicks the chart's 4 corners,
+which crop and straighten the chart into a large view; grey, red, green, and
+blue patches are drag rectangles on that view, averaged over the scan pixels.
+When a roll has test charts, Auto neutralize uses only their grey patches,
+and "Neutralize from test charts" runs the roll analysis first when needed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from browser_harness import CHROME, running_blank_browser
+from nkcolor_webui.models import TestChartMarksRequest
+from nkcolor_webui.models.route_registry import ROUTES
+from nkcolor_webui.routes.dispatcher import GET_HANDLERS, POST_HANDLERS
+from nkcolor_webui.services import chart_mark_service
+from nkcolor_webui.services.chart_mark_service import FORMAT, FORMAT_V1, ChartMarkService
+from nkcolor_webui.services.roll_analysis_service import RollAnalysisService
+from nkcolor import test_chart
+from nkcolor.nikon import assets as nikon_assets, builder as nikon_builder
+
+
+REPO = Path(__file__).resolve().parents[2]
+STATIC = Path(__file__).resolve().parents[1] / "src/nkcolor_webui/static"
+CHARTS = REPO / "images/250d test charts xa"
+needs_chrome = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is required")
+
+
+def test_routes_are_registered():
+    paths = {(b.method, b.path) for b in ROUTES}
+    assert ("POST", "/api/precalibration/grey-line") in paths
+    assert "/api/precalibration/grey-line" in POST_HANDLERS
+    assert ("POST", "/api/precalibration/test-chart") in paths
+    assert ("POST", "/api/precalibration/test-chart/neutralize") in paths
+    assert ("GET", "/api/precalibration/test-chart/image.jpg") in paths
+    assert "/api/precalibration/test-chart" in POST_HANDLERS
+    assert "/api/precalibration/test-chart/neutralize" in POST_HANDLERS
+    assert "/api/precalibration/test-chart/image.jpg" in GET_HANDLERS
+
+
+def test_the_request_checks_corners_and_patches():
+    value = {"capture_id": "a", "corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+             "patches": [{"id": "p", "kind": "grey", "rect": [0.1, 0.1, 0.2, 0.2]}],
+             "rect_transform": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
+    assert TestChartMarksRequest.from_mapping(value).to_mapping() == {
+        **value, "corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+        "patches": [{"id": "p", "kind": "grey", "rect": [0.1, 0.1, 0.2, 0.2]}],
+        "rect_transform": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}
+    assert TestChartMarksRequest.from_mapping({"capture_id": "a"}).corners == ()
+    for bad in ({"corners": [[0, 0, 1]]}, {"corners": [[0, 0], [1, 0], [1, 1]]},
+                {"patches": [{"kind": "cyan", "rect": [0, 0, 1, 1]}]}, {"rect_transform": [[1, 0], [0, 1]]}):
+        with pytest.raises((ValueError, TypeError)):
+            TestChartMarksRequest.from_mapping({**value, **bad})
+
+
+def test_the_image_query_picks_the_frame_or_the_chart_view():
+    from nkcolor_webui.models.http_boundaries import TestChartImageQuery
+
+    assert TestChartImageQuery.from_mapping({"id": "a", "v": "1"}).view == "frame"
+    query = TestChartImageQuery.from_mapping({"id": "a", "view": "chart", "v": "1"})
+    assert query.view == "chart" and query.id == "a" and query.to_mapping() == {"id": "a", "v": "1", "view": "chart"}
+    with pytest.raises(ValueError):
+        TestChartImageQuery.from_mapping({"id": "a", "view": "guides"})
+
+
+class FakeEditor:
+    """A frame with a grey ramp of square patches: density rises to the right."""
+
+    def __init__(self):
+        image = np.full((200, 300, 3), 2000, np.uint16)
+        self.levels = []
+        for index in range(6):
+            density = np.array([0.4, 0.5, 0.45]) + 0.15 * index
+            code = (65535 * 10 ** -density).round()
+            image[80:120, 20 + 45 * index:55 + 45 * index] = code
+            self.levels.append(-np.log10(code / 65535))
+        self.sources = {"editor": image}
+        self.bundle = None
+        self.roll_conversion = None
+        self.frame_context = type("Context", (), {"captured_exposures": np.ones(3)})()
+        master, templates = nikon_builder.load_characteristic_resource(
+            nikon_assets.ASSETS / "md3-resource-0x100CE578.bin")
+        self.precalibration_builder = type("Builder", (), {
+            "assets": type("Assets", (), {"master": master, "templates": templates})()})()
+
+    def set_roll_conversion(self, conversion):
+        self.roll_conversion = conversion
+
+    def light_only_source(self, codes, light):
+        return codes
+
+    def builder_film_base(self):
+        return nikon_builder.DEFAULT_DENSITIES + 0.15
+
+
+def test_the_shadow_toe_comes_from_the_roll_population():
+    """User report (2026-10-30): deep shadows below the chart's black patch
+    came out violet-blue. Their path comes from the roll's own pixels."""
+    editor = FakeEditor()
+    green = np.linspace(0.05, 1.4, 400)
+    blue_excess = np.interp(green, [0.0, 0.25, 0.5, 1.4], [0.08, 0.06, -0.04, -0.08])
+    density = np.column_stack((0.95 * green, green, green + blue_excess)) + 0.05
+    rows = np.clip(np.round(65535 * 10 ** -density), 1, 65535).astype(np.uint16)
+    rows = np.repeat(rows, 30, axis=0)
+    population = RollAnalysisService.population_path(
+        [(Path("a.tiff"), None, rows)], open_editor=lambda p: editor, light="tungsten", base=np.full(3, 0.05))
+    toe_green = np.asarray(population.green) < 0.3
+    assert np.all(np.asarray(population.blue)[toe_green] - np.asarray(population.green)[toe_green] > 0.03)
+    greens = np.linspace(0.6, 1.4, 6)
+    measured = {"densities": np.column_stack((0.74 * greens + 0.1, greens, 1.01 * greens - 0.08)).tolist(),
+                "builder_base": editor.builder_film_base(),
+                "master": editor.precalibration_builder.assets.master,
+                "templates": editor.precalibration_builder.assets.templates}
+    result, path = RollAnalysisService.neutralize_from_charts(
+        measured, light="tungsten", chart_frames=1, population=population)
+    assert result["toe"] is True and path.toe_green
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    class Context:
+        @staticmethod
+        def from_capture(bundle):
+            return Context()
+
+        def scan_density_reference(self):
+            return np.array([0.1, 0.1, 0.1])
+
+    monkeypatch.setattr(chart_mark_service, "NikonFrameContext", Context)
+    result = ChartMarkService()
+    result.bind(tmp_path / "cache")
+    return result
+
+
+def _frame(tmp_path, name="frame.tiff"):
+    path = tmp_path / name
+    path.write_bytes(b"scan")
+    return path
+
+
+#: The whole frame as the chart: the chart view is the frame, inset by the margin.
+FULL = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+
+
+def _view(rect, corners=FULL):
+    """A source rectangle in chart view coordinates (an upright box of corners)."""
+    (left, top), (right, bottom) = corners[0], corners[2]
+    m = test_chart.MARGIN
+    x = lambda v: m + (1 - 2 * m) * (v - left) / (right - left)
+    y = lambda v: m + (1 - 2 * m) * (v - top) / (bottom - top)
+    return [x(rect[0]), y(rect[1]), x(rect[2]), y(rect[3])]
+
+
+def _grey_rects(corners=FULL):
+    return [{"id": f"g{i}", "kind": "grey",
+             "rect": _view([(25 + 45 * i) / 300, 85 / 200, (50 + 45 * i) / 300, 115 / 200], corners)}
+            for i in range(6)]
+
+
+def test_patches_are_measured_saved_and_used_for_the_grey_scale(service, tmp_path):
+    path = _frame(tmp_path)
+    editor = FakeEditor()
+    patches = _grey_rects() + [{"id": "r", "kind": "red", "rect": _view([0.0, 0.0, 0.05, 0.05])}]
+    service.set_chart(path, FULL, patches, open_editor=lambda p: editor)
+    status = service.status([path])
+    assert len(status) == 1 and status[0]["path"] == str(path)
+    assert status[0]["corners"] == FULL
+    greys = [p for p in status[0]["patches"] if p["kind"] == "grey"]
+    for patch, level in zip(greys, editor.levels):
+        assert np.allclose(patch["density"], level, atol=1e-4)
+    assert service.grey_count([path]) == 6
+    # Saved with the roll, in format v2
+    again = ChartMarkService()
+    again.bind(tmp_path / "cache")
+    assert again.grey_count([path]) == 6
+    assert json.loads((tmp_path / "cache/test-charts.json").read_text())["format"] == FORMAT
+    # Density above the roll film base, scanner exposure adjusted
+    base = np.array([0.05, 0.05, 0.05])
+    measured = service.grey_above_base([path], open_editor=lambda p: editor, light="tungsten", base=base)
+    assert np.allclose(measured["densities"], np.array(editor.levels) - base, atol=1e-4)
+    assert np.allclose(editor.roll_conversion.base, base)
+    result, grey_path = RollAnalysisService.neutralize_from_charts(measured, light="tungsten", chart_frames=1)
+    assert result["source"] == "test charts" and result["frame_count"] == 1 and result["patches"] == 6
+    # The grey line works on the raw negative, so the curves stay straight
+    assert all(points == [[0.0, 0.0], [1.0, 1.0]] for points in result["curves"].values())
+    assert grey_path.patches == 6 and result["lift"] >= 0.0
+    # No marks removes the chart
+    service.set_chart(path, [], [], open_editor=lambda p: editor)
+    assert service.status([path]) == [] and service.grey_count([path]) == 0
+
+
+def test_patches_need_the_corners_first(service, tmp_path):
+    path = _frame(tmp_path)
+    with pytest.raises(ValueError, match="4 corners"):
+        service.set_chart(path, [], _grey_rects(), open_editor=lambda p: FakeEditor())
+    with pytest.raises(ValueError, match="4 corners"):
+        service.set_chart(path, FULL[:3], _grey_rects(), open_editor=lambda p: FakeEditor())
+
+
+def test_a_changed_frame_drops_its_chart(service, tmp_path):
+    path = _frame(tmp_path)
+    service.set_chart(path, FULL, _grey_rects(), open_editor=lambda p: FakeEditor())
+    os.utime(path, ns=(1, 1))
+    assert service.status([path]) == [] and service.grey_count([path]) == 0
+
+
+def test_new_corners_keep_the_rectangles_on_their_patches(service, tmp_path):
+    path = _frame(tmp_path)
+    editor = FakeEditor()
+    service.set_chart(path, FULL, _grey_rects()[:2], open_editor=lambda p: editor)
+    before = service.status([path])[0]
+    # The user clicks the corners again, closer around the patches and a little skewed
+    corners = [[0.05, 0.35], [0.95, 0.36], [0.94, 0.65], [0.04, 0.64]]
+    service.set_chart(path, corners, before["patches"], open_editor=lambda p: editor,
+                      rect_transform=np.asarray(before["transform"]))
+    after = service.status([path])[0]
+    assert after["corners"] == corners
+    assert after["patches"][0]["rect"] != before["patches"][0]["rect"]
+    for patch, level in zip(after["patches"], editor.levels):
+        assert np.allclose(patch["density"], level, atol=0.01)
+
+
+def test_marks_saved_with_level_guides_still_load_and_measure(service, tmp_path):
+    """Format v1 (level guides) moves to corners over the same scan pixels."""
+    path = _frame(tmp_path)
+    editor = FakeEditor()
+    shear = [[0.98, -0.02, 0.02], [-0.01, 0.98, 0.015], [0.0, 0.0, 1.0]]
+    rects = [[(25 + 45 * i) / 300, 85 / 200, (50 + 45 * i) / 300, 115 / 200] for i in range(6)]
+    old = [test_chart.move_rect(rect, np.eye(3), np.asarray(shear)) for rect in rects]
+    source = editor.sources["editor"]
+    patches = []
+    for index, rect in enumerate(old):
+        code, pixels = test_chart.patch_mean(source, np.asarray(shear), rect)
+        patches.append({"id": f"g{index}", "kind": "grey", "rect": rect,
+                        "code": [float(v) for v in code], "pixels": pixels})
+    cache = tmp_path / "cache"
+    cache.mkdir(exist_ok=True)
+    signature = chart_mark_service._signature(path)
+    (cache / "test-charts.json").write_text(json.dumps({"format": FORMAT_V1, "charts": {str(path): {
+        **signature, "reference": [0.1, 0.1, 0.1], "guides": [[0.1, 0.4, 0.9, 0.42]],
+        "transform": shear, "patches": patches}}}))
+    service.bind(cache)
+    [chart] = service.status([path])
+    assert len(chart["corners"]) == 4 and "guides" not in chart
+    assert service.grey_count([path]) == 6
+    for patch, level in zip(chart["patches"], editor.levels):
+        assert np.allclose(patch["density"], level, atol=1e-4)
+    # Measured again through the new map, each rectangle reads the same pixels
+    transform = np.asarray(chart["transform"])
+    for patch, saved in zip(chart["patches"], patches):
+        code, pixels = test_chart.patch_mean(source, transform, patch["rect"])
+        assert pixels == saved["pixels"] and np.allclose(code, saved["code"])
+    # The next change saves format v2
+    service.set_chart(path, chart["corners"], chart["patches"], open_editor=lambda p: editor)
+    assert json.loads((cache / "test-charts.json").read_text())["format"] == FORMAT
+
+
+def test_neutralize_needs_two_grey_patches():
+    editor = FakeEditor()
+    measured = {"densities": [[0.5, 0.5, 0.5]], "builder_base": editor.builder_film_base(),
+                "master": editor.precalibration_builder.assets.master,
+                "templates": editor.precalibration_builder.assets.templates}
+    with pytest.raises(ValueError, match="at least two grey patches"):
+        RollAnalysisService.neutralize_from_charts(measured, light="tungsten", chart_frames=1)
+
+
+@pytest.mark.skipif(not CHARTS.exists(), reason="the chart roll is not present")
+def test_marked_greys_match_the_chart_on_frame_018(tmp_path):
+    """The popout's coordinates (the whole frame) and the chart image's (the
+    picture area, reduced) must find the same patches."""
+    from nkcolor import roll_chart
+    from nkcolor.nikon import roll_negative
+    from nkcolor.nikon.edit import NikonEditSession
+
+    path = sorted(CHARTS.glob("*.tiff"))[0]
+    editor = NikonEditSession(path, cache_root=tmp_path / "editors")
+    display = np.asarray(editor.sources["display"])[..., :3]
+    picture = roll_negative.picture(display)
+    detection = roll_chart.detect(roll_chart.chart_image(picture))
+    block = roll_chart.chart_block(picture.shape)
+    height, width = display.shape[:2]
+    top = int(height * roll_negative.PICTURE_ROWS[0])
+    left = int(width * roll_negative.PICTURE_COLUMNS[0])
+    pitch = np.hypot(*detection.axes[0]) * block
+    patches = []
+    for index, patch in enumerate(detection.grey):
+        x = (left + patch.center[0] * block) / width
+        y = (top + patch.center[1] * block) / height
+        half = 0.2 * pitch
+        patches.append({"id": f"g{index}", "kind": "grey",
+                        "rect": [x - half / width, y - half / height, x + half / width, y + half / height]})
+    patches = [{**patch, "rect": _view(patch["rect"])} for patch in patches]
+    service = ChartMarkService()
+    service.bind(tmp_path / "cache")
+    service.set_chart(path, FULL, patches, open_editor=lambda p: editor)
+    measured = [p["density"] for p in service.status([path])[0]["patches"]]
+    expected = [patch.density for patch in detection.grey]
+    assert np.allclose(measured, expected, atol=0.03)
+
+
+@pytest.fixture(scope="module")
+def page():
+    with running_blank_browser(profile_prefix="nkcolor-chart-marks-") as browser_page:
+        for name in ("glyphs.js", "image-viewport.js", "features/roll-analysis.js", "features/test-chart-identifier.js"):
+            browser_page.evaluate(f"(0, eval)({json.dumps((STATIC / name).read_text())})")
+        yield browser_page
+
+
+POPOUT = """
+(() => {
+  document.body.innerHTML = `<div id="d" class="hidden" tabindex="-1"><h2 id="t"></h2><span id="h"></span>
+    <button data-tool="corners"></button><button id="reset"></button>
+    <span id="pt"><button data-tool="grey"></button><button data-tool="red"></button></span>
+    <button id="x"></button>
+    <div id="v" style="position:relative;width:400px;height:300px;overflow:hidden">
+      <div id="s" style="position:relative"><div id="f" style="position:absolute">
+        <div id="l" style="position:absolute"><img id="i"></div>
+        <svg id="m" style="position:absolute;overflow:visible"></svg></div></div></div></div>`;
+  const $ = id => document.getElementById(id);
+  globalThis.saves = [];
+  globalThis.urls = [];
+  globalThis.chart = null;
+  globalThis.gate = null;
+  const M = 0.04;
+  // The server's map for an upright box of corners: the box goes to the view, inset by the margin
+  const boxMap = corners => {
+    const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+    const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+    const sx = (1 - 2 * M) / (right - left), sy = (1 - 2 * M) / (bottom - top);
+    return [[sx, 0, M - sx * left], [0, sy, M - sy * top], [0, 0, 1]];
+  };
+  globalThis.identifier = new NkcolorTestChartIdentifier.TestChartIdentifier({
+    elements: {dialog: $('d'), title: $('t'), close: $('x'), viewer: $('v'), stage: $('s'), frame: $('f'),
+      layer: $('l'), image: $('i'), marks: $('m'), tools: document.querySelectorAll('[data-tool]'),
+      reset: $('reset'), hint: $('h'), patchTools: $('pt')},
+    services: {
+      imageUrl: (id, view) => { urls.push(view); return 'data:image/gif;base64,R0lGODlhAQABAAAAACw='; },
+      read: () => globalThis.chart,
+      save: async (id, marks) => { saves.push(JSON.parse(JSON.stringify(marks)));
+        if (globalThis.gate) await globalThis.gate;
+        return marks.corners.length ? {corners: marks.corners, transform: boxMap(marks.corners), patches: marks.patches} : null; },
+      name: id => `Frame ${id}`,
+    },
+  });
+})()
+"""
+
+
+def _at(page, point):
+    return page.evaluate(
+        "(([x,y])=>{const f=document.getElementById('f').getBoundingClientRect();"
+        "return {clientX:f.left+x*f.width,clientY:f.top+y*f.height,pointerId:1,button:0,bubbles:true}})"
+        f"({json.dumps(point)})"
+    )
+
+
+def _drag(page, start, end):
+    page.evaluate(
+        "(([a,b])=>{const v=document.getElementById('v'),f=document.getElementById('f').getBoundingClientRect();"
+        "const at=([x,y])=>({clientX:f.left+x*f.width,clientY:f.top+y*f.height,pointerId:1,button:0,bubbles:true});"
+        "v.dispatchEvent(new PointerEvent('pointerdown',at(a)));v.dispatchEvent(new PointerEvent('pointermove',at(b)));"
+        "v.dispatchEvent(new PointerEvent('pointerup',at(b)));})"
+        f"({json.dumps([start, end])})"
+    )
+
+
+def _click(page, point):
+    _drag(page, point, point)
+
+
+def _settle(page):
+    page.evaluate("new Promise(r => setTimeout(r, 0))")
+
+
+@needs_chrome
+def test_the_popout_takes_four_corners_then_patches_on_the_chart_view(page):
+    """User direction (2026-10-30): select the 4 corners of the chart; crop
+    and skew it so the patches are big targets."""
+    page.evaluate(POPOUT)
+    page.evaluate("identifier.open({id: '7'}); identifier.viewport.setSource({width: 300, height: 200});")
+    copy = page.evaluate("NkcolorTestChartIdentifier.COPY")
+    state = page.evaluate(
+        "({title: document.getElementById('t').textContent, hint: document.getElementById('h').textContent,"
+        "corners: document.querySelector('[data-tool=corners]').getAttribute('aria-pressed'),"
+        "grey: document.querySelector('[data-tool=grey]').disabled, why: document.getElementById('pt').title,"
+        "reset: document.getElementById('reset').classList.contains('hidden'), urls: [...urls]})")
+    # Without corners the popout shows the whole frame and asks for them
+    assert state == {"title": "Frame 7", "hint": copy["hint"], "corners": "true", "grey": True,
+                     "why": copy["needsCorners"], "reset": True, "urls": ["frame"]}
+    # A drag pans and places nothing; clicks place corners
+    _drag(page, [0.2, 0.2], [0.6, 0.6])
+    _settle(page)
+    assert page.evaluate("identifier.marks.corners.length") == 0
+    for point in ([0.3, 0.2], [0.7, 0.2], [0.7, 0.8]):
+        _click(page, point)
+    assert page.evaluate("document.querySelectorAll('#m .chart-corner-handle').length") == 3
+    assert page.evaluate("saves.length") == 0
+    assert not page.evaluate("document.getElementById('reset').classList.contains('hidden')")
+    _click(page, [0.3, 0.8])
+    _settle(page)
+    first = page.evaluate("saves[0]")
+    assert first["patches"] == [] and "rect_transform" not in first
+    assert np.allclose(first["corners"], [[0.3, 0.2], [0.7, 0.2], [0.7, 0.8], [0.3, 0.8]], atol=0.01)
+    # The 4th corner opens the chart view with the grey patch tool
+    state = page.evaluate(
+        "({view: identifier.view, tool: identifier.tool, urls: [...urls], grey: document.querySelector('[data-tool=grey]').disabled,"
+        "hint: document.getElementById('h').classList.contains('hidden'), why: document.getElementById('pt').title})")
+    assert state == {"view": "chart", "tool": "grey", "urls": ["frame", "chart"], "grey": False, "hint": True, "why": ""}
+    # Patches are rectangles in chart view coordinates
+    page.evaluate("identifier.viewport.setSource({width: 400, height: 600})")
+    _drag(page, [0.5, 0.6], [0.4, 0.5])
+    _settle(page)
+    second = page.evaluate("saves[1]")
+    assert second["patches"][0]["kind"] == "grey"
+    assert second["patches"][0]["rect"] == pytest.approx([0.4, 0.5, 0.5, 0.6], abs=0.01)
+    assert second["rect_transform"] == page.evaluate("identifier.marks.transform")
+    # Saving a patch does not render the chart view again
+    assert page.evaluate("urls.length") == 2
+    # Each patch has a circled x that deletes it
+    assert page.evaluate("document.querySelectorAll('#m [data-mark-action=remove]').length") == 1
+    page.evaluate("document.querySelector('#m [data-mark-action=remove]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+    _settle(page)
+    assert page.evaluate("saves[2].patches.length") == 0 and len(page.evaluate("saves[2].corners")) == 4
+    page.evaluate("identifier.close()")
+    assert page.evaluate("document.getElementById('d').classList.contains('hidden')")
+
+
+@needs_chrome
+def test_a_corner_drags_and_the_corners_reset(page):
+    page.evaluate(POPOUT)
+    page.evaluate("globalThis.chart = {corners: [[0.3, 0.2], [0.7, 0.2], [0.7, 0.8], [0.3, 0.8]],"
+                  "transform: [[2.3, 0, -0.65], [0, 1.53, -0.267], [0, 0, 1]],"
+                  "patches: [{id: 'g', kind: 'grey', rect: [0.4, 0.4, 0.5, 0.5]}]}")
+    page.evaluate("identifier.open({id: '7'}); identifier.viewport.setSource({width: 400, height: 600});")
+    # Saved corners open on the chart view
+    assert page.evaluate("[identifier.view, identifier.tool, urls.join()]") == ["chart", None, "chart"]
+    page.evaluate("document.querySelector('[data-tool=corners]').click(); identifier.viewport.setSource({width: 300, height: 200});")
+    assert page.evaluate("[identifier.view, urls.join()]") == ["frame", "chart,frame"]
+    # The frame view shows the corners and where the patches are
+    assert page.evaluate("document.querySelectorAll('#m .chart-corner-handle').length") == 4
+    assert page.evaluate("document.querySelectorAll('#m polygon.chart-patch-grey').length") == 1
+    # Drag one corner: the marks save with the old map so the rectangles follow
+    start, end = _at(page, [0.7, 0.8]), _at(page, [0.75, 0.85])
+    page.evaluate(
+        "(([a,b])=>{const h=document.querySelectorAll('#m .chart-corner-handle')[2],v=document.getElementById('v');"
+        "h.dispatchEvent(new PointerEvent('pointerdown',a));v.dispatchEvent(new PointerEvent('pointermove',b));"
+        "v.dispatchEvent(new PointerEvent('pointerup',b));})"
+        f"({json.dumps([start, end])})"
+    )
+    _settle(page)
+    moved = page.evaluate("saves[0]")
+    assert moved["corners"][2] == pytest.approx([0.75, 0.85], abs=0.01)
+    assert moved["rect_transform"] == [[2.3, 0, -0.65], [0, 1.53, -0.267], [0, 0, 1]]
+    assert page.evaluate("identifier.view") == "frame"
+    # Reset clears the corners; 4 new clicks save them, and the patches go along
+    page.evaluate("document.getElementById('reset').click()")
+    assert page.evaluate("[identifier.marks.corners.length, document.getElementById('h').textContent !== '']") == [0, True]
+    # Until then the patch tools wait for the corners
+    assert page.evaluate("document.querySelector('[data-tool=grey]').disabled") is True
+    page.evaluate("identifier.setTool('grey')")
+    assert page.evaluate("[identifier.view, identifier.tool]") == ["frame", "corners"]
+    for point in ([0.2, 0.1], [0.8, 0.1], [0.8, 0.9], [0.2, 0.9]):
+        _click(page, point)
+    _settle(page)
+    again = page.evaluate("saves[1]")
+    assert len(again["corners"]) == 4 and len(again["patches"]) == 1 and "rect_transform" in again
+    assert page.evaluate("[identifier.view, identifier.tool, urls[urls.length - 1]]") == ["chart", "grey", "chart"]
+    page.evaluate("identifier.close()")
+
+
+@needs_chrome
+def test_a_reset_during_a_save_is_not_undone_by_its_reply(page):
+    """Seen in the real app (2026-10-30): a corner drag saved, the user
+    pressed Reset corners, and the save's reply put the old corners back."""
+    page.evaluate(POPOUT)
+    page.evaluate("globalThis.chart = {corners: [[0.3, 0.2], [0.7, 0.2], [0.7, 0.8], [0.3, 0.8]],"
+                  "transform: [[2.3, 0, -0.65], [0, 1.53, -0.267], [0, 0, 1]], patches: []}")
+    page.evaluate("identifier.open({id: '7'}); document.querySelector('[data-tool=corners]').click();"
+                  "identifier.viewport.setSource({width: 300, height: 200});")
+    page.evaluate("globalThis.release = null; globalThis.gate = new Promise(r => { globalThis.release = r; });"
+                  "identifier.marks.corners[2] = [0.75, 0.85]; globalThis.pending = identifier._save({cornersChanged: true}); 0")
+    page.evaluate("document.getElementById('reset').click()")
+    _click(page, [0.2, 0.1])
+    page.evaluate("globalThis.release(); globalThis.gate = null; pending")
+    assert page.evaluate("identifier.marks.corners") == [[pytest.approx(0.2, abs=0.01), pytest.approx(0.1, abs=0.01)]]
+    assert page.evaluate("identifier.view") == "frame"
+    page.evaluate("identifier.close()")
+
+
+@needs_chrome
+def test_identify_mode_and_chart_neutralize_in_the_roll_section(page):
+    result = page.evaluate(
+        "(async()=>{"
+        "const make=t=>document.createElement(t);"
+        "const analyze=make('button'),identify=make('button'),neutralize=make('button'),status=make('p'),lines=make('p'),"
+        "chart=document.createElementNS('http://www.w3.org/2000/svg','svg');"
+        "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'Not analyzed.',"
+        "test_charts:[],chart_greys:0};const modes=[];"
+        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({elements:{analyze,identify,neutralize,status,chart,lines},"
+        "services:{requestStatus:async()=>saved,requestCollect:async()=>saved,requestNeutralize:async()=>saved,"
+        "requestLight:async()=>saved,requestChart:async()=>saved,applyCurves:()=>{},"
+        "requestTestChart:async marks=>{saved={...saved,chart_greys:2,test_charts:[{capture_id:marks.capture_id,corners:marks.corners,transform:[[1,0,0],[0,1,0],[0,0,1]],"
+        "patches:marks.patches.map(p=>({...p,density:[1,1,1]}))}]};return saved},"
+        "onIdentifyChanged:on=>modes.push(on)}});"
+        "await feature.refresh();"
+        "const before={analyze:analyze.textContent,identify:identify.textContent,neutralize:neutralize.disabled,title:neutralize.title};"
+        "identify.click();const pressed=identify.getAttribute('aria-pressed');"
+        "const saved1=await feature.saveTestChart('a',{capture_id:'a',corners:[[0,0],[1,0],[1,1],[0,1]],patches:[{id:'g1',kind:'grey',rect:[0,0,.1,.1]},{id:'g2',kind:'grey',rect:[.2,0,.3,.1]}]});"
+        "const after={neutralize:neutralize.disabled,title:neutralize.title,chart:feature.testChart('a')?.patches.length,saved:saved1?.patches.length};"
+        "identify.click();feature.dispose();return {before,pressed,after,modes};})()"
+    )
+    copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
+    assert result["before"] == {"analyze": "Analyze roll for neutrals", "identify": "Identify test charts",
+                                "neutralize": True, "title": copy["needsAnalysis"]}
+    assert result["pressed"] == "true" and result["modes"] == [True, False]
+    # Charts alone are not enough: the analysis supplies the shadows below the chart
+    assert result["after"] == {"neutralize": True, "title": copy["needsAnalysis"], "chart": 2, "saved": 2}
+
+
+@needs_chrome
+def test_the_test_chart_chain_button_shows_with_marked_greys_and_runs_both_steps(page):
+    """User report (2026-10-30): "i can mark the test charts but i can't do
+    anything with them." The roll section shows a button that analyzes the
+    roll when needed, then neutralizes from the test charts."""
+    result = page.evaluate(
+        "(async()=>{"
+        "const make=t=>document.createElement(t);"
+        "const analyze=make('button'),neutralize=make('button'),status=make('p'),lines=make('p'),host=make('span'),"
+        "run=make('button'),greyLine=make('button'),sectionLine=make('button'),"
+        "chart=document.createElementNS('http://www.w3.org/2000/svg','svg');host.append(run);"
+        "const idle={available:true,state:'idle',task:'',image_count:5,analyzed:false,frames:[],result:null,message:'',"
+        "test_charts:[],chart_greys:0,grey_line:null,from_charts:false};"
+        "let saved={...idle};const calls=[];const applied=[];const steps=[];"
+        "const queue=[{...idle,state:'running',task:'collect',from_charts:true},"
+        "{...idle,state:'running',task:'neutralize',from_charts:true,analyzed:true},"
+        "{...idle,analyzed:true,chart_greys:6,grey_line:{on:true,summary:{}},result:{green:[],adjustments:{red:[],green:[],blue:[]},"
+        "curves:{red:[[0,0],[1,1]],green:[[0,0],[1,1]],blue:[[0,0],[1,1]]}}}];"
+        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
+        "elements:{analyze,neutralize,status,chart,lines,chartNeutralize:run,chartNeutralizeHost:host,greyLine:[greyLine,sectionLine]},"
+        "services:{requestStatus:async()=>{const next=queue.shift();saved=next;return next},"
+        "requestCollect:async()=>saved,requestNeutralize:async()=>saved,"
+        "requestLight:async()=>saved,requestChart:async()=>saved,applyCurves:c=>applied.push(c),"
+        "requestChartNeutralize:async()=>{calls.push('chain');return {...idle,chart_greys:6,state:'queued',task:'collect',from_charts:true}},"
+        "schedule:(cb)=>{steps.push(cb);return steps.length},cancel:()=>{}}});"
+        "const look=()=>({hidden:host.classList.contains('hidden'),disabled:run.disabled,label:run.textContent,title:host.title,"
+        "line:[greyLine.classList.contains('hidden'),sectionLine.classList.contains('hidden')]});"
+        "feature._apply({...idle});const none=look();"
+        "feature._apply({...idle,chart_greys:1});const one=look();"
+        "feature._apply({...idle,chart_greys:6});const ready=look();"
+        "run.click();await new Promise(r=>setTimeout(r,0));const queued=look();"
+        "await steps.shift()();const analyzing=look();"
+        "await steps.shift()();const neutralizing=look();"
+        "await steps.shift()();const done=look();"
+        "sectionLine.click();await new Promise(r=>setTimeout(r,0));"
+        "feature.dispose();return {none,one,ready,queued,analyzing,neutralizing,done,calls,applied:applied.length};})()"
+    )
+    copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
+    assert result["none"]["hidden"] is True
+    assert result["one"] == {"hidden": False, "disabled": True, "label": copy["chartNeutralize"],
+                             "title": copy["chartNeedsGreys"], "line": [True, True]}
+    # Enabled without an analysis: it runs the analysis first
+    assert result["ready"] == {"hidden": False, "disabled": False, "label": copy["chartNeutralize"],
+                               "title": copy["chartAnalyzesFirst"], "line": [True, True]}
+    assert result["calls"] == ["chain"]
+    assert result["queued"]["disabled"] is True and result["queued"]["label"] == copy["analyzing"]
+    assert result["analyzing"]["label"] == copy["analyzing"]
+    assert result["neutralizing"]["label"] == copy["neutralizing"]
+    # Done: the result applies once and the correction switch shows in both places
+    assert result["done"] == {"hidden": False, "disabled": False, "label": copy["chartNeutralize"],
+                              "title": "", "line": [False, False]}
+    assert result["applied"] == 1
+
+
+def test_the_grey_line_request_needs_a_switch():
+    from nkcolor_webui.models import GreyLineRequest
+
+    assert GreyLineRequest.from_mapping({"on": False}).to_mapping() == {"on": False}
+    for bad in ({}, {"on": 1}, {"on": "yes"}):
+        with pytest.raises(ValueError):
+            GreyLineRequest.from_mapping(bad)
+
+
+class _ImmediateQueue:
+    def __init__(self):
+        self.labels = []
+
+    def submit(self, label, _priority, run, **_options):
+        self.labels.append(label)
+        run(None)
+
+
+def _chain_state(tmp_path, monkeypatch, *, analyzed):
+    """The web state with the test chart chain's collaborators faked."""
+    import threading
+    from types import SimpleNamespace
+    from nkcolor_webui.app import State
+
+    paths = []
+    for index in range(2):
+        path = tmp_path / f"f{index}.tiff"
+        path.write_bytes(b"x" * (index + 1))
+        paths.append(path)
+    calls = []
+    analysis = RollAnalysisService()
+    analysis.bind(tmp_path / "cache")
+
+    def collect(eligible, *, open_editor):
+        from nkcolor_webui.services.roll_analysis_service import frame_signature
+
+        calls.append(("collect", analysis.status(paths)["state"]))
+        frames = [{**frame_signature(path), "reference": [0.1, 0.2, 0.3], "red_shift": 0.0, "blue_shift": 0.0,
+                   "warmth": -0.1, "detected": "daylight",
+                   "chart": {"found": False, "confidence": 0.0, "box": None, "method": "test"}} for path in eligible]
+        return frames, [np.full((8, 3), 1000, np.uint16) for _ in eligible], \
+            [np.full((4, 6, 3), 500, np.uint16) for _ in eligible]
+
+    monkeypatch.setattr(analysis, "collect", collect)
+    if analyzed:
+        token = analysis.begin("collect", 2)
+        analysis.commit_collection(token, *collect(paths, open_editor=None))
+        calls.clear()
+    monkeypatch.setattr(analysis, "population_path", lambda frames, **kw: calls.append(("population", len(frames))))
+
+    def from_charts(measured, **kw):
+        calls.append(("fit", analysis.status(paths)["task"], analysis.status(paths)["analyzed"]))
+        return {"source": "test charts", "curves": {}}, "grey path"
+
+    monkeypatch.setattr(analysis, "neutralize_from_charts", from_charts)
+    charts = SimpleNamespace(
+        grey_count=lambda eligible: 6,
+        status=lambda eligible: [{"path": str(paths[0]), "patches": [{"kind": "grey"}] * 6}],
+        grey_above_base=lambda eligible, **kw: calls.append("measure") or {},
+    )
+    negative = SimpleNamespace(base=lambda: np.zeros(3), grey_line_status=lambda: None,
+                               status=lambda **kw: {"state": "ready"},
+                               set_grey_line=lambda path, result: calls.append(("grey line", path)))
+    state = object.__new__(State)
+    state.__dict__.update(
+        chart_mark_service=charts, roll_analysis_service=analysis, roll_negative_service=negative,
+        shared_state_service=SimpleNamespace(snapshot=lambda: SimpleNamespace(state={})),
+        work_queue=_ImmediateQueue(),
+    )
+    state.capture_lock = threading.RLock()
+    state.project_generation = 1
+    monkeypatch.setattr(state, "_roll_analysis_paths", lambda: list(paths), raising=False)
+    monkeypatch.setattr(state, "_roll_analysis_capture_ids",
+                        lambda: {str(p): f"id{i}" for i, p in enumerate(paths)}, raising=False)
+    monkeypatch.setattr(state, "_roll_analysis_editor", lambda path: None, raising=False)
+    monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: calls.append("rebuild"), raising=False)
+    return state, calls
+
+
+def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path, monkeypatch):
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
+    status = state.queue_test_chart_neutralize()
+    # One task: the analysis runs, then the fit, with the state running throughout
+    assert calls[0] == ("collect", "running")
+    assert ("fit", "neutralize", True) in calls and ("grey line", "grey path") in calls
+    assert calls.index(("fit", "neutralize", True)) > 0
+    assert state.work_queue.labels == ["Analyze roll, then neutralize from test charts"]
+    assert status["analyzed"] is True and status["state"] == "idle" and status["from_charts"] is False
+    assert status["result"]["source"] == "test charts"
+
+
+def test_the_chain_skips_a_current_analysis(tmp_path, monkeypatch):
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
+    state.queue_test_chart_neutralize()
+    assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
+    assert ("fit", "neutralize", True) in calls
+    assert state.work_queue.labels == ["Auto neutralize roll from test charts"]
+
+
+def test_the_chain_needs_two_grey_patches(tmp_path, monkeypatch):
+    state, _calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
+    state.chart_mark_service.grey_count = lambda eligible: 1
+    with pytest.raises(ValueError, match="at least two grey patches"):
+        state.queue_test_chart_neutralize()
+
+
+def test_the_chain_waits_for_a_film_base_measurement_under_way(tmp_path, monkeypatch):
+    """Seen in the real app (2026-10-30): on a new roll the chain reached the
+    film base 0.3 s before its measurement finished and failed."""
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
+    readings = iter([None, None, np.zeros(3)])
+    state.roll_negative_service.base = lambda: next(readings)
+    state.roll_negative_service.status = lambda **kw: {"state": "measuring"}
+    state.queue_test_chart_neutralize()
+    assert ("fit", "neutralize", True) in calls
+
+
+def test_the_chain_measures_the_film_base_when_none_was_measured(tmp_path, monkeypatch):
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
+    negative = state.roll_negative_service
+    measured = []
+    negative.base = lambda: np.zeros(3) if measured else None
+    negative.status = lambda **kw: {"state": "idle"}
+    negative.begin_measurement = lambda count: calls.append(("measure base", count)) or 7
+    negative.mark_measuring = lambda token: token == 7
+    negative.measure = lambda paths: "calibration"
+    negative.commit_measurement = lambda token, calibration: measured.append(calibration) or True
+    state.queue_test_chart_neutralize()
+    assert ("measure base", 2) in calls and measured == ["calibration"]
+    assert ("fit", "neutralize", True) in calls

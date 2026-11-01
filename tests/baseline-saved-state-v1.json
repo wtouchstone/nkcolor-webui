@@ -1,0 +1,51 @@
+{
+  "state": {
+    "edit": {
+      "curves": {
+        "red": [[0, 0], [0.5, 0.4], [1, 1]]
+      },
+      "matrix": [[1, 0.1, 0], [0, 1, 0], [0, 0, 1]]
+    },
+    "pre_calibration": {
+      "analysis_rect": [0.1, 0.2, 0.9, 0.8],
+      "clientProcessing": true
+    },
+    "preferences": {
+      "editPreviewPixels": 1200,
+      "hotkeys": {},
+      "modules": ["histogram", "curves"],
+      "openZoom": "buffer",
+      "quickActions": ["rotate-cw"]
+    },
+    "scan_frames": [{"frame": 1, "offset": 8}],
+    "scanner": {
+      "device": "",
+      "dpi": "2000",
+      "irDustRemoval": "during_scan",
+      "dustQuality": "normal",
+      "ejectAfterScan": false,
+      "exposureB": "",
+      "exposureG": "",
+      "exposureR": "",
+      "film": "negative",
+      "focusMode": "position",
+      "focusPosition": "0",
+      "focusX": "0.5",
+      "focusY": "0.5",
+      "forceAutofocus": false,
+      "format": "",
+      "lockAe": false,
+      "lockPipeline": true,
+      "meter": true,
+      "nikonMeter": true,
+      "previewDpi": "500",
+      "samples": "1",
+      "saveThumbnail": false,
+      "scanFolder": "<scan-folder>",
+      "superfine": false,
+      "bandingCorrection": false,
+      "whiteBalance": "default"
+    },
+    "schema": 11
+  }
+}

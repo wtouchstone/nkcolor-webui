@@ -1,0 +1,28 @@
+{
+  "active_capture_id": null,
+  "active_serial": 0,
+  "author": "",
+  "job": {
+    "items": [],
+    "scan_folders": [],
+    "state": "idle"
+  },
+  "library": [],
+  "project_generation": 0,
+  "project_path": null,
+  "render": {
+    "phase": "",
+    "progress": null,
+    "state": "idle"
+  },
+  "revision": "<revision>",
+  "server_id": "<server-id>",
+  "state": {},
+  "work": {
+    "active": [],
+    "failed": [],
+    "queued": [],
+    "queued_count": 0,
+    "workers": "<workers>"
+  }
+}

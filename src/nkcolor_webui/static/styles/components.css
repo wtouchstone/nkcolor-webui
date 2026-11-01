@@ -1,0 +1,56 @@
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,-apple-system,sans-serif;overflow:hidden}
+button,input,select{font:inherit}
+button,select,input[type=number],input[type=text],input[type=url],input[type=password]{color:var(--text);background:#292929;border:1px solid #4e4e4e;border-radius:4px;padding:6px 8px}
+button{cursor:pointer}
+button:hover{border-color:#858585}
+.primary{background:#8d651f;border-color:#d09a3c}
+.subtitle{margin-left:10px;color:var(--muted);font-weight:400}
+.menu-button{padding:4px 10px;background:transparent}
+.status{font-size:11px;color:var(--muted)}
+.tab{border-color:transparent;background:transparent;padding:7px 18px}
+.tab.active{color:var(--gold);border-bottom-color:var(--gold)}
+section{border-bottom:1px solid #2f2f2f;padding:0 0 14px;margin:0 0 14px}
+h2{font-size:14px;margin:0 0 10px}
+h3{font-size:12px;margin:13px 0 5px}
+p{font-size:12px;line-height:1.45;color:var(--muted);margin:6px 0 10px}
+.section-title,.row,.viewer-head,.axis{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.row{justify-content:flex-start;flex-wrap:wrap;margin-top:10px}
+label{display:grid;grid-template-columns:1fr minmax(92px,130px);align-items:center;gap:8px;margin:8px 0;color:#d1d1d1}
+.toggle{display:flex;justify-content:flex-start}
+.two,.three,.crop-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.three{grid-template-columns:repeat(3,1fr)}
+.two label,.three label,.crop-grid label{display:flex;flex-direction:column;align-items:stretch;gap:4px;margin:3px 0}
+input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--gold)}
+output{font-variant-numeric:tabular-nums;text-align:right}
+details{margin:12px 0;padding-bottom:10px;border-bottom:1px solid #2f2f2f}
+summary{cursor:pointer;color:var(--gold);margin-bottom:10px}
+.tool-group{background:#141414;border:1px solid #363636;border-radius:5px;padding:10px}
+.tool-group>summary{font-size:14px;font-weight:650}
+.hidden{display:none!important}
+pre{white-space:pre-wrap;max-height:180px;overflow:auto;background:#0d0d0d;border:1px solid #2f2f2f;padding:8px;font-size:11px;color:#b2b2b2}
+.icon-button{display:inline-flex;align-items:center;justify-content:center;width:32px;height:30px;padding:5px}
+.icon-button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.icon-button.active{color:var(--gold);border-color:var(--gold);background:#392d18}
+.reset-action,.accept-action{display:block;width:100%;margin-top:9px}
+.reset-action{color:#ffd7ae;background:#4a2919;border-color:#a66032}
+.reset-action:hover{background:#60341e;border-color:#dd874c}
+.accept-action{color:#d8ffe5;background:#17452a;border-color:#3d9c62}
+.accept-action:hover{background:#205c39;border-color:#64ce89}
+.clipping-indicator{position:absolute;top:5px;z-index:2;color:#777777;font-size:15px;line-height:1;cursor:help;filter:drop-shadow(0 1px 1px #000);transition:color .12s ease}
+.clipping-shadow{left:6px}
+.clipping-highlight{right:6px}
+.clipping-indicator:focus-visible{outline:1px solid #9cc9f6;outline-offset:2px}
+.clipping-indicator:after{content:attr(data-tooltip);position:absolute;top:22px;width:max-content;max-width:330px;padding:6px 8px;border:1px solid #525252;border-radius:4px;background:#252525;color:#f0f0f0;font-size:11px;font-weight:400;line-height:1.35;white-space:nowrap;box-shadow:0 3px 12px #0008;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .1s ease}
+.clipping-shadow:after{left:0}
+.clipping-highlight:after{right:0}
+.clipping-indicator:hover:after,.clipping-indicator:focus-visible:after{opacity:1;visibility:visible}
+.rebuild-status{min-height:16px;margin-top:9px;color:var(--muted);font-size:11px}
+.scrub-number{width:104px;cursor:ew-resize;font-variant-numeric:tabular-nums}
+.scrub-number:focus{cursor:text}
+.summary-actions{float:right;display:inline-flex;gap:4px;margin-top:-5px}
+.summary-actions .icon-button{width:27px;height:26px;padding:4px}
+.spinner{width:16px;height:16px;border:2px solid #6e6e6e;border-top-color:var(--gold);border-radius:50%;animation:spin .75s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+

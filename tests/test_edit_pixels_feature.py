@@ -1,0 +1,448 @@
+"""Real-browser checks for the isolated Edit pixel service."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from browser_harness import CHROME, running_browser
+
+
+pytestmark = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is required")
+
+STATIC = Path(__file__).resolve().parents[1] / "src" / "nkcolor_webui" / "static"
+MODULE = STATIC / "features" / "edit-pixels.js"
+HUE_MODULE = STATIC / "hue-curve.js"
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with running_browser(wait_for_app=False) as page:
+        page.evaluate(f"(0, eval)({json.dumps(HUE_MODULE.read_text())})")
+        page.evaluate(f"(0, eval)({json.dumps(MODULE.read_text())})")
+        page.evaluate(
+            """
+            globalThis.makeEditPixelsFixture=()=>{
+              document.body.replaceChildren();
+              const identity=()=>[[0,0],[1,1]],hueIdentity=()=>[];
+              const evaluate=(points,x)=>{
+                if(x<=points[0][0])return points[0][1];
+                for(let index=1;index<points.length;index++){
+                  const right=points[index];
+                  if(x<=right[0]){const left=points[index-1],span=right[0]-left[0];
+                    return span<=0?right[1]:left[1]+(right[1]-left[1])*(x-left[0])/span}
+                }
+                return points.at(-1)[1];
+              };
+              const curveIsIdentity=points=>points.length>=2&&points[0][0]===0&&points[0][1]===0
+                &&points.at(-1)[0]===1&&points.at(-1)[1]===1
+                &&points.every(point=>Math.abs(point[0]-point[1])<1e-12);
+              const {hueCurveIsIdentity}=globalThis.NkcolorHueCurve;
+              const output={curves:{master:identity(),red:identity(),green:identity(),blue:identity()},
+                temperature:0,balance:[0,0,0],contrast:0,brightness:0,
+                grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]},
+                luminance:0,saturation:0,vibrance:0,hue:0,
+                lch:{lightness:identity(),chroma:identity(),hue:hueIdentity()}};
+              const base=document.createElement('canvas');base.width=4;base.height=2;
+              Object.defineProperties(base,{naturalWidth:{get:()=>base.width},naturalHeight:{get:()=>base.height}});
+              const basePixels=new Uint8ClampedArray([
+                10,20,30,255, 40,50,60,255, 70,80,90,255, 100,110,120,255,
+                130,140,150,255, 160,170,180,255, 190,200,210,255, 220,230,240,255,
+              ]);
+              base.getContext('2d').putImageData(new ImageData(basePixels,4,2),0,0);
+              const liveCanvas=document.createElement('canvas'),liveContainer=document.createElement('div');
+              liveContainer.append(liveCanvas);document.body.append(base,liveContainer);
+              let baseKey='base-a',geometry={quarter_turns:0,flip_horizontal:false,
+                flip_vertical:false,rotation:0},cropGeometry={real_crop:[.25,0,.75,1]},
+                activeId='capture-a',densityBounds=[[0,1],[0,1],[0,1]];
+              const scheduled=[],histograms=[],toneProbes=[],densityProbes=[],timings=[],requests=[];
+              const resolvers=[],rejecters=[];
+              const feature=new NkcolorEditPixelsFeature.EditPixelsFeature({
+                elements:{liveCanvas,liveContainer},liveLimit:1200,histogramLimit:512,
+                curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
+                services:{baseImage:()=>base,baseKey:()=>baseKey,output:()=>output,
+                  geometry:()=>geometry,cropGeometry:()=>cropGeometry,
+                  outputSize:(width,height,current)=>current.quarter_turns%2?[height,width]:[width,height],
+                  createCanvas:()=>document.createElement('canvas'),
+                  activeId:()=>activeId,densityBounds:()=>densityBounds,
+                  requestProbe:payload=>new Promise((resolve,reject)=>{
+                    requests.push(payload);resolvers.push(resolve);rejecters.push(reject)}),
+                  setHistograms:value=>histograms.push(value),clearHistograms:()=>histograms.push(null),
+                  setToneProbe:value=>toneProbes.push(value),setDensityProbe:value=>densityProbes.push(value),
+                  recordTiming:(...values)=>timings.push(values),now:()=>100,
+                  schedule:callback=>scheduled.push(callback)},
+              });
+              return {feature,output,base,basePixels,liveCanvas,liveContainer,scheduled,histograms,
+                toneProbes,densityProbes,timings,requests,resolvers,rejecters,evaluate,curveIsIdentity,
+                hueCurveIsIdentity,setBaseKey:value=>{baseKey=value},setGeometry:value=>{geometry=value},
+                setCrop:value=>{cropGeometry=value},setActive:value=>{activeId=value},
+                setBounds:value=>{densityBounds=value},flush:()=>{while(scheduled.length)scheduled.shift()()}};
+            };
+            """
+        )
+        yield page
+
+
+def test_constructor_requires_only_pixel_dependencies(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const canvas=document.createElement('canvas');
+          try{new NkcolorEditPixelsFeature.EditPixelsFeature({elements:{liveCanvas:canvas}})}
+          catch(error){return error.message}
+          return '';
+        })()
+        """
+    )
+
+    assert result == "EditPixelsFeature needs a baseImage function."
+
+
+def test_identity_and_straight_points_preserve_every_output_byte_and_bin(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditPixelsFixture(),math=fixture.feature.math;
+          const straight=[[0,0],[.2,.2],[.5,.5],[.8,.8],[1,1]];
+          for(const name of ['master','red','green','blue'])fixture.output.curves[name]=straight.map(point=>[...point]);
+          const source=new Uint8ClampedArray(256*4);
+          for(let code=0;code<256;code++){
+            const index=code*4;source[index]=code;source[index+1]=255-code;
+            source[index+2]=(code*37)%256;source[index+3]=code%17?255:0;
+          }
+          const edited=new Uint8ClampedArray(source.length),counts=[0,1,2,3].map(()=>new Uint32Array(256));
+          math.editPixels(source,edited,math.outputLuts(fixture.output),
+            math.gradingOffsets(fixture.output),fixture.output,counts);
+          const analysis=math.analyze(source,fixture.output);
+          return {source:Array.from(source),edited:Array.from(edited),
+            counts:counts.map(values=>Array.from(values)),analysis};
+        })()
+        """
+    )
+
+    source = result["source"]
+    expected = source[:]
+    for index in range(0, len(expected), 4):
+        if expected[index + 3] == 0:
+            expected[index : index + 4] = [0, 0, 0, 0]
+    assert result["edited"] == expected
+
+    expected_counts = [[0] * 256 for _ in range(4)]
+    for index in range(0, len(expected), 4):
+        if expected[index + 3] == 0:
+            continue
+        red, green, blue = expected[index : index + 3]
+        expected_counts[0][red] += 1
+        expected_counts[1][green] += 1
+        expected_counts[2][blue] += 1
+        expected_counts[3][round(0.2126 * red + 0.7152 * green + 0.0722 * blue)] += 1
+    assert result["counts"] == expected_counts
+    assert result["analysis"]["sourceHistograms"]["red"] == expected_counts[0]
+    assert result["analysis"]["liveHistograms"]["green"] == expected_counts[1]
+    assert result["analysis"]["liveHistograms"]["blue"] == expected_counts[2]
+    assert result["analysis"]["liveHistograms"]["white"] == expected_counts[3]
+
+
+def test_all_color_math_matches_the_pre_extraction_functions(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditPixelsFixture(),math=fixture.feature.math,output=fixture.output;
+          output.curves.master=[[0,0],[.32,.21],[.73,.84],[1,1]];
+          output.curves.red=[[0,0],[.44,.51],[1,1]];
+          output.curves.green=[[0,0],[.58,.46],[1,1]];
+          output.curves.blue=[[0,0],[.35,.29],[1,1]];
+          output.temperature=.17;output.balance=[.11,-.07,.05];output.contrast=.13;output.brightness=-.09;
+          output.grading={shadows:[35,.21],midtones:[190,.16],highlights:[280,.12]};
+          output.luminance=.08;output.saturation=.19;output.vibrance=-.12;output.hue=.07;
+          output.lch.lightness=[[0,0],[.4,.33],[1,1]];
+          output.lch.chroma=[[0,0],[.6,.72],[1,1]];
+          output.lch.hue=[[.31,.32,.2],[.72,-.22,.15]];
+          const source=new Uint8ClampedArray(1024);
+          for(let index=0;index<source.length;index+=4){const pixel=index/4;
+            source[index]=(pixel*53+7)%256;source[index+1]=(pixel*97+19)%256;
+            source[index+2]=(pixel*193+31)%256;source[index+3]=pixel%29?255:0}
+          const target=new Uint8ClampedArray(source.length);
+          math.editPixels(source,target,math.outputLuts(output),math.gradingOffsets(output),output);
+          const analysis=math.analyze(source,output);
+          return crypto.subtle.digest('SHA-256',target).then(buffer=>({
+            bytes:Array.from(target),digest:[...new Uint8Array(buffer)].map(value=>value.toString(16).padStart(2,'0')).join(''),
+            source:analysis.sourceHistograms,live:analysis.liveHistograms,lch:analysis.lchHistograms,
+            clipping:analysis.clipping,
+          }));
+        })()
+        """
+    )
+
+    assert len(result["bytes"]) == 1024
+    assert result["digest"] == "0357f0c973fe6af3471a3211da39a46e6d544166107fc955ca35fcfc59ca5f6d"
+    assert sum(result["source"]["white"]) == 247
+    assert sum(result["live"]["red"]) == 247
+    assert sum(result["lch"]["lightness"]) == 247
+    assert sum(result["lch"]["chroma"]) == 247
+    assert sum(result["lch"]["hue"]) == 247
+    assert result["clipping"] == {
+        "total": 247,
+        "shadows": [80, 52, 14],
+        "highlights": [49, 35, 54],
+        "anyShadows": 146,
+        "anyHighlights": 135,
+    }
+
+
+def test_live_preview_and_crop_histogram_use_stable_sources(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditPixelsFixture(),feature=fixture.feature;
+          const prepared=feature.prepareLiveBase(),queuedAfterPrepare=fixture.scheduled.length;
+          const firstQueue=feature.queueLive(),secondQueue=feature.queueLive();fixture.flush();
+          const crop=Array.from(feature.cropPixels()),same=feature.cropPixels()===feature.cropBasePixels;
+          const sample=feature.sampleTone([.75,.75]);
+          return {prepared,queuedAfterPrepare,firstQueue,secondQueue,
+            live:Array.from(fixture.liveCanvas.getContext('2d').getImageData(0,0,4,2).data),
+            liveClass:fixture.liveContainer.classList.contains('live'),crop,same,sample,
+            histogramCount:fixture.histograms.length,timingNames:fixture.timings.map(item=>item[0])};
+        })()
+        """
+    )
+
+    assert result == {
+        "prepared": True,
+        "queuedAfterPrepare": 1,
+        "firstQueue": True,
+        "secondQueue": False,
+        "live": [
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
+            130, 140, 150, 255, 160, 170, 180, 255, 190, 200, 210, 255, 220, 230, 240, 255,
+        ],
+        "liveClass": True,
+        "crop": [40, 50, 60, 255, 70, 80, 90, 255, 160, 170, 180, 255, 190, 200, 210, 255],
+        "same": True,
+        "sample": {"source": [190, 200, 210], "live": [190, 200, 210], "beforeHue": [190, 200, 210]},
+        "histogramCount": 2,
+        "timingNames": ["histogram render", "live color frame", "histogram render"],
+    }
+
+
+def test_probe_queue_rejects_stale_results_and_clear_disposes_state(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makeEditPixelsFixture(),feature=fixture.feature;feature.prepareLiveBase();fixture.flush();
+          feature.queueProbe([.1,.1]);feature.queueProbe([.9,.9]);
+          const before={requests:fixture.requests.map(item=>item.point),tones:[...fixture.toneProbes]};
+          fixture.resolvers[0]({capture_id:'capture-a',density:[.1,.2,.3]});await Promise.resolve();await Promise.resolve();
+          const afterFirst={requests:fixture.requests.map(item=>item.point),density:[...fixture.densityProbes]};
+          fixture.resolvers[1]({capture_id:'capture-a',density:[.7,.8,.9]});await Promise.resolve();await Promise.resolve();
+          const afterSecond=[...fixture.densityProbes];
+          feature.clearProbe();feature.dispose();
+          return {before,afterFirst,afterSecond,finalTone:fixture.toneProbes.at(-1),
+            finalDensity:fixture.densityProbes.at(-1),canvas:[fixture.liveCanvas.width,fixture.liveCanvas.height],
+            histograms:fixture.histograms.at(-1)};
+        })()
+        """
+    )
+
+    assert result["before"]["requests"] == [[0.1, 0.1]]
+    assert len(result["before"]["tones"]) == 2
+    assert result["afterFirst"] == {"requests": [[0.1, 0.1], [0.9, 0.9]], "density": []}
+    assert result["afterSecond"] == [[0.7, 0.8, 0.9]]
+    assert result["finalTone"] is None
+    assert result["finalDensity"] is None
+    assert result["canvas"] == [0, 0]
+    assert result["histograms"] is None
+
+
+def test_failed_probe_does_not_block_the_latest_request(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makeEditPixelsFixture(),feature=fixture.feature;feature.prepareLiveBase();fixture.flush();
+          feature.queueProbe([.2,.2]);feature.queueProbe([.8,.8]);
+          fixture.rejecters[0](new Error('probe failed'));await Promise.resolve();await Promise.resolve();
+          const afterFailure=fixture.requests.map(item=>item.point);
+          fixture.resolvers[1]({capture_id:'capture-a',density:[.4,.5,.6]});
+          await Promise.resolve();await Promise.resolve();
+          const answer={afterFailure,density:[...fixture.densityProbes]};feature.dispose();return answer;
+        })()
+        """
+    )
+
+    assert result == {
+        "afterFailure": [[0.2, 0.2], [0.8, 0.8]],
+        "density": [[0.4, 0.5, 0.6]],
+    }
+
+
+def test_base_preview_cache_hit_invalidation_and_disposal(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          document.body.replaceChildren();
+          const liveCanvas=document.createElement('canvas');
+          const requests=[],images=[],timings=[],urlEvents=[];
+          let prepares=0,revision=1,highlightRecovery=false;
+          const feature=new NkcolorEditPixelsFeature.EditPixelsFeature({
+            elements:{liveCanvas},
+            curves:{evaluate:(points,x)=>x,curveIsIdentity:()=>true,hueCurveIsIdentity:()=>true},
+            objectUrls:{
+              set:(key,blob)=>{const url=`blob:${blob.size}`;urlEvents.push(['set',key,url]);return url},
+              delete:key=>{urlEvents.push(['delete',key]);return true},
+            },
+            services:{
+              createBaseImage:()=>{const image={complete:false,naturalWidth:4,naturalHeight:2,
+                src:'',decode:async()=>{image.complete=true;image.decodes=(image.decodes||0)+1}};
+                images.push(image);return image},
+              basePayload:original=>({curves:{revision},matrix:[[1]],density_bounds:[[0,1]],
+                cms:true,highlight_recovery:highlightRecovery,original,quality:'display'}),
+              requestBase:async payload=>{requests.push(payload);return{blob:async()=>new Blob(['base'])}},
+              output:()=>({curves:{},grading:{}}),geometry:()=>({}),cropGeometry:()=>null,
+              outputSize:(width,height)=>[width,height],createCanvas:()=>document.createElement('canvas'),
+              activeId:()=>null,densityBounds:()=>null,requestProbe:async()=>({}),
+              recordTiming:(...values)=>timings.push(values),now:()=>100,
+              schedule:callback=>callback(),
+            },
+          });
+          feature.prepareLiveBase=()=>{prepares++;return true};
+          await Promise.all([feature.ensureBase(false),feature.ensureBase(false)]);
+          const first={requests:requests.length,images:images.length,decodes:images[0].decodes,
+            prepares,key:feature.baseKey,url:feature.baseUrl};
+          await feature.ensureBase(false);
+          const cached={requests:requests.length,images:images.length,prepares};
+          highlightRecovery=true;await feature.ensureBase(false);
+          const recovery={requests:requests.length,images:images.length,prepares,key:feature.baseKey};
+          feature.invalidateBase();revision=2;await feature.ensureBase(false);
+          const invalidated={requests:requests.length,images:images.length,prepares,key:feature.baseKey};
+          feature.dispose();
+          return {first,cached,recovery,invalidated,timings,urlEvents,src:feature.baseImage?.src||''};
+        })()
+        """
+    )
+
+    assert result["first"]["requests"] == 1
+    assert result["first"]["images"] == 1
+    assert result["first"]["decodes"] == 1
+    assert result["first"]["prepares"] == 1
+    assert result["first"]["url"] == "blob:4"
+    assert json.loads(result["first"]["key"]) == {
+        "curves": {"revision": 1},
+        "matrix": [[1]],
+        "light": "tungsten",
+        "analysis_rect": None,
+        "density_bounds": [[0, 1]],
+        "cms": True,
+        "highlight_recovery": False,
+        "enhancement": None,
+        "infrared_dust": None,
+        "edit_preview_pixels": None,
+        "original": False,
+    }
+    assert result["cached"] == {"requests": 1, "images": 1, "prepares": 1}
+    assert result["recovery"]["requests"] == 2
+    assert result["recovery"]["images"] == 2
+    assert result["recovery"]["prepares"] == 2
+    assert '"highlight_recovery":true' in result["recovery"]["key"]
+    assert result["invalidated"]["requests"] == 3
+    assert result["invalidated"]["images"] == 3
+    assert result["invalidated"]["prepares"] == 3
+    assert result["first"]["key"] != result["invalidated"]["key"]
+    assert [item[0] for item in result["timings"]] == [
+        "editor base fetch and decode",
+        "editor base fetch and decode",
+        "editor base fetch and decode",
+    ]
+    assert result["urlEvents"][-1] == ["delete", "editor-base"]
+    assert result["src"] == ""
+
+
+def test_prepare_histograms_loads_a_base_before_it_queues(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makeEditPixelsFixture(),calls=[];
+          fixture.feature.ensureBase=async original=>{calls.push(['base',original]);return true};
+          fixture.feature.queueHistograms=()=>{calls.push(['histogram']);return true};
+          const ready=await fixture.feature.prepareHistograms(true);
+          fixture.feature.ensureBase=async()=>false;
+          const stale=await fixture.feature.prepareHistograms(false);
+          return{ready,stale,calls,lastHistogram:fixture.histograms.at(-1)};
+        })()
+        """
+    )
+
+    assert result == {
+        "ready": True,
+        "stale": False,
+        "calls": [["base", True], ["histogram"]],
+        "lastHistogram": None,
+    }
+
+
+def test_stale_base_preview_load_cannot_replace_the_latest_image(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const liveCanvas=document.createElement('canvas'),pending=[],images=[],sets=[];
+          let revision=1,prepares=0;
+          const feature=new NkcolorEditPixelsFeature.EditPixelsFeature({
+            elements:{liveCanvas},
+            curves:{evaluate:(points,x)=>x,curveIsIdentity:()=>true,hueCurveIsIdentity:()=>true},
+            objectUrls:{set:(key,blob)=>{sets.push(blob.size);return`blob:${blob.size}`},delete:()=>true},
+            services:{
+              createBaseImage:()=>{const image={complete:false,naturalWidth:4,naturalHeight:2,
+                src:'',decode:async()=>{image.complete=true}};images.push(image);return image},
+              basePayload:original=>({curves:{revision},matrix:[[1]],density_bounds:[[0,1]],
+                cms:true,highlight_recovery:false,original}),
+              requestBase:payload=>new Promise(resolve=>pending.push({payload,resolve})),
+              output:()=>({curves:{},grading:{}}),geometry:()=>({}),cropGeometry:()=>null,
+              outputSize:(width,height)=>[width,height],createCanvas:()=>document.createElement('canvas'),
+              activeId:()=>null,densityBounds:()=>null,requestProbe:async()=>({}),schedule:callback=>callback(),
+            },
+          });
+          feature.prepareLiveBase=()=>{prepares++;return true};
+          const oldLoad=feature.ensureBase(false);revision=2;const newLoad=feature.ensureBase(false);
+          pending[1].resolve({blob:async()=>new Blob(['newer'])});await newLoad;
+          pending[0].resolve({blob:async()=>new Blob(['old'])});await oldLoad;
+          const answer={requests:pending.map(item=>item.payload.curves.revision),sets,
+            imageCount:images.length,src:feature.baseImage.src,key:feature.baseKey,prepares};
+          feature.dispose();return answer;
+        })()
+        """
+    )
+
+    assert result["requests"] == [1, 2]
+    assert result["sets"] == [5]
+    assert result["imageCount"] == 1
+    assert result["src"] == "blob:5"
+    assert '"revision":2' in result["key"]
+    assert result["prepares"] == 1
+
+
+def test_viewer_binding_maps_moves_clears_leave_and_detaches_on_dispose(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditPixelsFixture(),viewer=document.createElement('div'),moves=[],clears=[];
+          document.body.append(viewer);
+          fixture.feature.queueProbe=point=>{moves.push(point);return true};
+          fixture.feature.clearProbe=()=>{clears.push('clear')};
+          fixture.feature.bindViewer(viewer,event=>event.clientX>0?[event.clientX,event.clientY]:null);
+          viewer.dispatchEvent(new PointerEvent('pointermove',{clientX:4,clientY:7}));
+          viewer.dispatchEvent(new PointerEvent('pointermove',{clientX:0,clientY:9}));
+          viewer.dispatchEvent(new PointerEvent('pointerleave'));
+          const before={moves:[...moves],clears:clears.length};
+          fixture.feature.dispose();
+          viewer.dispatchEvent(new PointerEvent('pointermove',{clientX:8,clientY:3}));
+          viewer.dispatchEvent(new PointerEvent('pointerleave'));
+          return {before,after:{moves:[...moves],clears:clears.length}};
+        })()
+        """
+    )
+
+    assert result == {
+        "before": {"moves": [[4, 7]], "clears": 2},
+        "after": {"moves": [[4, 7]], "clears": 3},
+    }

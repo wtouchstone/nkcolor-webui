@@ -1,0 +1,19 @@
+from nkcolor_webui.models.route_registry import ROUTES
+from nkcolor_webui.routes.dispatcher import GET_HANDLERS, POST_HANDLERS, route_keys
+
+
+def test_dispatch_table_matches_every_declared_route_exactly():
+    assert set(route_keys()) == {route.key for route in ROUTES}
+    # 2026-10-29: roll analysis has four routes; roll grey had two.
+    # 2026-10-30: +1 for the frame chart override, +1 for the chart picture,
+    # +2 for hand-marked test charts (marks and the large frame image),
+    # +1 for the test chart chain (analysis, then neutralize).
+    assert len(route_keys()) == len(ROUTES) == 66
+
+
+def test_dispatch_table_assigns_each_path_once():
+    assert len(GET_HANDLERS) == len(set(GET_HANDLERS))
+    assert len(POST_HANDLERS) == len(set(POST_HANDLERS))
+    assert GET_HANDLERS["/"] is GET_HANDLERS["/api/status"]
+    assert "/api/scanner/preview.jpg" not in GET_HANDLERS
+    assert POST_HANDLERS["/api/export"] is not POST_HANDLERS["/api/render"]

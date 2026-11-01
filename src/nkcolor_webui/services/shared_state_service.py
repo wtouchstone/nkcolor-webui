@@ -1,0 +1,240 @@
+"""Thread-safe ownership of the browser's shared application state."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+import json
+from types import MappingProxyType
+import threading
+import time
+from typing import Callable, Mapping, Optional, Tuple
+import uuid
+
+
+StateMapping = Mapping[str, object]
+SanitizeState = Callable[[object], object]
+MergeState = Callable[[object, object, object], object]
+
+
+def _freeze(value: object) -> object:
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_freeze(item) for item in value)
+    return copy.deepcopy(value)
+
+
+def _copy_mapping(value: StateMapping) -> dict:
+    thawed = _thaw(value)
+    assert isinstance(thawed, dict)
+    return thawed
+
+
+def _thaw(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): _thaw(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw(item) for item in value]
+    return copy.deepcopy(value)
+
+
+def _crop_geometry_map(state: StateMapping) -> dict:
+    frame_edits = state.get("frame_edits", {})
+    if not isinstance(frame_edits, Mapping):
+        return {}
+    return {
+        str(key)[len("capture:") :]: copy.deepcopy(edit.get("geometry", {}))
+        for key, edit in frame_edits.items()
+        if str(key).startswith("capture:")
+        and isinstance(edit, Mapping)
+        and isinstance(edit.get("geometry"), Mapping)
+    }
+
+
+@dataclass(frozen=True)
+class SharedStateSnapshot:
+    server_id: str
+    revision: int
+    author: str
+    state: StateMapping
+
+    def to_mapping(self) -> dict:
+        return {
+            "server_id": self.server_id,
+            "revision": self.revision,
+            "author": self.author,
+            "state": _copy_mapping(self.state),
+        }
+
+
+@dataclass(frozen=True)
+class SharedStateChange:
+    server_id: str
+    changed: bool
+    changed_crop_ids: Tuple[str, ...]
+    revision: int
+    author: str
+    state: StateMapping
+
+    def to_mapping(self) -> dict:
+        return {
+            "server_id": self.server_id,
+            "changed": self.changed,
+            "changed_crop_ids": list(self.changed_crop_ids),
+            "revision": self.revision,
+            "author": self.author,
+            "state": _copy_mapping(self.state),
+        }
+
+
+class SharedStateService:
+    """Own shared browser state without persistence or application callbacks."""
+
+    def __init__(
+        self,
+        initial_state: StateMapping,
+        sanitize: SanitizeState,
+        merge: MergeState,
+        *,
+        server_id: Optional[str] = None,
+        initial_revision: Optional[int] = None,
+        author: str = "",
+    ):
+        if not isinstance(initial_state, Mapping):
+            raise TypeError("initial shared state must be an object")
+        if not callable(sanitize):
+            raise TypeError("shared-state sanitizer must be callable")
+        if not callable(merge):
+            raise TypeError("shared-state merger must be callable")
+        revision = int(time.time() * 1000) if initial_revision is None else int(initial_revision)
+        if revision < 0:
+            raise ValueError("initial shared-state revision must not be negative")
+        self._server_id = str(server_id or uuid.uuid4().hex)
+        if not self._server_id:
+            raise ValueError("shared-state server id must not be empty")
+        self._sanitize = sanitize
+        self._merge = merge
+        self._lock = threading.Lock()
+        # Preserve the loaded representation until the first update. The
+        # sanitizer performs schema migration using the submitted old state.
+        self._state = _copy_mapping(initial_state)
+        self._revision = revision
+        self._author = str(author)[:100]
+
+    @property
+    def server_id(self) -> str:
+        return self._server_id
+
+    def _snapshot_locked(self) -> SharedStateSnapshot:
+        return SharedStateSnapshot(
+            server_id=self._server_id,
+            revision=self._revision,
+            author=self._author,
+            state=_freeze(self._state),
+        )
+
+    def snapshot(self) -> SharedStateSnapshot:
+        """Return an isolated, immutable view of the current shared state."""
+        with self._lock:
+            return self._snapshot_locked()
+
+    def replace(
+        self,
+        state: StateMapping,
+        author: str = "server",
+        *,
+        sanitize: bool = True,
+    ) -> SharedStateSnapshot:
+        """Replace all shared state and advance its revision once."""
+        if not isinstance(state, Mapping):
+            raise TypeError("shared state must be an object")
+        prepared = (
+            self._sanitize(_copy_mapping(state))
+            if sanitize
+            else _copy_mapping(state)
+        )
+        if not isinstance(prepared, Mapping):
+            raise TypeError("shared-state sanitizer must return an object")
+        with self._lock:
+            self._state = _copy_mapping(prepared)
+            self._revision += 1
+            self._author = str(author)[:100]
+            return self._snapshot_locked()
+
+    def update(
+        self,
+        envelope: StateMapping,
+        media_loaded: Optional[bool] = None,
+    ) -> SharedStateChange:
+        """Merge one client update and report effects for the application facade."""
+        if not isinstance(envelope, Mapping):
+            raise TypeError("shared-state update must be an object")
+        client_server_id = envelope.get("server_id", "")
+        if not isinstance(client_server_id, str):
+            raise TypeError("shared-state server id must be text")
+        if client_server_id.strip() and client_server_id.strip() != self._server_id:
+            raise ValueError("the server restarted; refresh the shared state")
+        state = envelope.get("state", {})
+        base = envelope.get("base_state", {})
+        if not isinstance(state, Mapping):
+            raise ValueError("shared state must be an object")
+        if not isinstance(base, Mapping):
+            raise ValueError("shared base state must be an object")
+        try:
+            encoded = json.dumps(state, separators=(",", ":"))
+        except (TypeError, ValueError) as error:
+            raise ValueError("shared state must contain JSON values") from error
+        if len(encoded) > 1_000_000:
+            raise ValueError("shared state is too large")
+        author = envelope.get("author", "")
+        if not isinstance(author, str):
+            raise TypeError("shared-state author must be text")
+
+        with self._lock:
+            old_crop_geometries = _crop_geometry_map(self._state)
+            merged = self._merge(
+                _copy_mapping(self._state),
+                _copy_mapping(base),
+                _copy_mapping(state),
+            )
+            prepared = self._sanitize(merged)
+            if not isinstance(prepared, Mapping):
+                raise TypeError("shared-state sanitizer must return an object")
+            prepared = _copy_mapping(prepared)
+            if media_loaded is False:
+                prepared["scan_frames"] = []
+            new_crop_geometries = _crop_geometry_map(prepared)
+            changed_crop_ids = tuple(
+                sorted(
+                    capture_id
+                    for capture_id in old_crop_geometries.keys()
+                    | new_crop_geometries.keys()
+                    if old_crop_geometries.get(capture_id)
+                    != new_crop_geometries.get(capture_id)
+                )
+            )
+            changed = prepared != self._state
+            if changed:
+                self._state = prepared
+                self._revision += 1
+                self._author = author[:100]
+            return SharedStateChange(
+                server_id=self._server_id,
+                changed=changed,
+                changed_crop_ids=changed_crop_ids if changed else (),
+                revision=self._revision,
+                author=self._author,
+                state=_freeze(self._state),
+            )
+
+    def scanner_folder(self) -> str:
+        """Return the current saved scanner folder, or an empty string."""
+        with self._lock:
+            scanner = self._state.get("scanner", {})
+            if not isinstance(scanner, Mapping):
+                return ""
+            folder = scanner.get("scanFolder", "")
+            return folder if isinstance(folder, str) else ""

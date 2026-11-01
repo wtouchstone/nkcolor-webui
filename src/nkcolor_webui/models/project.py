@@ -1,0 +1,131 @@
+"""Project item records returned by the Web UI API."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Mapping, Optional
+
+from ._values import (
+    EMPTY_MAPPING,
+    boolean,
+    extras_from,
+    integer,
+    optional_integer,
+    optional_text,
+    require_mapping,
+    text,
+    thaw_json,
+)
+
+
+_FIELDS = (
+    "id",
+    "name",
+    "active",
+    "process",
+    "nikon_available",
+    "infrared_available",
+    "warning",
+    "preview",
+    "frame",
+    "frame_offset",
+    "frame_rotation",
+    "prepared",
+    "cache_ready",
+    "cache_error",
+    "thumbnail_version",
+)
+
+
+@dataclass(frozen=True)
+class ProjectItemApiRecord:
+    id: str
+    name: str
+    active: bool = False
+    process: Optional[str] = None
+    nikon_available: bool = False
+    infrared_available: bool = False
+    warning: Optional[str] = None
+    preview: bool = False
+    frame: Optional[int] = None
+    frame_offset: Optional[int] = None
+    frame_rotation: Optional[int] = None
+    prepared: bool = False
+    cache_ready: bool = False
+    cache_error: Optional[str] = None
+    thumbnail_version: int = 0
+    extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "ProjectItemApiRecord":
+        data = require_mapping(value, "project item")
+        if "id" not in data or "name" not in data:
+            raise ValueError("project item needs id and name")
+        item_id = text(data["id"], "project item id", empty=False)
+        name = text(data["name"], "project item name", empty=False)
+        frame = optional_integer(data.get("frame"), "project item frame")
+        if frame is not None and frame < 0:
+            raise ValueError("project item frame must not be negative")
+        frame_rotation = optional_integer(
+            data.get("frame_rotation"), "project item frame rotation"
+        )
+        if frame_rotation is not None and frame_rotation not in range(4):
+            raise ValueError("project item frame rotation must be from 0 through 3")
+        thumbnail_version = integer(
+            data.get("thumbnail_version", 0), "project item thumbnail version"
+        )
+        if thumbnail_version < 0:
+            raise ValueError("project item thumbnail version must not be negative")
+        return cls(
+            id=item_id,
+            name=name,
+            active=boolean(data.get("active", False), "project item active"),
+            process=optional_text(data.get("process"), "project item process"),
+            nikon_available=boolean(
+                data.get("nikon_available", False), "project item Nikon availability"
+            ),
+            infrared_available=boolean(
+                data.get("infrared_available", False),
+                "project item infrared availability",
+            ),
+            warning=optional_text(data.get("warning"), "project item warning"),
+            preview=boolean(data.get("preview", False), "project item preview"),
+            frame=frame,
+            frame_offset=optional_integer(
+                data.get("frame_offset"), "project item frame offset"
+            ),
+            frame_rotation=frame_rotation,
+            prepared=boolean(data.get("prepared", False), "project item prepared"),
+            cache_ready=boolean(
+                data.get("cache_ready", False), "project item cache readiness"
+            ),
+            cache_error=optional_text(
+                data.get("cache_error"), "project item cache error"
+            ),
+            thumbnail_version=thumbnail_version,
+            extra_fields=extras_from(data, _FIELDS),
+        )
+
+    def to_mapping(self) -> dict:
+        result = thaw_json(self.extra_fields)
+        assert isinstance(result, dict)
+        result.update(
+            {
+                "id": self.id,
+                "name": self.name,
+                "active": self.active,
+                "process": self.process,
+                "nikon_available": self.nikon_available,
+                "infrared_available": self.infrared_available,
+                "warning": self.warning,
+                "preview": self.preview,
+                "frame": self.frame,
+                "frame_offset": self.frame_offset,
+                "frame_rotation": self.frame_rotation,
+                "prepared": self.prepared,
+                "cache_ready": self.cache_ready,
+                "cache_error": self.cache_error,
+                "thumbnail_version": self.thumbnail_version,
+            }
+        )
+        return result

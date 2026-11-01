@@ -1,0 +1,14 @@
+__pycache__/
+.DS_Store
+.pytest_cache/
+*.egg-info/
+*.log
+dist/
+build/
+.build-standalone/
+.build-windows-test/
+.venv/
+library/
+packaging/windows-launcher/target/
+packaging/windows-onefile/target/
+browser-native/target/

@@ -1,0 +1,3 @@
+@media(max-width:1000px){:root{--edit-rail-width:160px}main{grid-template-columns:var(--edit-rail-width) 5px minmax(0,1fr) 360px}}
+@media(max-width:850px){body{overflow:auto}main{display:block;height:auto}.panel{border:0!important}.edit-rail,.edit-rail-resize{display:none!important}.workspace,.scan-workspace{min-height:600px}.viewer{height:65vh}.status{display:none}.scanner-activity summary{grid-template-columns:auto minmax(80px,140px) 70px auto}}
+

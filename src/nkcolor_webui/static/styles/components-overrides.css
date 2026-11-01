@@ -1,0 +1,52 @@
+section{padding-bottom:9px;margin-bottom:9px}
+h2{margin-bottom:6px}
+h3{margin:8px 0 4px}
+label{margin:5px 0;gap:6px}
+button,select,input[type=number],input[type=text]{padding:4px 6px}
+details{margin:7px 0;padding-bottom:6px}
+summary{margin-bottom:6px}
+.tool-group{padding:7px}
+.row{margin-top:6px}
+.grade-field{display:flex;align-items:center;justify-content:center;color:#7f7f7f;font-size:9px}
+.grade-field+ .grade-field{border-left:1px solid #363636}
+.frame-context-menu{position:fixed;z-index:1000;display:grid;min-width:150px;padding:5px;border:1px solid #535353;border-radius:5px;background:#1f1f1f;box-shadow:0 8px 24px #000b}
+.frame-context-menu button{text-align:left;border-color:transparent;background:transparent}
+.frame-context-menu button:hover:not(:disabled){background:#323232}
+.frame-context-menu button:disabled{cursor:default;color:#6b6b6b}
+.frame-context-menu .danger:not(:disabled){color:#f39a9a}
+.full-action{width:100%}
+.field-help{margin:-2px 0 8px;font-size:10px}
+.framing-thumbnail{display:flex;align-items:center;justify-content:center;background:#0a0a0a;overflow:hidden}
+.framing-thumbnail canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto}
+.midpoint-handle{fill:#acacac;stroke:#282828;stroke-width:1;cursor:ew-resize}
+@keyframes pulse{50%{opacity:.35}}
+.analysis-overlay{position:absolute;inset:0;touch-action:none}
+/* Thin photo-editor sliders. The gradient communicates the control itself. */
+input[type=range]{-webkit-appearance:none;appearance:none;height:14px;padding:0;background:transparent;accent-color:auto;--range-thumb:10px;--range-gradient:linear-gradient(90deg,#555,#b3b3b3)}
+input[type=range]::-webkit-slider-runnable-track{height:3px;border:1px solid #0b0b0b;border-radius:2px;background:var(--range-gradient)}
+input[type=range]::-moz-range-track{height:3px;border:1px solid #0b0b0b;border-radius:2px;background:var(--range-gradient)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:var(--range-thumb);height:var(--range-thumb);margin-top:-4.5px;border:1px solid #1c1c1c;border-radius:50%;background:#d8d8d8;box-shadow:0 0 0 1px #f0f0f055}
+input[type=range]::-moz-range-thumb{width:9px;height:9px;border:1px solid #1c1c1c;border-radius:50%;background:#d8d8d8;box-shadow:0 0 0 1px #f0f0f055}
+input[type=range]:focus-visible{outline:none}
+input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 2px #e2e2e2aa}
+input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 2px #e2e2e2aa}
+/* One single-line slider row everywhere: label, track, right-aligned value (2026-10-09). */.slider-row{display:grid;grid-template-columns:var(--slider-label-width,82px) minmax(0,1fr) var(--slider-value-width,46px);align-items:center;gap:6px;min-height:24px;margin:0}.slider-row .slider-label{display:block;margin:0;overflow:hidden;color:#d1d1d1;text-overflow:ellipsis;white-space:nowrap}.slider-row input[type=range]{grid-column:auto;width:100%;height:18px;margin:0}/* Values read as plain text until a click opens them for typing, as in Lightroom. */input.slider-value{width:100%;min-width:0;padding:1px 3px;border:1px solid transparent;border-radius:3px;background:transparent;color:#dfdfdf;font-size:11px;font-variant-numeric:tabular-nums;text-align:right;cursor:text;-moz-appearance:textfield}
+.slider-value::-webkit-inner-spin-button,.slider-value::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+input.slider-value:focus{outline:0;border-color:var(--gold);background:#252525}.slider-row .scrub-number:not(:focus){cursor:ew-resize}
+/* Choices that are all visible at once, such as Lightness | Chroma | Hue. */
+.segmented-control{display:grid;grid-auto-columns:1fr;grid-auto-flow:column;margin:0 0 6px;border:1px solid #4e4e4e;border-radius:4px;overflow:hidden}
+.segmented-control button{border:0;border-radius:0;background:transparent;color:var(--muted)}
+.segmented-control button+button{border-left:1px solid #4e4e4e}
+.segmented-control button[aria-checked=true]{color:var(--gold);background:#2f2f2f}
+
+.frame-light[data-light=tungsten]{color:#f29a2e}
+.frame-light[data-light=daylight]{color:#e2e2e2}
+.disabled-help{display:inline-block}
+.disabled-help button:disabled{pointer-events:none}
+.frame-badges{position:absolute;right:5px;bottom:4px;display:flex;gap:2px}
+.frame-badge{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:1px;border:0;border-radius:3px;background:transparent}
+.frame-badge:hover{background:#ffffff1f}
+.frame-badge svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.frame-badge.marked{box-shadow:inset 0 0 0 1px currentColor}
+.frame-chart[data-chart=true]{color:var(--gold)}
+.frame-chart[data-chart=false]{color:#626262}

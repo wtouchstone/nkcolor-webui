@@ -1,0 +1,40 @@
+/* Compact control pass. Keep image and curve canvases at their useful size. */
+header{height:46px;padding:0 12px}
+nav{height:36px;padding:2px 8px}
+main{height:calc(100vh - 82px);grid-template-columns:var(--edit-rail-width) 5px minmax(0,1fr) 372px}
+aside.panel{padding:10px}
+.workspace{padding:8px}
+.export-mode #scanWorkspace,.export-mode #editWorkspace{display:none}
+.export-mode #exportWorkspace{display:block}
+.export-mode #editRail,.export-mode #editRailResize{display:block}
+.edit-mode #exportWorkspace,.scan-mode #exportWorkspace{display:none}
+.folder-dialog{width:min(760px,calc(100vw - 30px))}
+.folder-dialog form{grid-template-rows:auto auto auto minmax(260px,1fr) auto auto}
+.folder-path-row{border-bottom:0}
+.folder-path-row input{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.folder-breadcrumbs{display:flex;gap:3px;padding:0 12px 10px;overflow-x:auto;border-bottom:1px solid var(--line)}
+.folder-breadcrumbs button{padding:3px 7px;border-color:#414141;background:#141414;white-space:nowrap}
+.folder-breadcrumbs button+button:before{content:var(--glyph-breadcrumb);margin-right:8px;color:#6f6f6f}
+.folder-browser-body{display:grid;grid-template-columns:160px minmax(0,1fr);min-height:280px;overflow:hidden}
+.folder-places{display:grid;align-content:start;gap:2px;padding:8px;border-right:1px solid var(--line);overflow:auto;background:#141414}
+.folder-places button,.folder-list button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;text-align:left;border-color:transparent;background:transparent}
+.folder-places button:hover,.folder-list button:hover{background:#2a2a2a}
+.folder-places button.active{color:var(--gold);background:#2a251b}
+.folder-list{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));align-content:start;gap:4px;padding:8px}
+.folder-entry:before{content:var(--glyph-folder);font-size:15px}
+.folder-new-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:10px 12px;border-top:1px solid var(--line)}
+.folder-new-row input{min-width:0}
+.folder-actions{justify-content:space-between}
+.folder-actions:before{content:'Folders are on the scanner computer.';color:var(--muted);font-size:10px}
+body.viewer-only{overflow:hidden}
+body.viewer-only>header,body.viewer-only>nav,body.viewer-only #editPanel,body.viewer-only #editRail,body.viewer-only #editRailResize,body.viewer-only #scanWorkspace,body.viewer-only #exportWorkspace{display:none!important}
+body.viewer-only #mainLayout{display:block;height:100vh}
+body.viewer-only #editWorkspace{display:block;width:100vw;height:100vh;margin:0;padding:0}
+body.viewer-only .viewer-head{height:38px;padding:4px 10px;background:#141414}
+body.viewer-only #viewer{height:calc(100vh - 38px);border:0}
+.precalibration-mode #preCalibrationWorkspace{display:block}
+.precalibration-mode #editRail,.precalibration-mode #editRailResize,.precalibration-mode #scanWorkspace,.precalibration-mode #editWorkspace,.precalibration-mode #exportWorkspace{display:none}
+.scan-mode #preCalibrationWorkspace,.edit-mode #preCalibrationWorkspace,.export-mode #preCalibrationWorkspace{display:none}
+body.viewer-only #preCalibrationPanel,body.viewer-only #preCalibrationWorkspace{display:none!important}
+/* Keep sidebar content fixed when dynamic content changes its scroll height. */
+aside.panel,.edit-rail{overflow-x:hidden;overflow-y:scroll;scrollbar-gutter:stable}

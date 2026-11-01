@@ -1,0 +1,244 @@
+"""Standalone and development launcher for the nkcolor server."""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import logging
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+from typing import List, Optional
+
+from nkcolor.native_core import get_native_core
+
+from .app import serve
+from .runtime_logging import configure_logging
+
+
+LOGGER = logging.getLogger("nkcolor.launcher")
+
+_ACCELERATION_NAMES = {
+    "rgb16_lut": "16-bit color table",
+    "rgb16_to_rgb8": "16-bit to 8-bit conversion",
+}
+
+
+def default_library() -> Path:
+    override = os.environ.get("NKCOLOR_DATA_DIR")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform.startswith(("darwin", "win")):
+        return Path.home() / "Pictures" / "nkcolor" / "app-data"
+    data_root = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return data_root / "nkcolor" / "app-data"
+
+
+def bundled_nkscan() -> str:
+    name = "nkscan.exe" if os.name == "nt" else "nkscan"
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        candidate = Path(bundle_root) / "bin" / name
+        if candidate.is_file():
+            return str(candidate)
+
+    workspace_candidate = Path(__file__).resolve().parents[3] / "nkscan" / "target" / "release" / name
+    if workspace_candidate.is_file():
+        return str(workspace_candidate)
+    return shutil.which(name) or name
+
+
+def lan_addresses() -> List[str]:
+    addresses = set()
+    names = {socket.gethostname(), socket.getfqdn()}
+    for name in names:
+        try:
+            for result in socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_STREAM):
+                addresses.add(result[4][0])
+        except OSError:
+            pass
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 80))
+        addresses.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        probe.close()
+
+    commands = []
+    if sys.platform == "darwin":
+        commands = [["/sbin/ifconfig"]]
+    elif os.name == "nt":
+        commands = [["ipconfig"]]
+    else:
+        commands = [["ip", "-4", "-o", "addr", "show"]]
+    for command in commands:
+        try:
+            output = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if os.name == "nt":
+            matches = re.findall(r"IPv4[^:]*:\s*(\d+(?:\.\d+){3})", output)
+        else:
+            matches = re.findall(r"\binet\s+(\d+(?:\.\d+){3})", output)
+        addresses.update(matches)
+
+    usable = []
+    for value in addresses:
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if not address.is_loopback and not address.is_link_local and not address.is_unspecified:
+            usable.append(value)
+    return sorted(usable, key=lambda value: tuple(int(part) for part in value.split(".")))
+
+
+def server_urls(host: str, port: int) -> List[str]:
+    if host not in ("0.0.0.0", "::", ""):
+        return [f"http://{host}:{port}/"]
+    return [f"http://127.0.0.1:{port}/"] + [
+        f"http://{address}:{port}/" for address in lan_addresses()
+    ]
+
+
+def has_desktop_session() -> bool:
+    if os.name == "nt":
+        return os.environ.get("SESSIONNAME", "").lower() != "services"
+    if sys.platform == "darwin":
+        try:
+            owner = Path("/dev/console").owner()
+        except (OSError, KeyError):
+            return False
+        return owner not in ("", "root", "loginwindow")
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _open_browser(url: str) -> None:
+    try:
+        webbrowser.open(url, new=2)
+    except Exception as error:
+        print(f"Could not open the browser: {error}", flush=True)
+
+
+def announce(host: str, port: int, open_browser: bool) -> None:
+    urls = server_urls(host, port)
+    print("", flush=True)
+    print("nkcolor is ready.", flush=True)
+    print(f"Open on this machine: {urls[0]}", flush=True)
+    if len(urls) > 1:
+        print("Open on your local network:", flush=True)
+        for url in urls[1:]:
+            print(f"  {url}", flush=True)
+    else:
+        print("No local-network address was found.", flush=True)
+    print("Press Ctrl+C to stop the server.", flush=True)
+    print("", flush=True)
+
+    if open_browser and has_desktop_session():
+        threading.Thread(target=_open_browser, args=(urls[0],), daemon=True).start()
+    elif open_browser:
+        print("No desktop session was found. The server will continue without a browser.", flush=True)
+
+
+def print_acceleration_results(native, acceleration) -> None:
+    fingerprint = acceleration.get("fingerprint", {})
+    gpu_name = fingerprint.get("gpu") or "unavailable"
+    if gpu_name not in ("unavailable", "disabled") and not fingerprint.get(
+        "gpu_compute", True
+    ):
+        gpu_name = f"{gpu_name} (compute shaders unavailable)"
+    print("Acceleration benchmark:", flush=True)
+    print(f"  CPU threads: {native.cpu_threads}", flush=True)
+    print(f"  GPU: {gpu_name}", flush=True)
+    for operation, details in acceleration.get("operations", {}).items():
+        label = _ACCELERATION_NAMES.get(operation, operation)
+        for sample in details.get("samples", ()):
+            exact = "yes" if sample.get("exact") else "NO"
+            print(
+                f"  {label}, {int(sample['pixels']):,} pixels: "
+                f"CPU {float(sample['cpu_ms']):.3f} ms, "
+                f"GPU {float(sample['gpu_ms']):.3f} ms, exact {exact}",
+                flush=True,
+            )
+        backend = str(details.get("backend", "cpu")).upper()
+        threshold = details.get("minimum_pixels")
+        suffix = f" from {int(threshold):,} pixels" if threshold is not None else ""
+        print(f"  {label} selected: {backend}{suffix}", flush=True)
+    print("", flush=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Start the nkcolor scanner and editing server")
+    parser.add_argument("--capture", type=Path, help="an nkcolor packed TIFF to edit")
+    parser.add_argument("--host", default="0.0.0.0", help="address to listen on")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--token", default="none", help="optional access token, or 'none'")
+    parser.add_argument("--nkscan", help="use a different nkscan executable")
+    parser.add_argument("--data-folder", type=Path, help="folder for shared nkcolor settings and presets")
+    parser.add_argument("--project", type=Path, help="roll folder to open at startup")
+    parser.add_argument("--browser", dest="browser", action="store_true", default=False)
+    parser.add_argument("--no-browser", dest="browser", action="store_false")
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        raise SystemExit("--port must be between 1 and 65535")
+
+    data_folder = (args.data_folder or default_library()).expanduser().resolve()
+    data_folder.mkdir(parents=True, exist_ok=True)
+    log_path = configure_logging()
+    token = secrets.token_urlsafe(18) if args.token == "auto" else ("" if args.token == "none" else args.token)
+    nkscan = args.nkscan or bundled_nkscan()
+
+    LOGGER.info("nkcolor server startup")
+    LOGGER.info("shared data folder: %s", data_folder)
+    LOGGER.info("server log: %s", log_path)
+    LOGGER.debug("nkscan executable: %s", nkscan)
+    print(f"Server log: {log_path}", flush=True)
+
+    native = get_native_core()
+    if native is not None:
+        acceleration = native.configure_acceleration()
+        LOGGER.info(
+            "acceleration cpu_threads=%s gpu=%s choices=%s",
+            native.cpu_threads,
+            acceleration.get("fingerprint", {}).get("gpu") or "unavailable",
+            {
+                name: details.get("backend")
+                for name, details in acceleration.get("operations", {}).items()
+            },
+        )
+        print_acceleration_results(native, acceleration)
+
+    try:
+        serve(
+            args.capture,
+            args.host,
+            args.port,
+            token,
+            nkscan,
+            data_folder,
+            project=args.project,
+            ready=lambda: announce(args.host, args.port, args.browser),
+        )
+    except KeyboardInterrupt:
+        print("\nnkcolor stopped.", flush=True)
+    return 0

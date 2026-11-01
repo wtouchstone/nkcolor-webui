@@ -1,0 +1,93 @@
+.density-reference{fill:none;stroke:#878787;stroke-width:1.2;stroke-dasharray:4 5;pointer-events:none}
+.density-axes{fill:none;stroke:#d7d7d7;stroke-width:1.35;pointer-events:none}
+.density-curve-actions{display:flex;align-items:center;gap:6px}
+.density-curve-actions button{color:var(--muted)}
+body.density-popup-body{height:100vh;min-height:0;padding:16px;overflow:hidden;background:#141414}
+.density-popup-body .density-curve-popup-body{display:block;width:100%;height:calc(100vh - 32px);margin:0;padding:0;border:0}
+.density-popup-body .density-curve-editor{display:flex;width:100%;height:100%;min-width:0;min-height:0;flex-direction:column}
+.density-popup-body .density-curve-plot{display:block;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:300px;aspect-ratio:auto}
+.density-popup-body .density-curve-actions #densityPopout{color:#e0e0e0}
+.analysis-rectangle-viewer{position:relative;width:100%;overflow:hidden;border:1px solid #414141;background:#0a0a0a;touch-action:none;user-select:none}
+.analysis-rectangle-viewer img{display:block;width:100%;height:auto;pointer-events:none}
+.analysis-rectangle{position:absolute;border:2px solid #ffd466;background:#ffd46612;cursor:move;box-shadow:0 0 0 1px #17130b88}
+.analysis-rectangle>span{position:absolute;width:11px;height:11px;border:2px solid #17130b;border-radius:50%;background:#ffd466;transform:translate(-50%,-50%)}
+.analysis-rectangle>[data-analysis-handle=nw]{left:0;top:0;cursor:nwse-resize}
+.analysis-rectangle>[data-analysis-handle=n]{left:50%;top:0;cursor:ns-resize}
+.analysis-rectangle>[data-analysis-handle=ne]{left:100%;top:0;cursor:nesw-resize}
+.analysis-rectangle>[data-analysis-handle=e]{left:100%;top:50%;cursor:ew-resize}
+.analysis-rectangle>[data-analysis-handle=se]{left:100%;top:100%;cursor:nwse-resize}
+.analysis-rectangle>[data-analysis-handle=s]{left:50%;top:100%;cursor:ns-resize}
+.analysis-rectangle>[data-analysis-handle=sw]{left:0;top:100%;cursor:nesw-resize}
+.analysis-rectangle>[data-analysis-handle=w]{left:0;top:50%;cursor:ew-resize}
+.analysis-rectangle-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;color:var(--muted);font-size:10px}
+.analysis-rectangle-footer button{padding:3px 8px}
+.analysis-rectangle-unavailable{padding:12px;border:1px solid #363636;background:#0f0f0f;color:var(--muted);font-size:10px;text-align:center}
+/* Roll-wide pre-calibration workspace. */
+#preCalibrationPanel{grid-column:4;grid-row:1;border-left:1px solid var(--line);font-size:12px}
+#preCalibrationPanel>.precalibration-controls{padding:10px 12px}
+#preCalibrationPanel>.precalibration-controls>details{margin:7px -12px 0;padding:0 12px 8px}
+#preCalibrationPanel>.precalibration-controls>details>summary{margin:0 -12px 7px;padding:7px 12px;font-size:11px;line-height:17px}
+.precalibration-workspace{display:none;grid-column:1/4;grid-row:1;margin:0;padding:18px;border:0;overflow:auto;background:#111111}
+.precalibration-workspace-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.precalibration-workspace-head h2{margin:0}
+.precalibration-workspace-head span{color:var(--muted);font-size:12px}
+.precalibration-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));align-content:start;gap:12px}
+.precalibration-card{position:relative;min-width:0;padding:7px;border:1px solid #3a3a3a;border-radius:4px;background:#191919;cursor:pointer}
+.precalibration-card:hover{border-color:#737373}
+.precalibration-card.active{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
+.precalibration-card img{display:block;width:100%;aspect-ratio:3/2;object-fit:contain;background:#090909}
+.precalibration-placeholder{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:3/2;background:#090909;color:var(--muted);font-size:24px}
+.precalibration-placeholder.preparing{animation:pulse 1s ease-in-out infinite}
+.precalibration-placeholder.unreadable{color:#ed8a8a}
+.precalibration-card>span:not(.nikon-warning){display:block;padding:6px 2px 0;color:#d1d1d1;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.precalibration-card .nikon-warning{position:absolute;top:12px;right:12px;width:19px;height:19px;padding:1px 0 0;border-radius:50%;background:#eab23f;color:#211906;font-size:13px;font-weight:800;text-align:center;line-height:17px;box-shadow:0 1px 4px #000b}
+.precalibration-empty{display:flex;align-items:center;justify-content:center;grid-column:1/-1;min-height:260px;color:var(--muted);border:1px dashed #404040}
+.density-curve-plot .histogram{stroke-width:1.2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+
+.roll-grey-chart{display:block;width:100%;height:auto;margin:6px 0 2px}
+.roll-grey-chart .grey-frame{fill:none;stroke:#3a3a3a}
+.roll-grey-chart .grey-zero{stroke:#5a5a5a;stroke-dasharray:3 3}
+.roll-grey-chart .grey-axis{fill:var(--muted);font-size:9px}
+.roll-grey-chart .grey-line{fill:none;stroke-width:1.6;stroke-linejoin:round}
+.roll-grey-chart .grey-line-red{stroke:var(--red)}
+.roll-grey-chart .grey-line-green{stroke:var(--green)}
+.roll-grey-chart .grey-line-blue{stroke:var(--blue)}
+.precalibration-card.has-light>span[data-frame-role=caption]{padding-right:44px}
+.precalibration-card>.frame-badges{right:7px;bottom:5px}
+.roll-chart-target{margin:6px 0 2px}
+.roll-chart-target svg{display:block;width:100%;height:auto;max-height:260px;background:#090909}
+.roll-chart-target figcaption{padding-top:3px;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chart-target{fill:none;stroke-width:2px;vector-effect:non-scaling-stroke}
+.chart-target-grey{stroke:#f2f2f2}
+.chart-target-red{stroke:var(--red)}
+.chart-target-green{stroke:var(--green)}
+.chart-target-blue{stroke:var(--blue)}
+.precalibration-grid.identify-charts .precalibration-card{cursor:crosshair}
+.precalibration-grid.identify-charts .precalibration-card:hover::after{content:var(--identify-label);position:absolute;inset:7px 7px auto 7px;aspect-ratio:3/2;display:flex;align-items:center;justify-content:center;background:#000000a8;color:#f2f2f2;font-size:13px;font-weight:600;pointer-events:none}
+.test-chart-dialog{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:#000000b3}
+.test-chart-panel{display:flex;flex-direction:column;width:min(1200px,94vw);height:min(860px,92vh);border:1px solid #4a4a4a;border-radius:6px;background:#161616;box-shadow:0 8px 40px #000c}
+.test-chart-head{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #333}
+.test-chart-head h2{flex:1;min-width:0;margin:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.test-chart-tools{display:flex;gap:6px}
+.test-chart-tools button.active{color:var(--gold);border-color:var(--gold);background:#392d18}
+.test-chart-viewer{position:relative;flex:1;overflow:hidden;background:#070707;cursor:grab}
+.test-chart-viewer.drawing{cursor:crosshair}
+.test-chart-stage{position:relative}
+.test-chart-frame{position:absolute}
+.test-chart-layer,.test-chart-marks{position:absolute;overflow:visible}
+.test-chart-layer img{display:block;width:100%;height:100%;user-select:none}
+.test-chart-marks{pointer-events:none}
+.test-chart-hint{color:#d8d8d8;font-size:12px;white-space:nowrap}
+.chart-corner-outline{fill:none;stroke:#f2c14e;stroke-width:1.5;stroke-dasharray:4 3}
+.chart-corner-handle{fill:#161616;stroke:#f2c14e;stroke-width:2;pointer-events:auto;cursor:move}
+.chart-patch{fill:none;stroke-width:2}
+.chart-patch.pending{stroke-dasharray:4 3}
+.chart-patch-grey{stroke:#f2f2f2}
+.chart-patch-red{stroke:var(--red)}
+.chart-patch-green{stroke:var(--green)}
+.chart-patch-blue{stroke:var(--blue)}
+.chart-mark-remove{pointer-events:auto;cursor:pointer}
+.chart-mark-remove rect{fill:#161616}
+.chart-mark-remove path{fill:none;stroke:#f2f2f2;stroke-width:1.8;stroke-linecap:round}
+.chart-mark-remove:hover path{stroke:#ff8a8a}
+#identifyTestCharts.active,#greyLineToggle.active,#rollGreyLineToggle.active{color:var(--gold);border-color:var(--gold);background:#392d18}

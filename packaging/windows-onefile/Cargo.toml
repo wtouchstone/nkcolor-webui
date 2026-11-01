@@ -1,0 +1,12 @@
+[package]
+name = "nkcolor-windows-onefile"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[[bin]]
+name = "nkcolor-server-windows"
+path = "src/main.rs"

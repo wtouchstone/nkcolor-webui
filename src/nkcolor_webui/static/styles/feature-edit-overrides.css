@@ -1,0 +1,143 @@
+.curve-toolbar button{color:var(--muted)}
+.curve-toolbar button[data-mode=live]{color:#fff;border-color:var(--gold);background:#5d451b;box-shadow:0 0 10px #e9ae4855}
+#fullDetail,.raw-negative-button{height:25px;padding:2px 8px;color:var(--muted)}
+#fullDetail.active,.raw-negative-button.active{color:#fff;border-color:var(--gold);background:#5d451b}
+.exact-mode-status{margin:8px 0;padding:7px 9px;border:1px solid #3d7652;border-radius:4px;background:#14281b;color:#8ce0a8;font-size:11px}
+.exact-mode-status.modified{border-color:#9b7131;background:#302514;color:#f0c56e}
+.exact-mode-status.emulated{border-color:#665e43;background:#242117;color:#d7c98f}
+.deviation-control{padding:5px 0 11px;border-bottom:1px solid #363636}
+.deviation-control small{margin-left:auto;padding:2px 5px;border:1px solid #80612c;border-radius:3px;color:#e6b95e;font-size:9px;text-transform:uppercase;letter-spacing:.04em}
+.pixel-probe-dot{stroke:#0a0a0a;stroke-width:2.5;vector-effect:non-scaling-stroke;pointer-events:none;filter:drop-shadow(0 0 2px #fff)}
+.viewer{overflow:hidden}
+.viewer{height:calc(100vh - 120px)}
+.edit-histograms{padding:9px 10px}
+.grading-wheels{gap:6px}
+.grading-wheels figure{display:flex;flex-direction:column;gap:4px}
+.grading-wheels figcaption{order:-1;color:#cecece;font-size:10px}
+.grading-readout{display:grid;grid-template-columns:1fr 1fr;gap:0}
+.grading-readout .grade-number{width:36px;padding:1px;border:0;border-bottom:1px solid transparent;border-radius:0;background:transparent;text-align:right;color:#dfdfdf;font-variant-numeric:tabular-nums;cursor:ew-resize;-moz-appearance:textfield}
+.grading-readout .grade-number::-webkit-inner-spin-button,.grading-readout .grade-number::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.grading-readout .grade-number:focus{outline:0;border-bottom-color:var(--gold);cursor:text}
+.edit-selection-bar{position:sticky;top:-10px;z-index:8;display:grid;grid-template-columns:1fr;gap:6px;margin:-10px -10px 9px;padding:9px 10px;border-bottom:1px solid #404040;background:#1b1b1bf2;backdrop-filter:blur(5px)}
+.edit-selection-bar button{width:100%}
+.edit-selection-bar>span{color:var(--muted);font-size:10px;text-align:center}
+.batch-edit-toggle{display:flex;grid-template-columns:none;justify-content:center;gap:6px;margin:0;padding:4px 6px;border:1px solid #414141;border-radius:4px;background:#141414}
+.batch-edit-toggle.active{color:#fff;border-color:var(--gold);background:#392d18}
+.edit-frame-select{position:absolute;top:9px;left:9px;z-index:4;width:20px;height:20px;padding:0;border:2px solid #d6d6d6;border-radius:50%;background:#111b;box-shadow:0 1px 4px #000b}
+.edit-frame-select:hover{border-color:#fff;background:#303030}
+.edit-frame-select.selected{border-color:var(--gold);background:var(--gold)}
+.edit-frame-select.selected:after{content:var(--glyph-selected);display:block;color:#17130b;font-size:13px;font-weight:900;line-height:16px}
+.edit-frame-card.batch-selected{box-shadow:inset 0 0 0 1px #8b6b2d}
+.edit-frame-card.active.batch-selected{box-shadow:0 0 0 1px var(--gold),inset 0 0 0 1px #8b6b2d}
+.edit-frame-card>.framing-thumbnail{width:100%;aspect-ratio:1/1}
+.curve-auto-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.curve-line{vector-effect:non-scaling-stroke}
+.curve-handle-hit{fill:transparent;stroke:transparent;cursor:grab}
+.curve-handle-dot{stroke:#0d0d0d;stroke-width:1;vector-effect:non-scaling-stroke;pointer-events:none}
+.lch-curve-plot{background:linear-gradient(90deg,rgba(255,80,80,.08),rgba(255,230,80,.08),rgba(80,220,100,.08),rgba(80,210,255,.08),rgba(100,110,255,.08),rgba(230,80,255,.08),rgba(255,80,80,.08))}
+.crop-grid-line{stroke:#e4e4e455;stroke-width:1;pointer-events:none;vector-effect:non-scaling-stroke}
+.crop-grid-line.half{stroke:#f6f6f699;stroke-width:1.8}
+.crop-edge-zone{stroke:transparent;stroke-width:16;pointer-events:stroke}
+.crop-edge-n,.crop-edge-s{cursor:ns-resize}
+.crop-edge-e,.crop-edge-w{cursor:ew-resize}
+.crop-handle[data-crop-handle=n],.crop-handle[data-crop-handle=s]{cursor:ns-resize}
+.crop-handle[data-crop-handle=e],.crop-handle[data-crop-handle=w]{cursor:ew-resize}
+.crop-handle[data-crop-handle=nw],.crop-handle[data-crop-handle=se]{cursor:nwse-resize}
+.crop-handle[data-crop-handle=ne],.crop-handle[data-crop-handle=sw]{cursor:nesw-resize}
+.edit-frame-card.preparing{cursor:wait;opacity:.76}
+.edit-frame-placeholder.preparing{font-size:22px;animation:pulse 1s ease-in-out infinite}
+.curve-plot{overscroll-behavior:contain}
+.curve-auto-actions{margin-top:0;margin-bottom:8px}
+.lch-curve-plot{background:#0f0f0f}
+.lch-hue-background,.lch-hue-parts{display:none}
+.lch-curve-plot.hue-mode .lch-hue-background,.lch-curve-plot.hue-mode .lch-hue-parts{display:inline}
+.lch-curve-plot.hue-mode #lchReference{display:none}
+.lch-curve-plot.hue-mode #lchGrid{stroke:#c0c0c0;stroke-dasharray:1 1}
+.lch-curve-plot.hue-mode:not(:focus) .hue-point{opacity:0}
+.lch-curve-plot.hue-mode:focus{outline:none}
+.lch-hue-readout{display:flex;justify-content:flex-end;gap:6px;font-size:12px;margin:4px 0}
+/* Nikon hue parts in this theme's neutral greys (2026-10-09). */
+.lch-hue-parts .hue-frame{fill:none;stroke:#6e6e6e}
+.lch-hue-parts .hue-hit{fill:transparent}
+.lch-hue-parts .hue-marker{fill:#d8d8d8;stroke:#0d0d0d;stroke-width:.75}
+.lch-hue-parts .hue-groove{stroke:#6e6e6e;stroke-width:3;stroke-linecap:round}
+.lch-hue-parts .hue-cursor{fill:#808080;stroke:#0d0d0d;stroke-width:.75}
+.hue-range-button{cursor:pointer}
+.hue-range-button rect{fill:#292929;stroke:#4e4e4e}
+.hue-range-button:hover rect{stroke:#858585}
+.hue-range-button.pressed rect{fill:#3a3a3a;stroke:var(--gold)}
+.hue-range-button text{fill:var(--text);font-size:9px;pointer-events:none;user-select:none}
+/* The Nikon enhancement group draws no box of its own (was an inline style). */
+#nikonEnhancementProcessors{min-width:0;margin:0;padding:0;border:0}
+/* A disabled select passes the pointer to its label, so the label's hover text says why. */
+#editPanel select:disabled{pointer-events:none}
+/* Hovered pixel value below the top histogram. The line keeps its height when empty. */
+.histogram-readout{display:flex;justify-content:center;gap:12px;min-height:16px;margin-top:4px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.histogram-readout .probe-white{color:var(--text)}
+.histogram-readout .probe-red{color:var(--red)}
+.histogram-readout .probe-green{color:var(--green)}
+.histogram-readout .probe-blue{color:var(--blue)}
+
+.lch-hue-readout.hidden{display:none}
+#levelOverlay .crop-grid-line{stroke:#fff;stroke-width:.75;stroke-opacity:.55}
+#levelOverlay .crop-grid-line.third{stroke:#fff;stroke-width:1.5;stroke-opacity:.9}
+#levelOverlay .crop-grid-line.half{stroke:#fff;stroke-width:2;stroke-opacity:.98}
+/* Dense desktop-editor layout. Preserve useful graph and image dimensions. */
+#editPanel{font-size:12px}
+#editPanel>.tool-group,#editPanel>section{padding:10px 12px}
+#editPanel>.tool-group>summary{margin:-10px -12px 0;padding:8px 12px;font-size:12px;line-height:18px}
+#editPanel>.tool-group[open]>summary{margin-bottom:7px}
+#editPanel>.tool-group>details{margin:7px -12px 0;padding:0 12px 8px}
+#editPanel>.tool-group>details>summary{margin:0 -12px 7px;padding:7px 12px;font-size:11px;line-height:17px}
+#editPanel>.tool-group>details:last-child{margin-bottom:-10px}
+#editPanel .edit-histograms{padding:7px 10px}
+#editPanel .color-balance-controls{display:grid;gap:1px}
+
+
+
+
+#editPanel .curve-toolbar{margin-bottom:6px}
+#editPanel .curve-actions{gap:5px;margin-top:6px}
+#editPanel .curve-auto-actions{gap:5px;margin-top:5px}
+#editPanel .cms-control{padding:5px 0}
+#editPanel .deviation-control{padding:4px 0 6px}
+#editPanel .exact-mode-status{margin:5px 0;padding:4px 7px}
+#editPanel .orientation-buttons{gap:4px;margin:5px 0 7px}
+#editPanel .rotation-control{margin:5px 0}
+#editPanel p{margin:3px 0 6px;line-height:1.3}
+#editPanel h3{margin:6px 0 3px}
+#brightness,#luminance{--range-gradient:linear-gradient(90deg,#050505,#777 50%,#fff)}
+#contrast{--range-gradient:linear-gradient(90deg,#777,#a8a8a8 50%,#fff)}
+#balanceRed{--range-gradient:linear-gradient(90deg,#00ffff,#777 50%,#ff0000)}
+#balanceGreen{--range-gradient:linear-gradient(90deg,#ff00ff,#777 50%,#00ff00)}
+#balanceBlue{--range-gradient:linear-gradient(90deg,#ffff00,#777 50%,#0000ff)}
+#temperature{--range-gradient:linear-gradient(90deg,#315dff,#777 50%,#ffd12b)}
+#saturation,#vibrance{--range-gradient:linear-gradient(90deg,#777,#ff0000)}
+#hue{--range-gradient:linear-gradient(90deg,#ff0000,#ffff00 17%,#00ff00 33%,#00ffff 50%,#0000ff 67%,#ff00ff 83%,#ff0000)}
+.hsl-parts button.changed::after{content:"";display:inline-block;width:4px;height:4px;margin-left:5px;vertical-align:middle;border-radius:50%;background:currentColor}
+[data-hsl-part=hue] #hslRed{--range-gradient:linear-gradient(90deg,#d64bb8,#e0453a 50%,#e8873a)}
+[data-hsl-part=saturation] #hslRed{--range-gradient:linear-gradient(90deg,#777,#e0453a)}
+[data-hsl-part=luminance] #hslRed{--range-gradient:linear-gradient(90deg,#050505,#e0453a 50%,#fff)}
+[data-hsl-part=hue] #hslOrange{--range-gradient:linear-gradient(90deg,#e0453a,#e8873a 50%,#e3cf3c)}
+[data-hsl-part=saturation] #hslOrange{--range-gradient:linear-gradient(90deg,#777,#e8873a)}
+[data-hsl-part=luminance] #hslOrange{--range-gradient:linear-gradient(90deg,#050505,#e8873a 50%,#fff)}
+[data-hsl-part=hue] #hslYellow{--range-gradient:linear-gradient(90deg,#e8873a,#e3cf3c 50%,#4cb752)}
+[data-hsl-part=saturation] #hslYellow{--range-gradient:linear-gradient(90deg,#777,#e3cf3c)}
+[data-hsl-part=luminance] #hslYellow{--range-gradient:linear-gradient(90deg,#050505,#e3cf3c 50%,#fff)}
+[data-hsl-part=hue] #hslGreen{--range-gradient:linear-gradient(90deg,#e3cf3c,#4cb752 50%,#3dbfc4)}
+[data-hsl-part=saturation] #hslGreen{--range-gradient:linear-gradient(90deg,#777,#4cb752)}
+[data-hsl-part=luminance] #hslGreen{--range-gradient:linear-gradient(90deg,#050505,#4cb752 50%,#fff)}
+[data-hsl-part=hue] #hslAqua{--range-gradient:linear-gradient(90deg,#4cb752,#3dbfc4 50%,#3f6fe0)}
+[data-hsl-part=saturation] #hslAqua{--range-gradient:linear-gradient(90deg,#777,#3dbfc4)}
+[data-hsl-part=luminance] #hslAqua{--range-gradient:linear-gradient(90deg,#050505,#3dbfc4 50%,#fff)}
+[data-hsl-part=hue] #hslBlue{--range-gradient:linear-gradient(90deg,#3dbfc4,#3f6fe0 50%,#8a4fd8)}
+[data-hsl-part=saturation] #hslBlue{--range-gradient:linear-gradient(90deg,#777,#3f6fe0)}
+[data-hsl-part=luminance] #hslBlue{--range-gradient:linear-gradient(90deg,#050505,#3f6fe0 50%,#fff)}
+[data-hsl-part=hue] #hslPurple{--range-gradient:linear-gradient(90deg,#3f6fe0,#8a4fd8 50%,#d64bb8)}
+[data-hsl-part=saturation] #hslPurple{--range-gradient:linear-gradient(90deg,#777,#8a4fd8)}
+[data-hsl-part=luminance] #hslPurple{--range-gradient:linear-gradient(90deg,#050505,#8a4fd8 50%,#fff)}
+[data-hsl-part=hue] #hslMagenta{--range-gradient:linear-gradient(90deg,#8a4fd8,#d64bb8 50%,#e0453a)}
+[data-hsl-part=saturation] #hslMagenta{--range-gradient:linear-gradient(90deg,#777,#d64bb8)}
+[data-hsl-part=luminance] #hslMagenta{--range-gradient:linear-gradient(90deg,#050505,#d64bb8 50%,#fff)}
+.edit-frame-card.has-light>span[data-frame-role=caption]{padding-right:40px}
+.edit-frame-card>.frame-badges{right:3px;bottom:2px}

@@ -1,0 +1,242 @@
+"""Document, status, shared-state, and debug-log HTTP routes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional, Union
+
+try:
+    import imagecodecs
+except ImportError:  # JPEG XL stays unavailable in source-only installs.
+    imagecodecs = None
+
+from nkcolor_webui.models import (
+    DebugEventRequest,
+    DebugLogResponse,
+    EmptyJsonRequest,
+    EmptyRequest,
+    OkResponse,
+    RootQuery,
+    SharedStateEnvelope,
+    SharedStateUpdateEnvelope,
+    StaticAssetQuery,
+    StatusResponse,
+)
+
+from .primitives import HttpRequest, HttpResponse, HttpStatusResponse, NOT_FOUND
+
+
+RouteResponse = Optional[Union[HttpResponse, HttpStatusResponse]]
+
+_STATIC_TYPES = {
+    "app.js": "text/javascript; charset=utf-8",
+    "api-client.js": "text/javascript; charset=utf-8",
+    "api-models.js": "text/javascript; charset=utf-8",
+    "browser-resources.js": "text/javascript; charset=utf-8",
+    "browser-state.js": "text/javascript; charset=utf-8",
+    "curve-editor.js": "text/javascript; charset=utf-8",
+    "hue-curve.js": "text/javascript; charset=utf-8",
+    "frame-card.js": "text/javascript; charset=utf-8",
+    "glyphs.js": "text/javascript; charset=utf-8",
+    "features/preferences.js": "text/javascript; charset=utf-8",
+    "features/export.js": "text/javascript; charset=utf-8",
+    "features/edit.js": "text/javascript; charset=utf-8",
+    "features/edit-preview.js": "text/javascript; charset=utf-8",
+    "features/edit-render.js": "text/javascript; charset=utf-8",
+    "features/edit-color.js": "text/javascript; charset=utf-8",
+    "features/saved-edit-state.js": "text/javascript; charset=utf-8",
+    "features/session-document.js": "text/javascript; charset=utf-8",
+    "features/workspace-state.js": "text/javascript; charset=utf-8",
+    "features/frame-list-coordinator.js": "text/javascript; charset=utf-8",
+    "features/application-startup.js": "text/javascript; charset=utf-8",
+    "features/scan-workspace.js": "text/javascript; charset=utf-8",
+    "features/edit-workspace.js": "text/javascript; charset=utf-8",
+    "features/edit-pixels.js": "text/javascript; charset=utf-8",
+    "features/edit-viewport.js": "text/javascript; charset=utf-8",
+    "features/edit-geometry.js": "text/javascript; charset=utf-8",
+    "features/frame-library.js": "text/javascript; charset=utf-8",
+    "features/precalibration-client.js": "text/javascript; charset=utf-8",
+    "features/banding.js": "text/javascript; charset=utf-8",
+    "features/edit-hsl.js": "text/javascript; charset=utf-8",
+    "features/roll-analysis.js": "text/javascript; charset=utf-8",
+    "features/test-chart-identifier.js": "text/javascript; charset=utf-8",
+    "features/precalibration.js": "text/javascript; charset=utf-8",
+    "features/roll-negative.js": "text/javascript; charset=utf-8",
+    "features/project.js": "text/javascript; charset=utf-8",
+    "features/scan.js": "text/javascript; charset=utf-8",
+    "features/scan-frames.js": "text/javascript; charset=utf-8",
+    "features/session.js": "text/javascript; charset=utf-8",
+    "features/shell.js": "text/javascript; charset=utf-8",
+    "image-thumbnail.js": "text/javascript; charset=utf-8",
+    "histogram-view.js": "text/javascript; charset=utf-8",
+    "latest-request.js": "text/javascript; charset=utf-8",
+    "precal-worker.js": "text/javascript; charset=utf-8",
+    "cml4.wasm": "application/wasm",
+    "range-control.js": "text/javascript; charset=utf-8",
+    "rectangle-tool.js": "text/javascript; charset=utf-8",
+    "scrub-number.js": "text/javascript; charset=utf-8",
+    "styles/index.css": "text/css; charset=utf-8",
+    "styles/variables.css": "text/css; charset=utf-8",
+    "styles/layout.css": "text/css; charset=utf-8",
+    "styles/components.css": "text/css; charset=utf-8",
+    "styles/feature-scan.css": "text/css; charset=utf-8",
+    "styles/feature-precalibration.css": "text/css; charset=utf-8",
+    "styles/feature-edit.css": "text/css; charset=utf-8",
+    "styles/responsive.css": "text/css; charset=utf-8",
+    "styles/layout-overrides.css": "text/css; charset=utf-8",
+    "styles/components-overrides.css": "text/css; charset=utf-8",
+    "styles/feature-scan-overrides.css": "text/css; charset=utf-8",
+    "styles/feature-precalibration-overrides.css": "text/css; charset=utf-8",
+    "styles/feature-edit-overrides.css": "text/css; charset=utf-8",
+    "styles/feature-export.css": "text/css; charset=utf-8",
+    "styles/feature-preferences.css": "text/css; charset=utf-8",
+    "styles/responsive-overrides.css": "text/css; charset=utf-8",
+    "image-viewport.js": "text/javascript; charset=utf-8",
+    "crop-geometry.js": "text/javascript; charset=utf-8",
+    "nikon-evidence.js": "text/javascript; charset=utf-8",
+    "features/hotkeys.js": "text/javascript; charset=utf-8",
+}
+
+
+def _json(model, status: int = 200) -> HttpResponse:
+    return HttpResponse.json_response(model.to_mapping(), status=status)
+
+
+def _status_response(state) -> StatusResponse:
+    active_capture_id, active_serial = state.active_selection
+    capture = (
+        None
+        if active_capture_id is None
+        else str(state.captures[active_capture_id]["path"])
+    )
+    autocrop = (
+        None
+        if state.autocrop is None
+        else {
+            "bounds": state.autocrop.bounds,
+            "confidence": state.autocrop.confidence,
+            "angle": state.autocrop.angle,
+        }
+    )
+    nkscan_version = state.scan_service.version()
+    response = {
+        "capture": capture,
+        "active_capture_id": active_capture_id,
+        "active_serial": active_serial,
+        "library": state.library_items(),
+        "editor": state.editor is not None,
+        "cms_supported": bool(state.editor and state.editor.cms_supported),
+        "nikon_available": bool(
+            active_capture_id
+            and state.captures[active_capture_id].get("nikon_available")
+        ),
+        "autocrop": autocrop,
+        "nkscan_version": nkscan_version,
+        "dust_drivers": {
+            "off": {"available": True},
+            "nkscan": {"available": nkscan_version is not None},
+        },
+        "direct_scanner": state.scan_service.direct_available,
+        "devices": state.scan_service.devices(),
+        "job": state.job.status(),
+        "render": state.editor_service.render_activity_snapshot(),
+        "work": state.work_queue.snapshot(),
+        "project_path": None if state.project is None else str(state.project.root),
+        "project_generation": int(state.project_generation),
+        "export_formats": {
+            "tiff": True,
+            "png": True,
+            "jxl": bool(
+                imagecodecs is not None and imagecodecs.JPEGXL.available
+            ),
+        },
+    }
+    return StatusResponse.from_mapping(response)
+
+
+def get(
+    request: HttpRequest,
+    state,
+    *,
+    static_root: Path,
+    token: str,
+) -> RouteResponse:
+    """Handle one route from the GET status group."""
+    if request.method != "GET":
+        return None
+
+    if request.path == "/":
+        root = RootQuery.from_mapping(request.query)
+        headers = {}
+        if root.token == token:
+            headers["Set-Cookie"] = (
+                "nkcolor_token=" + token + "; SameSite=Strict; Path=/"
+            )
+        return HttpResponse.bytes(
+            (Path(static_root) / "index.html").read_bytes(),
+            "text/html; charset=utf-8",
+            headers=headers,
+        )
+
+    if request.path.startswith("/static/"):
+        asset = StaticAssetQuery.from_mapping(
+            {
+                **request.query,
+                "name": request.path.split("/", 2)[-1],
+            }
+        )
+        path = Path(static_root) / asset.name
+        if not path.is_file():
+            return NOT_FOUND
+        return HttpResponse.bytes(path.read_bytes(), _STATIC_TYPES[asset.name])
+
+    if request.path == "/api/status":
+        EmptyRequest.from_mapping(request.query)
+        return _json(_status_response(state))
+
+    if request.path == "/api/ui-state":
+        EmptyRequest.from_mapping(request.query)
+        response = SharedStateEnvelope.from_mapping(state.shared_ui_state())
+        return _json(response)
+
+    if request.path == "/api/debug-log":
+        EmptyRequest.from_mapping(request.query)
+        response = DebugLogResponse.from_mapping(state.debug_log())
+        return _json(response)
+
+    if request.path == "/api/debug-log.txt":
+        EmptyRequest.from_mapping(request.query)
+        response = DebugLogResponse.from_mapping(state.debug_log())
+        body = ("\n".join(response.lines) + "\n").encode()
+        return HttpResponse.bytes(body, "text/plain; charset=utf-8")
+
+    return None
+
+
+def post(request: HttpRequest, state) -> RouteResponse:
+    """Handle one route from the POST status group."""
+    if request.method != "POST":
+        return None
+
+    if request.path == "/api/ui-state":
+        update = SharedStateUpdateEnvelope.from_mapping(request.json)
+        response = SharedStateEnvelope.from_mapping(
+            state.update_shared_ui_state(update.to_mapping())
+        )
+        return _json(response)
+
+    if request.path == "/api/debug-log":
+        event = DebugEventRequest.from_mapping(request.json)
+        state.add_debug_event(
+            event.event,
+            event.details,
+            client_id=event.client_id,
+        )
+        return _json(OkResponse.from_mapping({"ok": True}))
+
+    if request.path == "/api/debug-log/clear":
+        EmptyJsonRequest.from_mapping(request.json)
+        response = DebugLogResponse.from_mapping(state.clear_debug_log())
+        return _json(response)
+
+    return None

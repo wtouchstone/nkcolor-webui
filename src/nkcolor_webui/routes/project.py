@@ -1,0 +1,177 @@
+"""Project and library HTTP routes."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+import time
+from typing import Optional, Union
+
+from nkcolor_webui.models import (
+    CaptureIdRequest,
+    EditedThumbnailQuery,
+    FolderBrowseQuery,
+    FolderBrowseResponse,
+    FolderCreateRequest,
+    FolderOpenRequest,
+    LibraryDeleteResponse,
+    LibrarySelectionResponse,
+    LibraryThumbnailQuery,
+    ProjectOpenResponse,
+)
+from nkcolor_webui.work_queue import WorkPriority
+from nkcolor_webui.status_logging import log_status
+
+from .primitives import HttpRequest, HttpResponse, HttpStatusResponse
+
+
+RouteResponse = Optional[Union[HttpResponse, HttpStatusResponse]]
+IMMUTABLE_CACHE = "private, max-age=31536000, immutable"
+LOGGER = logging.getLogger("nkcolor.webui")
+
+
+def get(request: HttpRequest, state) -> RouteResponse:
+    """Handle one project GET route."""
+    if request.method != "GET":
+        return None
+    if request.path == "/api/folders":
+        requested = FolderBrowseQuery.from_mapping(request.query).path
+        response = FolderBrowseResponse.from_mapping(
+            state.browse_folders(requested)
+        ).to_mapping()
+        return HttpResponse.json_response(response)
+
+    if request.path == "/api/library/thumb.jpg":
+        capture_id = LibraryThumbnailQuery.from_mapping(request.query).id
+        return HttpResponse.bytes(
+            state.capture_thumbnail(capture_id),
+            "image/jpeg",
+            headers={"Cache-Control": IMMUTABLE_CACHE},
+        )
+
+    if request.path == "/api/library/edited-thumb.jpg":
+        thumbnail_query = EditedThumbnailQuery.from_mapping(request.query)
+        capture_id = thumbnail_query.id
+        version = thumbnail_query.version
+        thumbnail = state.work_queue.run(
+            f"Update thumbnail {capture_id}",
+            WorkPriority.THUMBNAIL,
+            lambda _context: state.capture_edited_thumbnail(
+                capture_id, allow_unprepared=True
+            ),
+            category="thumbnail",
+            key=f"edited-thumbnail:{capture_id}:{version}",
+            group="background",
+        )
+        return HttpResponse.bytes(
+            thumbnail,
+            "image/jpeg",
+            headers={"Cache-Control": IMMUTABLE_CACHE},
+        )
+
+    return None
+
+
+def post(request: HttpRequest, state) -> RouteResponse:
+    """Handle one project POST route."""
+    if request.method != "POST":
+        return None
+    if request.path == "/api/folders/create":
+        request_model = FolderCreateRequest.from_mapping(request.json)
+        response = FolderBrowseResponse.from_mapping(
+            state.create_folder(request_model.parent, request_model.name)
+        ).to_mapping()
+        return HttpResponse.json_response(response, status=201)
+
+    if request.path == "/api/project/open":
+        request_model = FolderOpenRequest.from_mapping(request.json)
+        started = time.perf_counter()
+        log_status(
+            LOGGER, "NKCOLOR_PROJECT_OPEN", "request",
+            folder=Path(request_model.path).name,
+        )
+        state.clear_scanner_ephemera()
+        selected_path = Path(request_model.path)
+        state.work_queue.run(
+            f"Open folder {selected_path.name}",
+            WorkPriority.IMMEDIATE,
+            lambda _context: state.open_project(
+                selected_path,
+                select_first=False,
+                as_scan_folder=True,
+                background=True,
+            ),
+            category="project",
+        )
+        response = ProjectOpenResponse.from_mapping(
+            {
+                "project_path": str(state.project.root),
+                "project_generation": int(state.project_generation),
+                "active_capture_id": state.active_capture_id,
+                "library": state.library_items(),
+            }
+        ).to_mapping()
+        log_status(
+            LOGGER, "NKCOLOR_PROJECT_OPEN", "published",
+            folder=selected_path.name,
+            images=len(response["library"]),
+            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        )
+        return HttpResponse.json_response(response)
+
+    if request.path == "/api/library/select":
+        capture_id = CaptureIdRequest.from_mapping(request.json).id
+        operation_id = str(request.json.get("operation_id", ""))[:80]
+        started = time.perf_counter()
+        log_status(
+            LOGGER, "NKCOLOR_IMAGE_OPEN", "select-request",
+            operation_id=operation_id, capture_id=capture_id,
+        )
+        try:
+            state.work_queue.run(
+                "Open selected image",
+                WorkPriority.IMMEDIATE,
+                lambda _context: (
+                    state.open_capture(capture_id, operation_id)
+                    if operation_id
+                    else state.open_capture(capture_id)
+                ),
+                category="image",
+                key=f"open-capture:{capture_id}",
+            )
+        except Exception as error:
+            log_status(
+                LOGGER, "NKCOLOR_IMAGE_OPEN", "select-failed", level=logging.ERROR,
+                operation_id=operation_id, capture_id=capture_id,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                error=str(error),
+            )
+            raise
+        active_capture_id, active_serial = state.active_selection
+        response = LibrarySelectionResponse.from_mapping(
+            {
+                "active_capture_id": active_capture_id,
+                "active_serial": active_serial,
+                "cms_supported": bool(state.editor and state.editor.cms_supported),
+                "nikon_available": bool(
+                    active_capture_id
+                    and state.captures[active_capture_id].get("nikon_available")
+                ),
+                "library": state.library_items(),
+            }
+        ).to_mapping()
+        log_status(
+            LOGGER, "NKCOLOR_IMAGE_OPEN", "select-response",
+            operation_id=operation_id, capture_id=capture_id,
+            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        )
+        return HttpResponse.json_response(response)
+
+    if request.path == "/api/library/delete":
+        capture_id = CaptureIdRequest.from_mapping(request.json).id
+        response = LibraryDeleteResponse.from_mapping(
+            state.delete_capture(capture_id)
+        ).to_mapping()
+        return HttpResponse.json_response(response)
+
+    return None

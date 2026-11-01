@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nkcolor-webui"
+version = "0.1.0"
+description = "Remote scanning and editing control center for nkscan and nkcolor"
+readme = "README.md"
+license = {text = "GPL-3.0-only"}
+requires-python = ">=3.8"
+dependencies = [
+    "nkcolor>=0.1.0",
+    "numpy>=1.20",
+    "opencv-python-headless>=4.8,<4.13",
+    "tifffile>=2021.1.1",
+    "imagecodecs>=2025.3.30; python_version >= '3.12'",
+]
+
+[project.optional-dependencies]
+scanner = ["nkscan"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+nkcolor-webui = "nkcolor_webui.launcher:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nkcolor_webui = ["static/*", "static/features/*", "static/styles/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

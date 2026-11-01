@@ -1,0 +1,937 @@
+from __future__ import annotations
+
+import ast
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import FrozenInstanceError
+import hashlib
+import inspect
+import signal
+from pathlib import Path
+import tempfile
+import threading
+import textwrap
+import time
+
+import numpy as np
+import pytest
+
+import nkcolor_webui.services.scan_service as scan_module
+from nkcolor_webui.services.scan_service import (
+    ScanJob,
+    ScannerEphemeraReset,
+    ScanService,
+    exact_nikon_warning,
+    prepare_preview_capture_options,
+    rotate_scanner_image,
+    scanner_quarter_turns,
+    write_frame_placement,
+)
+
+
+class _Job:
+    def __init__(self, state=None):
+        self.value = state or {"state": "idle", "log": [], "items": []}
+
+    def status(self, include_log=True):
+        result = dict(self.value)
+        if not include_log:
+            result.pop("log", None)
+        return result
+
+
+class _Direct:
+    def __init__(self, *, available=True, loaded=True):
+        self.available = available
+        self.loaded = loaded
+        self.media_calls = []
+        self.lock = threading.Lock()
+        self.frames = []
+        self.thumbnail = None
+        self.thumbnail_bounds = None
+        self.thumbnail_frames = None
+        self.base_density = None
+        self.device_rows = [{"name": "direct", "location": "usb:1"}]
+        self.close_calls = 0
+
+    def media_loaded(self, location):
+        self.media_calls.append(location)
+        if isinstance(self.loaded, Exception):
+            raise self.loaded
+        return self.loaded
+
+    def devices(self):
+        return list(self.device_rows)
+
+    def close(self):
+        self.close_calls += 1
+
+    def capabilities(self, location):
+        return {"product": "LS-50 ED", "location": location}
+
+
+class _Cli:
+    def devices(self):
+        return [{"name": "cli", "location": "usb:fallback"}]
+
+
+def _service(job=None, direct=None, cli=None, **options):
+    return ScanService(
+        job or _Job(),
+        direct or _Direct(),
+        cli or _Cli(),
+        display_negative=options.pop("display_negative", lambda image, **_options: image),
+        encode_jpeg=options.pop("encode_jpeg", lambda image, **_options: image.tobytes()),
+        **options,
+    )
+
+
+def _normalized_source(value) -> str:
+    source = textwrap.dedent(inspect.getsource(value))
+    return ast.dump(ast.parse(source), include_attributes=False)
+
+
+def test_locked_finish_frame_source_is_unchanged():
+    """Publication is delicate. Change this hash only with a reviewed change.
+
+    2026-09-27: a frame writes over its earlier scan only when it asks for
+    that same file name. A new scan index now writes a new file.
+    2026-10-27: a scan with banding correction selected is corrected before
+    it is packaged (user request: correct when the scan is written to disk).
+    2026-10-31: a scan whose CCD record does not fit the banding calibration
+    is saved uncorrected with a warning (user request: one calibration for
+    every roll, keyed on the CCD).
+    """
+    source = (
+        _normalized_source(ScanJob._finish_frame)
+        + "\n"
+        + _normalized_source(ScanJob._finish_frame_serial)
+    ).encode()
+
+    assert hashlib.sha256(source).hexdigest() == (
+        "290ede4fa75c3fa429ddbd9721e344539ef8b708986e18555ae222d785a7979f"
+    )
+
+
+def test_scan_publication_logs_one_start_and_completion_boundary(
+    tmp_path, monkeypatch, caplog
+):
+    job = ScanJob(_Cli(), tmp_path)
+    monkeypatch.setattr(job, "_finish_frame", lambda *_args, **_options: str(tmp_path / "Scan (001).tiff"))
+
+    with caplog.at_level("INFO", logger="nkcolor.webui"):
+        result = job._finish_frame_logged(
+            tmp_path, tmp_path / "session", tmp_path / "staging",
+            1, "off", None, {}, None,
+        )
+
+    assert result.endswith("Scan (001).tiff")
+    assert caplog.text.count("NKCOLOR_SCAN_PUBLISH") == 2
+    assert '"stage":"start"' in caplog.text
+    assert '"stage":"done"' in caplog.text
+
+
+def test_extracted_scan_job_is_directly_constructible_and_tracks_eta(tmp_path):
+    job = ScanJob(_Cli(), tmp_path)
+
+    assert job.status() == {"state": "idle", "log": [], "items": [], "scan_folders": []}
+    assert job._progress_eta(1, "scan", 100, 1000, now=10.0) is None
+    assert job._progress_eta(1, "scan", 300, 1000, now=12.0) == 7.0
+    job.close()
+
+
+def test_nkscan_cancel_uses_safe_console_signals(monkeypatch):
+    class Process:
+        def __init__(self):
+            self.signals = []
+
+        def poll(self):
+            return None
+
+        def send_signal(self, value):
+            self.signals.append(value)
+
+    process = Process()
+    monkeypatch.setattr(scan_module.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+    monkeypatch.setattr(scan_module.signal, "CTRL_BREAK_EVENT", 99, raising=False)
+
+    assert scan_module._nkscan_creation_flags("nt") == 512
+    assert scan_module._nkscan_creation_flags("posix") == 0
+    assert scan_module._request_nkscan_cancel(process, "nt") is True
+    assert scan_module._request_nkscan_cancel(process, "posix") is True
+    assert process.signals == [99, signal.SIGINT]
+
+
+def test_scan_cancel_waits_for_nkscan_cleanup_and_never_terminates_it(tmp_path):
+    class Process:
+        def __init__(self):
+            self.signals = []
+
+        def poll(self):
+            return None
+
+        def send_signal(self, value):
+            self.signals.append(value)
+
+        def terminate(self):
+            raise AssertionError("nkscan must not be terminated")
+
+    job = ScanJob(_Cli(), tmp_path)
+    process = Process()
+    job.state = {
+        "state": "scanning",
+        "log": [],
+        "items": [{"frame": 1, "state": "scanning", "progress": 0.5}],
+    }
+    job.process = process
+
+    job.cancel()
+    stopping = job.status()
+
+    assert process.signals == [signal.SIGINT]
+    assert stopping["state"] == "cancelling"
+    assert stopping["items"][0]["state"] == "cancelling"
+    assert stopping["items"][0]["phase"] == "stopping at the next safe point"
+    assert job.progress_aux("scan", 60, 100) is False
+
+    job._finish_cancelled()
+    stopped = job.status()
+    job.close()
+
+    assert stopped["state"] == "cancelled"
+    assert stopped["items"][0]["state"] == "cancelled"
+    assert stopped["log"][-1] == "nkscan stopped safely and released the scanner."
+    assert ".terminate(" not in inspect.getsource(ScanJob.cancel)
+
+
+def test_scanner_helpers_have_stable_results(tmp_path):
+    options = {
+        "film": "positive",
+        "nikon_pipeline": True,
+        "meter": False,
+        "nikon_meter": False,
+        "exposures": [1, 2, 3],
+    }
+    prepared, exact = prepare_preview_capture_options(options, "LS-50 ED")
+    assert exact is True
+    assert prepared == {
+        "film": "negative",
+        "nikon_pipeline": True,
+        "meter": True,
+        "nikon_meter": True,
+    }
+    assert exact_nikon_warning("unknown") == (
+        "Exact Nikon reconstruction is not verified for unknown. "
+        "The scanner evidence is kept, and this image uses pixels-only emulation."
+    )
+    assert scanner_quarter_turns(None) == 3
+    image = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    np.testing.assert_array_equal(
+        rotate_scanner_image(image, 3), np.rot90(image, 3)
+    )
+
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    write_frame_placement(capture, 2, -7, [1, 2, 3, 4], 1)
+    assert (capture / "nkcolor-frame-placement.json").read_text() == (
+        '{\n  "frame": 2,\n  "adjustment": -7,\n  "rect": [\n'
+        '    1,\n    2,\n    3,\n'
+        '    4\n  ],\n  "quarter_turns": 1\n}\n'
+    )
+
+
+def test_each_service_owns_independent_activity_state():
+    first = _service()
+    second = _service()
+
+    with first.operation():
+        assert first.status("usb:first")["busy"] is True
+        assert second.status("usb:second")["busy"] is False
+
+    assert first.status("usb:first")["busy"] is False
+
+
+def test_operation_count_balances_after_an_exception():
+    service = _service()
+
+    with pytest.raises(RuntimeError, match="stopped"):
+        with service.operation():
+            raise RuntimeError("stopped")
+
+    result = service.status("usb:1")
+    assert result["busy"] is False
+    assert result["media_loaded"] is True
+
+
+@pytest.mark.parametrize(
+    "job_state", ["queued", "starting", "scanning", "processing", "cancelling"]
+)
+def test_active_work_status_does_not_probe_media(job_state):
+    direct = _Direct(loaded=False)
+    service = _service(job=_Job({"state": job_state, "items": []}), direct=direct)
+    service.set_media_loaded(True)
+
+    result = service.status("usb:busy")
+
+    assert result == {
+        "media_loaded": True,
+        "busy": True,
+        "job": {"state": job_state, "items": []},
+    }
+    assert direct.media_calls == []
+
+
+def test_status_reports_unavailable_and_probe_errors_without_mutating_job_state():
+    job = _Job({"state": "idle", "items": [{"frame": 1}], "log": ["kept"]})
+    unavailable = _service(job=job, direct=_Direct(available=False))
+    first = unavailable.status()
+    first["job"]["items"][0]["frame"] = 99
+    first["job"]["log"].append("changed")
+
+    assert unavailable.status()["job"] == {
+        "state": "idle",
+        "items": [{"frame": 1}],
+        "log": ["kept"],
+    }
+    assert unavailable.devices() == [{"name": "cli", "location": "usb:fallback"}]
+
+    failed = _service(direct=_Direct(loaded=RuntimeError("not ready")))
+    assert failed.status("usb:1") == {
+        "media_loaded": None,
+        "busy": False,
+        "devices": [{"name": "direct", "location": "usb:1"}],
+        "error": "not ready",
+        "job": {"state": "idle", "log": [], "items": []},
+    }
+
+
+def test_idle_status_reenumerates_a_power_cycled_scanner():
+    direct = _Direct()
+    service = _service(direct=direct)
+    direct.device_rows = []
+
+    missing = service.status("usb:old")
+
+    assert missing["devices"] == []
+    assert missing["media_loaded"] is None
+    assert direct.media_calls == []
+    assert direct.close_calls == 1
+
+    direct.device_rows = [{"name": "LS-8000 ED", "location": "usb:new"}]
+    recovered = service.status("")
+
+    assert recovered["devices"] == [
+        {"name": "LS-8000 ED", "location": "usb:new"}
+    ]
+    assert recovered["media_loaded"] is True
+    assert direct.media_calls == ["usb:new"]
+
+
+def test_direct_devices_capabilities_and_scanner_options_return_copies():
+    direct = _Direct()
+    service = _service(direct=direct)
+    devices = service.devices()
+    caps = service.capabilities("usb:1")
+    options = {"device": "usb:1", "nested": {"value": 1}}
+    prepared = service.scanner_options(options)
+
+    devices[0]["name"] = "changed"
+    caps["product"] = "changed"
+    prepared["nested"]["value"] = 2
+
+    assert service.devices()[0]["name"] == "direct"
+    assert service.capabilities("usb:1")["product"] == "LS-50 ED"
+    assert options == {"device": "usb:1", "nested": {"value": 1}}
+    assert prepared["scanner_model"] == "LS-50 ED"
+
+
+def test_strip_thumbnail_is_single_flight_and_cached():
+    direct = _Direct()
+    direct.thumbnail = np.full((8, 12, 3), 20000, dtype=np.uint16)
+    calls = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def display(image, *, display_gamma, reference=None):
+        calls.append(("display", image.copy(), display_gamma))
+        started.set()
+        assert release.wait(timeout=2)
+        return np.full((8, 12, 3), 7, dtype=np.uint8)
+
+    def encode(image, *, quality):
+        calls.append(("encode", image.copy(), quality))
+        return b"jpeg"
+
+    service = _service(
+        direct=direct,
+        display_negative=display,
+        encode_jpeg=encode,
+    )
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [executor.submit(service.strip_thumbnail) for _index in range(4)]
+        assert started.wait(timeout=2)
+        release.set()
+        results = [future.result(timeout=2) for future in futures]
+
+    assert results == [b"jpeg"] * 4
+    assert [call[0] for call in calls] == ["display", "encode"]
+    assert calls[0][2] == 2.4
+    assert calls[1][2] == 86
+    direct.thumbnail[:] = 0
+    assert service.strip_thumbnail() == b"jpeg"
+
+
+def test_strip_callbacks_run_without_scanner_state_or_direct_locks():
+    direct = _Direct()
+    direct.thumbnail = np.ones((2, 3, 3), dtype=np.uint16)
+    service = None
+
+    def display(image, *, display_gamma, reference=None):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(service.associate_scan, 1, "during-display").result(timeout=2)
+        assert direct.lock.acquire(timeout=2)
+        direct.lock.release()
+        return image.astype(np.uint8)
+
+    service = _service(direct=direct, display_negative=display)
+
+    assert service.strip_thumbnail()
+    assert service.owns_scan(1, "during-display")
+
+
+def test_strip_thumbnail_discards_a_result_if_ephemera_reset_during_encoding():
+    direct = _Direct()
+    direct.thumbnail = np.ones((2, 3, 3), dtype=np.uint16)
+    service = None
+
+    def display(image, *, display_gamma, reference=None):
+        service.clear_ephemera()
+        return image.astype(np.uint8)
+
+    service = _service(direct=direct, display_negative=display)
+
+    assert service.strip_thumbnail() is None
+    assert service.strip_thumbnail() is None
+
+
+def test_preview_and_scan_capture_associations_are_isolated():
+    service = _service()
+
+    assert service.associate_preview(0, "preview-a") is None
+    assert service.associate_preview(0, "preview-b") == "preview-a"
+    assert service.preview_capture_id(0) == "preview-b"
+    assert service.associate_scan(0, "scan-a") is None
+    assert service.scan_capture_id(0) == "scan-a"
+    assert service.owns_scan(0, "scan-a") is True
+    assert service.owns_scan(0, "other") is False
+
+
+def test_ephemera_reset_is_atomic_and_returns_only_safe_cleanup_targets(tmp_path):
+    safe_root = Path(tempfile.mkdtemp(prefix="nkcolor-preview-service-"))
+    unsafe_root = tmp_path / "nkcolor-preview-unsafe"
+    unsafe_root.mkdir()
+    direct = _Direct()
+    direct.frames = [(1, 2, 3, 4)]
+    direct.thumbnail = np.ones((2, 3, 3), dtype=np.uint16)
+    direct.thumbnail_bounds = (0, 0, 2, 3)
+    direct.thumbnail_frames = [(0, 3, 3)]
+    callbacks = []
+    service = None
+
+    def on_reset(snapshot):
+        # Reentry proves that the callback runs after the service lock is free.
+        service.associate_scan(9, "callback")
+        callbacks.append(snapshot)
+
+    service = _service(direct=direct, on_ephemera_reset=on_reset)
+    service.set_media_loaded(True)
+    service.register_preview_root(safe_root)
+    service.register_preview_root(unsafe_root)
+    service.associate_preview(0, "preview-b")
+    service.associate_preview(1, "preview-a")
+    service.associate_scan(0, "scan")
+    reset = service.clear_ephemera(media_ejected=True)
+
+    assert reset == ScannerEphemeraReset(
+        preview_ids=("preview-a", "preview-b"),
+        temp_roots=(safe_root.resolve(),),
+    )
+    with pytest.raises(FrozenInstanceError):
+        reset.preview_ids = ()
+    assert callbacks == [reset]
+    assert service.media_loaded is False
+    assert service.preview_capture_id(0) is None
+    assert service.scan_capture_id(0) is None
+    assert direct.frames == []
+    assert direct.thumbnail is None
+    assert direct.thumbnail_bounds is None
+    assert direct.thumbnail_frames is None
+    assert service.owns_scan(9, "callback") is True
+    assert safe_root.exists()
+    assert unsafe_root.exists()
+
+    safe_root.rmdir()
+
+
+def test_idle_unloaded_status_resets_ephemera_and_calls_back_after_locks():
+    direct = _Direct(loaded=False)
+    callbacks = []
+    service = None
+
+    def on_reset(snapshot):
+        service.associate_preview(4, "new-preview")
+        callbacks.append(snapshot)
+
+    service = _service(direct=direct, on_ephemera_reset=on_reset)
+    service.associate_preview(0, "old-preview")
+
+    result = service.status("usb:1")
+
+    assert result["media_loaded"] is False
+    assert result["busy"] is False
+    assert callbacks[0].preview_ids == ("old-preview",)
+    assert service.preview_capture_id(0) is None
+    assert service.preview_capture_id(4) == "new-preview"
+
+
+def test_external_ephemera_triggers_reset_when_internal_state_is_empty():
+    callbacks = []
+    service = _service(
+        direct=_Direct(loaded=False),
+        on_ephemera_reset=callbacks.append,
+    )
+
+    service.status("usb:1", external_ephemera=True)
+
+    assert callbacks == [ScannerEphemeraReset(preview_ids=(), temp_roots=())]
+
+
+def test_thumbnail_queue_returns_immediately_and_runs_requests_in_order(tmp_path):
+    class Cli(_Cli):
+        executable = "nkscan"
+
+    class Direct(_Direct):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+            self.films = []
+            self.first_started = threading.Event()
+            self.release_first = threading.Event()
+
+        def discover(self, location, film_format, progress=None, log=None, film="negative"):
+            self.calls.append(location)
+            self.films.append(film)
+            if len(self.calls) == 1:
+                self.first_started.set()
+                assert self.release_first.wait(timeout=2)
+            if log is not None:
+                log(f"discover {location}")
+            if progress is not None:
+                progress("discover", 0, 1, 1)
+            self.frames = [(10, 0, 30, 20)]
+            self.thumbnail = np.ones((2, 4, 3), dtype=np.uint16)
+            self.thumbnail_bounds = (0, 0, 40, 20)
+            self.thumbnail_frames = [(1, 3, 20)]
+            self.base_density = [0.416, 0.773, 1.062]
+            return (
+                list(self.frames),
+                self.thumbnail,
+                [0],
+                self.thumbnail_bounds,
+                list(self.thumbnail_frames),
+            )
+
+    direct = Direct()
+    job = ScanJob(Cli(), tmp_path)
+    service = _service(job=job, direct=direct)
+
+    first = service.queue_thumbnails({"device": "first", "format": "135"})
+    assert direct.first_started.wait(timeout=2)
+    second = service.queue_thumbnails(
+        {"device": "second", "format": "135", "film": "positive"}
+    )
+
+    assert first["state"] in ("queued", "scanning")
+    assert second["state"] in ("queued", "scanning")
+    assert direct.calls == ["first"]
+    assert any(item["state"] == "queued" for item in second["items"])
+    direct.release_first.set()
+    deadline = time.monotonic() + 2
+    while len(direct.calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    job.close()
+
+    assert direct.calls == ["first", "second"]
+    assert direct.films == ["negative", "positive"]
+    assert service.media_loaded is True
+    assert service.job_status()["state"] == "complete"
+    # 2026-10-29: the thumbnail's film base goes to the browser with the frames
+    assert job.status()["result"]["base_density"] == [0.416, 0.773, 1.062]
+
+
+def test_capture_preview_publishes_through_injected_callback(tmp_path, monkeypatch):
+    class Cli(_Cli):
+        executable = "nkscan"
+
+        def version(self):
+            return "nkscan test"
+
+    class Direct(_Direct):
+        def __init__(self):
+            super().__init__()
+            self.frames = [(100, 0, 300, 200), (300, 0, 500, 200)]
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+
+    class Process:
+        stdout = iter(["NKSCAN_PROGRESS frame=1 phase=scan bytes=4 total=4\n"])
+
+        def wait(self):
+            return 0
+
+    class Bundle:
+        def __init__(self, capture, staging):
+            self.root = capture
+            self.manifest = {"scan": {"file": "scan_1.tiff"}}
+            self._staging = staging
+
+        def path(self, name):
+            return self._staging / name
+
+    class Editor:
+        cms_supported = False
+        full_source_shape = (6, 8, 3)
+        sources = {"display": np.zeros((3, 4, 3), dtype=np.uint16)}
+
+        def __init__(self, _path, _process):
+            pass
+
+        def render(self, settings, quality):
+            assert settings.cms is False
+            assert quality == "display"
+            return np.arange(3 * 4 * 3, dtype=np.uint8).reshape(3, 4, 3), {}
+
+    def package(staging, capture, **options):
+        capture.mkdir()
+        (staging / "scan_1.tiff").write_bytes(b"scan")
+        return Bundle(capture, staging)
+
+    published = []
+    direct = Direct()
+    job = ScanJob(Cli(), tmp_path)
+
+    def publish(capture, **options):
+        assert job.lock.acquire(blocking=False)
+        job.lock.release()
+        published.append((capture, options))
+        return "preview-id"
+
+    service = _service(
+        job=job,
+        direct=direct,
+        cli=Cli(),
+        publish_capture=publish,
+        encode_jpeg=lambda image, **_options: b"jpeg",
+    )
+    monkeypatch.setattr(scan_module.subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(scan_module, "package_nkscan_frame", package)
+    monkeypatch.setattr(scan_module, "has_complete_nikon_evidence", lambda _manifest: False)
+    monkeypatch.setattr(scan_module, "FileEditSession", Editor)
+    monkeypatch.setattr(scan_module.thumbnail_source, "save", lambda *_args: None)
+
+    capture_id, shape = service.capture_preview(
+        {
+            "frame": 1,
+            "frame_number": 2,
+            "frame_adjustment": -7,
+            "quarter_turns": 1,
+            "frame_table_items": [
+                {"frame": 1, "rect": [100, 0, 300, 200], "base_density": [0.416, 0.773, 1.062]},
+                {"frame": 2, "rect": [300, 0, 500, 200], "base_density": [0.416, 0.773, 1.062]},
+            ],
+            "scanner_model": "unverified",
+            "nikon_pipeline": False,
+            "dust_driver": "off",
+        }
+    )
+    job.close()
+
+    assert capture_id == "preview-id"
+    assert shape == (6, 8, 3)
+    assert direct.close_calls == 1
+    capture, options = published[0]
+    assert capture.is_dir()
+    assert options["thumbnail"].read_bytes() == b"jpeg"
+    assert options["image"].name == "scan_1.tiff"
+    assert options["frame"] == 1
+    assert options["preview"] is True
+    assert options["name"] == "Frame 2 preview"
+    assert options["frame_offset"] == -7
+    assert options["frame_rotation"] == 1
+    command = scan_module.json.loads(
+        (capture.parent / "staging" / "command.json").read_text()
+    )
+    assert command[command.index("--frames") + 1] == "2"
+    assert command.count("--frame-rect-for") == 2
+    assert "2:0:-7" in command
+    # 2026-10-29 green raw scans: the thumbnail's film base reaches the meter
+    at = command.index("--base-density")
+    assert command[at + 1:at + 4] == ["0.416", "0.773", "1.062"]
+
+    reset = service.clear_ephemera()
+    for root in reset.temp_roots:
+        scan_module.shutil.rmtree(root)
+
+
+def test_queue_preview_uses_serial_job_and_returns_published_result(tmp_path):
+    class Cli(_Cli):
+        executable = "nkscan"
+
+    job = ScanJob(Cli(), tmp_path)
+    service = _service(job=job)
+    calls = []
+
+    def capture(options):
+        calls.append(dict(options))
+        return "preview-id", (4, 5, 3)
+
+    service.capture_preview = capture
+
+    result = service.queue_preview({"frame": 2, "quarter_turns": 5})
+    job.close()
+
+    assert result == ("preview-id", (4, 5, 3))
+    assert calls == [{"frame": 2, "quarter_turns": 5}]
+    assert service.media_loaded is True
+    assert service.job_status()["state"] == "complete"
+    assert service.job_status()["items"][0]["frame"] == 3
+
+
+def test_queue_scan_delegates_one_validated_request():
+    class Job(_Job):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+
+        def enqueue_scan(self, options):
+            self.requests.append(options)
+            return {"state": "queued", "items": []}
+
+    job = Job()
+    service = _service(job=job)
+    request = {"frame_items": [{"frame": 2}], "scan_folder": "/roll"}
+
+    assert service.queue_scan(request) == {"state": "queued", "items": []}
+    assert job.requests == [request]
+
+
+class _NamingProject:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.fallback_calls = 0
+
+    def next_scan_image(self, default_name):
+        self.fallback_calls += 1
+        return self.root / default_name
+
+
+def _naming_options(**extra):
+    return {
+        "name_prefix": "Scan (",
+        "name_digits": 3,
+        "name_suffix": ")",
+        "starting_index": 1,
+        **extra,
+    }
+
+
+def test_the_same_scan_index_writes_over_its_own_earlier_scan(tmp_path):
+    project = _NamingProject(tmp_path)
+    existing = tmp_path / "Scan (001).tiff"
+    replacement = {"capture_id": "old", "image": str(existing), "capture": str(existing)}
+
+    visible, replace, kept = scan_module.publication_target(
+        _naming_options(), {"scan_index": 1}, 1, project, 0, replacement
+    )
+
+    assert visible == existing.resolve()
+    assert replace == existing.resolve()
+    assert kept is None
+
+
+def test_a_new_scan_index_writes_a_new_file_and_keeps_the_earlier_scan(tmp_path):
+    project = _NamingProject(tmp_path)
+    existing = tmp_path / "Scan (001).tiff"
+    replacement = {"capture_id": "old", "image": str(existing), "capture": str(existing)}
+
+    visible, replace, kept = scan_module.publication_target(
+        _naming_options(), {"scan_index": 2}, 1, project, 0, replacement
+    )
+
+    assert visible == (tmp_path / "Scan (002).tiff").resolve()
+    assert replace is None
+    assert kept == existing.resolve()
+    assert project.fallback_calls == 0
+
+
+def test_a_frame_without_names_keeps_the_wire_compatible_fallback(tmp_path):
+    project = _NamingProject(tmp_path)
+
+    visible, replace, kept = scan_module.publication_target(
+        {}, {}, 3, project, 7, None
+    )
+
+    assert visible == tmp_path / "frame-07.tiff"
+    assert replace is None
+    assert kept is None
+    assert project.fallback_calls == 1
+
+
+def test_queued_and_active_scan_work_reports_the_folder_it_keeps(tmp_path):
+    job = ScanJob(_Cli(), tmp_path)
+    try:
+        job.state = {
+            "state": "scanning",
+            "kind": "scan",
+            "project": str(tmp_path / "roll-one"),
+            "items": [{"frame": 1, "state": "scanning"}],
+        }
+        # The single worker runs the first operation, so the second one stays
+        # in the queue while the check reads the status.
+        holding = threading.Event()
+        job.enqueue_operation("scan", [{"frame": 9}], holding.wait, folder="")
+        job.enqueue_operation(
+            "scan",
+            [{"frame": 2}],
+            lambda: None,
+            folder=str(tmp_path / "roll-two"),
+        )
+        time.sleep(0.05)
+
+        status = job.status(include_log=False)
+        holding.set()
+
+        assert status["scan_folders"] == [
+            str(tmp_path / "roll-one"),
+            str(tmp_path / "roll-two"),
+        ]
+        assert [item["state"] for item in status["items"]] == ["scanning", "queued"]
+    finally:
+        job.close()
+
+
+def test_an_idle_job_with_no_queue_names_no_scan_folder(tmp_path):
+    job = ScanJob(_Cli(), tmp_path)
+    try:
+        job.state = {
+            "state": "idle",
+            "project": str(tmp_path / "roll-one"),
+            "items": [],
+        }
+
+        assert job.status(include_log=False)["scan_folders"] == []
+    finally:
+        job.close()
+
+
+class _FocusDirect(_Direct):
+    def __init__(self, result=None, error=None):
+        super().__init__()
+        self.result = result or {"outcome": "focused", "position": 143}
+        self.error = error
+        self.calls = []
+
+    def focus_frame(self, location, rect, at=(0.5, 0.5)):
+        self.calls.append((location, tuple(rect), tuple(at)))
+        if self.error is not None:
+            raise self.error
+        return dict(self.result)
+
+
+def test_queued_autofocus_runs_on_the_adjusted_frame_and_reports_the_position(tmp_path):
+    direct = _FocusDirect()
+    job = ScanJob(_Cli(), tmp_path)
+    service = _service(job=job, direct=direct)
+    try:
+        status = service.queue_focus({
+            "device": "usb:one",
+            "frame": 1,
+            "frame_number": 2,
+            "frame_rect": [1000, 500, 2000, 1500],
+            "frame_adjustment": 40,
+        })
+        assert status["state"] in ("queued", "scanning", "complete")
+        job.operation_executor.shutdown(wait=True)
+
+        final = service.job_status()
+        assert direct.calls == [("usb:one", (1040, 500, 2040, 1500), (0.5, 0.5))]
+        assert final["result"]["outcome"] == "focused"
+        assert final["result"]["position"] == 143
+        assert "Frame 2 focused at position 143." in str(final.get("message", final))
+    finally:
+        job.close()
+
+
+def test_a_frame_that_did_not_reach_focus_says_so(tmp_path):
+    direct = _FocusDirect({"outcome": "not-reached", "position": 12})
+    job = ScanJob(_Cli(), tmp_path)
+    service = _service(job=job, direct=direct)
+    try:
+        service.queue_focus({"device": "", "frame_number": 3, "frame_rect": [0, 0, 10, 10]})
+        job.operation_executor.shutdown(wait=True)
+
+        final = service.job_status()
+        assert final["result"]["outcome"] == "not-reached"
+        assert "did not reach focus" in str(final.get("message", final))
+    finally:
+        job.close()
+
+
+def test_autofocus_without_a_rectangle_needs_a_thumbnail_pass(tmp_path):
+    job = ScanJob(_Cli(), tmp_path)
+    service = _service(job=job, direct=_FocusDirect())
+    try:
+        with pytest.raises(RuntimeError, match="Get thumbnails again"):
+            service.queue_focus({"device": "", "frame": 4})
+    finally:
+        job.close()
+
+
+def test_holder_strip_is_measured_on_the_frames_placed_by_scanner_address():
+    """User report 2026-10-31: LS-8000 thumbnails were blown out.
+
+    The LS-8000 has no perforation table, so the strip had no frame columns
+    and the display stretch was measured over the open holder too, which is
+    far brighter than film base. The frames now come from their scanner
+    addresses on both axes.
+    """
+    from nkcolor_webui.image_primitives import display_negative
+
+    direct = _Direct()
+    thumbnail = np.full((20, 30, 3), 64000, dtype=np.uint16)  # open holder
+    film = np.linspace(3000, 20000, 10 * 14 * 3).reshape(10, 14, 3).astype(np.uint16)
+    thumbnail[5:15, 8:22] = film
+    direct.thumbnail = thumbnail
+    # Columns are feed addresses (increasing); rows are X addresses (decreasing)
+    direct.thumbnail_column_addresses = [100 + 10 * c for c in range(30)]
+    direct.thumbnail_row_addresses = [1000 - 10 * r for r in range(20)]
+    # top, left, bottom, right: feed 180..320 covers columns 8..21,
+    # X 860..960 covers rows 5..14
+    direct.frames = [(180, 860, 320, 960)]
+    seen = {}
+
+    def display(image, *, display_gamma, reference=None):
+        seen["reference"] = None if reference is None else reference.copy()
+        return display_negative(image, display_gamma=display_gamma, reference=reference)
+
+    service = _service(direct=direct, display_negative=display, encode_jpeg=lambda image, *, quality: b"jpeg")
+    assert service.strip_thumbnail() == b"jpeg"
+
+    reference = seen["reference"]
+    assert reference is not None
+    assert reference.reshape(-1, 3).max() <= 20000
+    shown = display_negative(thumbnail, display_gamma=2.4, reference=reference)[5:15, 8:22]
+    pale = display_negative(thumbnail, display_gamma=2.4)[5:15, 8:22]
+    # Measured on the whole strip, the film sits in the pale top of the range
+    assert shown.min() < 20 < pale.min()

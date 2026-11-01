@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>nkcolor</title>
+  <link rel="stylesheet" href="/static/styles/index.css">
+  <style>.frame-offset-scrub{cursor:ew-resize;text-align:center;font-variant-numeric:tabular-nums;-moz-appearance:textfield}.frame-offset-scrub::-webkit-inner-spin-button,.frame-offset-scrub::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.frame-offset-scrub:focus{cursor:text}</style>
+</head>
+<body>
+  <header>
+    <div class="app-head"><strong>nkcolor</strong><span class="file-menu"><button id="fileMenuButton" class="menu-button" aria-expanded="false">File</button><span id="fileMenu" class="file-menu-popup hidden"><button id="openFolderButton" type="button">Open Folder…</button><button id="preferencesButton" type="button">Preferences…</button></span></span><span id="projectName" class="subtitle">No folder open</span></div>
+    <div class="header-status">
+      <details id="scannerActivity" class="scanner-activity">
+        <summary><span id="scannerActivityDot" class="scanner-activity-dot"></span><span id="scannerActivityText">Checking scanner</span><span class="scanner-progress-track"><span id="scannerProgressBar"></span></span></summary>
+        <div id="scannerTaskList" class="scanner-task-list"><span>No scanner work is queued.</span></div>
+      </details>
+      <details id="workActivity" class="scanner-activity work-activity">
+        <summary><span id="workActivityDot" class="scanner-activity-dot"></span><span id="workActivityText">Software ready</span><span class="scanner-progress-track"><span id="workProgressBar"></span></span></summary>
+        <div id="workTaskList" class="scanner-task-list"><span>No software work is queued.</span></div>
+      </details>
+      <div id="connection" class="status">Connecting</div>
+    </div>
+  </header>
+  <dialog id="folderDialog" class="folder-dialog">
+    <form method="dialog">
+      <div class="folder-dialog-head"><strong id="folderDialogTitle">Open folder</strong><button value="cancel" aria-label="Close" data-glyph="close"></button></div>
+      <div class="folder-path-row"><button id="folderUp" type="button" aria-label="Parent folder" data-glyph="parent"></button><input id="folderPath" type="text" spellcheck="false"><button id="folderGo" type="button">Go</button></div>
+      <div id="folderBreadcrumbs" class="folder-breadcrumbs"></div>
+      <div class="folder-browser-body"><aside id="folderPlaces" class="folder-places"></aside><div id="folderList" class="folder-list"></div></div>
+      <div class="folder-new-row"><input id="newFolderName" type="text" placeholder="New folder"><button id="createFolder" type="button">Create</button></div>
+      <div class="folder-actions"><button value="cancel">Cancel</button><button id="chooseFolder" type="button" class="primary">Open this folder</button></div>
+    </form>
+  </dialog>
+  <dialog id="preferencesDialog" class="preferences-dialog">
+    <form method="dialog">
+      <div class="folder-dialog-head"><strong>Preferences</strong><button value="cancel" aria-label="Close" data-glyph="close"></button></div>
+      <section><h2>System settings</h2><label>Edit preview resolution<select id="preferencePreviewPixels"><option value="600">600 px</option><option value="1000">1000 px</option><option value="1800">1800 px</option><option value="2400">2400 px</option></select></label><label class="toggle" title="Renders roll previews in this browser instead of on the server. Full detail and export stay on the server."><input id="clientPrecalibration" type="checkbox" title="Renders roll previews in this browser instead of on the server. Full detail and export stay on the server."><span>Process roll previews on this device</span></label><p id="clientPrecalibrationHelp" class="field-help">Renders roll previews in this browser instead of on the server. Full detail and export stay on the server.</p><label class="toggle" title="Moves roll and Edit preview rendering from the server to this computer, even when the server is faster. This takes significant work off the server. If the browser result does not match the server exactly, the server renders."><input id="forceClientProcessing" type="checkbox" title="Moves roll and Edit preview rendering from the server to this computer, even when the server is faster. This takes significant work off the server. If the browser result does not match the server exactly, the server renders."><span>Force browser rendering for previews</span></label><p class="field-help">Moves roll and Edit preview rendering from the server to this computer, even when the server is faster. This takes significant work off the server. If the browser result does not match the server exactly, the server renders.</p><h3>Preview speed</h3><p id="clientProcessingStatus">Client processing test has not run.</p><table id="clientProcessingReadout" class="performance-readout"></table></section>
+      <section><h2>Image window</h2><label>Open an image at<select id="preferenceOpenZoom"><option value="buffer">Fit with a buffer</option><option value="fit">Fit</option></select></label><p class="field-help">A buffer keeps empty space around every edge of a newly opened image.</p></section>
+      <section><h2>Keyboard shortcuts</h2><p>Select a shortcut and press the new key.</p><div id="preferenceHotkeyList" class="preference-list hotkey-list"></div></section>
+      <section><h2>UI settings</h2><h3>Editing controls</h3><p>Show, hide, and reorder the drop-in editor modules.</p><div id="preferenceModuleList" class="preference-list"></div><h3>Quick buttons</h3><div id="preferenceQuickList" class="preference-list"></div></section>
+      <div class="folder-actions"><button value="cancel">Cancel</button><button id="savePreferences" value="default" type="button" class="primary">Save</button></div>
+    </form>
+  </dialog>
+  <nav>
+    <button class="tab active" data-tab="scan">Scan</button>
+    <button class="tab" data-tab="precalibration">Pre-calibration</button>
+    <button class="tab" data-tab="edit">Edit</button>
+    <button class="tab" data-tab="export">Export</button>
+  </nav>
+  <main id="mainLayout" class="scan-mode">
+    <aside id="preCalibrationPanel" class="panel"></aside>
+    <aside id="editPanel" class="panel">
+      <section id="quickActions" class="quick-actions" aria-label="Quick actions"></section>
+      <section class="edit-histograms" data-control-module="histogram">
+        <div class="histogram-wrap">
+          <canvas id="histogramCombined" width="360" height="180" aria-label="Crop histogram"></canvas>
+          <span id="shadowClipping" class="clipping-indicator clipping-shadow" role="img" tabindex="0" aria-label="No shadow clipping" data-glyph="shadowClipping"></span>
+          <span id="highlightClipping" class="clipping-indicator clipping-highlight" role="img" tabindex="0" aria-label="No highlight clipping" data-glyph="highlightClipping"></span>
+        </div>
+        <div id="histogramReadout" class="histogram-readout"></div>
+      </section>
+      <section id="preCalibration" class="precalibration-controls">
+        <h2>Pre-calibration</h2>
+        <label class="toggle" title="Convert tungsten film shot in sunlight to match its daylight counterpart (a virtual 85 filter). Runs on the negative before Nikon's builder."><input id="sunlightConversion" type="checkbox" title="Convert tungsten film shot in sunlight to match its daylight counterpart (a virtual 85 filter). Runs on the negative before Nikon's builder."><span>Shot in sunlight (tungsten film)</span></label>
+        <p id="sunlightConversionHelp" class="field-help">Off: tungsten light. On: sunlight, converted with a virtual 85 filter so Vision3 500T matches 250D.</p>
+        <details id="rollNegativeSection" open>
+          <summary>Roll film base and neutralization</summary>
+          <p id="rollNegativeStatus" class="field-help">Open a roll to measure its film base.</p>
+          <div class="row"><button id="analyzeRoll" type="button" disabled>Analyze roll for neutrals</button><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>
+          <div class="row"><span id="chartNeutralizeHost" class="disabled-help hidden"><button id="chartNeutralize" type="button" disabled>Neutralize from test charts</button></span><button id="rollGreyLineToggle" class="hidden" type="button" aria-pressed="false">Test chart correction</button></div>
+          <p id="rollAnalysisStatus" class="field-help">Open a roll to analyze it.</p>
+          <figure id="rollChartTarget" class="roll-chart-target hidden"><svg id="rollChartTargetImage" role="img" aria-label="Color chart targets"></svg><figcaption id="rollChartTargetCaption"></figcaption></figure>
+          <svg id="rollGreyChart" class="roll-grey-chart hidden" viewBox="0 0 320 200" role="img" aria-label="Grey scale adjustments"></svg>
+          <p id="rollGreyLines" class="field-help"></p>
+        </details>
+        <label>Stock + development<select id="preset"><option value="custom">Custom</option></select></label>
+        <div class="two"><label>Stock<input id="presetStock" type="text" placeholder="Portra 400"></label><label>Development<input id="presetDevelopment" type="text" placeholder="ECN-2"></label></div>
+        <div class="row"><button id="savePreset">Save current preset</button></div>
+        <details id="analysisRectangleSection" open>
+          <summary>Analysis rectangle</summary>
+          <div id="analysisRectangleUnavailable" class="analysis-rectangle-unavailable">Open a scan with complete Nikon capture data.</div>
+          <div id="analysisRectangleViewer" class="analysis-rectangle-viewer hidden">
+            <img id="analysisImage" alt="Captured Nikon meter image" draggable="false">
+            <div id="analysisOverlay" class="analysis-overlay" aria-label="Editable analysis rectangle">
+              <div id="analysisRectangle" class="analysis-rectangle" data-analysis-handle="move">
+                <span data-analysis-handle="nw"></span><span data-analysis-handle="n"></span><span data-analysis-handle="ne"></span>
+                <span data-analysis-handle="e"></span><span data-analysis-handle="se"></span><span data-analysis-handle="s"></span>
+                <span data-analysis-handle="sw"></span><span data-analysis-handle="w"></span>
+              </div>
+            </div>
+          </div>
+          <div class="analysis-rectangle-footer"><span id="analysisRectangleReadout"></span><button id="resetAnalysisRectangle" type="button" disabled>Reset</button></div>
+        </details>
+        <details open>
+          <summary>Density curve</summary>
+          <div id="densityCurveHome">
+            <div id="densityCurveEditor" class="density-curve-editor">
+              <div class="section-title"><span>Channel</span><span class="density-curve-actions"><select id="curveChannel"><option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option></select><button id="densityPopout" type="button" title="Open a large density editor" aria-label="Open a large density editor">Pop out</button></span></div>
+              <svg id="curvePlot" class="curve-plot density-curve-plot" viewBox="0 0 300 220" aria-label="Density curve editor">
+                <path class="grid" d="M18 202H286M18 156H286M18 110H286M18 64H286M18 18H286M18 18V202M85 18V202M152 18V202M219 18V202M286 18V202"/>
+                <path id="histogram" class="histogram"/>
+                <path class="density-reference" d="M18 202L286 18"/>
+                <path class="density-axes" d="M18 18V202H286M14 202H22M14 156H22M14 110H22M14 64H22M14 18H22M18 198V206M85 198V206M152 198V206M219 198V206M286 198V206"/>
+                <path id="curveLine" class="curve-line"/>
+                <g id="densityPixelProbe"></g>
+                <g id="handles"></g>
+              </svg>
+              <div class="axis"><span>Black point · thin film</span><span>White point · dense film</span></div>
+              <div class="row"><button id="addPoint">Add point</button><button id="densityUndo" type="button" disabled>Undo</button><button id="resetCurve">Reset channel</button></div>
+              <div class="row"><span id="autoNeutralizeHost" class="disabled-help" title="Needs a roll analysis. Click Analyze roll first."><button id="autoNeutralize" type="button" disabled>Auto neutralize</button></span><button id="greyLineToggle" class="hidden" type="button" aria-pressed="false">Test chart correction</button></div>
+            </div>
+          </div>
+        </details>
+        <details>
+          <summary>Density crosstalk</summary>
+          <div id="matrixControls" class="matrix"></div>
+        </details>
+      </section>
+      <details id="geometrySection" class="tool-group" data-control-module="crop-rotate">
+        <summary>Crop and rotate</summary>
+        <label class="toggle"><input id="autocrop" type="checkbox" checked><span>Use detected crop</span></label>
+        <label>Autocrop buffer (px)<input id="autocropBuffer" type="number" min="0" max="1000" step="1" value="0"></label>
+        <div class="orientation-buttons" aria-label="Orientation">
+          <button id="rotateCcw" class="icon-button" title="Rotate counterclockwise" aria-label="Rotate counterclockwise" data-glyph="rotateLeft"></button>
+          <button id="rotateCw" class="icon-button" title="Rotate clockwise" aria-label="Rotate clockwise" data-glyph="rotateRight"></button>
+          <button id="flipHorizontal" class="icon-button" title="Flip horizontal" aria-label="Flip horizontal" data-glyph="flipHorizontal"></button>
+          <button id="flipVertical" class="icon-button" title="Flip vertical" aria-label="Flip vertical" data-glyph="flipVertical"></button>
+        </div>
+        <div class="rotation-control"><span>Rotation</span><span class="rotation-scrub-group"><button id="rotationDown" class="nudge-button" title="Decrease by 0.5 degrees" aria-label="Decrease rotation by 0.5 degrees" data-glyph="nudgeLeft"></button><span class="rotation-number"><input id="rotationValue" class="rotation-value" type="text" inputmode="decimal" value="0.00" title="Drag left or right, or click to type"><span>°</span></span><button id="rotationUp" class="nudge-button" title="Increase by 0.5 degrees" aria-label="Increase rotation by 0.5 degrees" data-glyph="nudgeRight"></button></span></div>
+        <h3>Guided level</h3>
+        <div class="row"><button id="guidedLevel">Draw guide</button><button id="applyLevel">Apply guide</button></div>
+        <p id="levelStatus">No guide is active.</p>
+        <button id="acceptCrop" class="accept-action">Apply</button>
+        <button id="resetGeometry" class="reset-action">Reset Crop/Rotation</button>
+      </details>
+      <details id="colorSection" class="tool-group" open>
+        <summary>Color</summary>
+        <label id="cmsControl" class="toggle cms-control unavailable" title="Nikon CMS availability is not known until a scan is open."><input id="cms" type="checkbox" disabled><span>Nikon CMS</span></label>
+        <div id="exactModeStatus" class="exact-mode-status">Exact Nikon</div>
+        <label id="highlightRecoveryControl" class="toggle deviation-control" title="Changes Nikon output. It keeps black fixed. Small dust and thin scratches do not set the white point. Automatic recovery is limited to 15%."><input id="highlightRecovery" type="checkbox"><span>Recover clipped highlights</span></label>
+        <details id="nikonEnhancementsSection" class="subtool">
+          <summary>Nikon enhancements</summary>
+          <label id="editorDustRemovalControl" title="This control is available when the packed TIFF contains a verified infrared channel.">IR Dust Removal<select id="editorDustRemoval" disabled title="This control is available when the packed TIFF contains a verified infrared channel."><option value="off">Off</option><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
+          <p id="editorDustRemovalHelp" class="field-help">Capture infrared with After scan to use edit-time dust removal.</p>
+          <fieldset id="nikonEnhancementProcessors" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels.">
+          <div class="slider-row"><label class="slider-label" for="enhancementRoc" title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels.">Digital ROC</label><input id="enhancementRoc" type="range" min="0" max="10" step="1" value="0" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."><input id="enhancementRocValue" class="slider-value" type="number" min="0" max="10" step="1" value="0" aria-label="Digital ROC value" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."></div>
+          <div class="slider-row"><label class="slider-label" for="enhancementGem" title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels.">Digital GEM</label><input id="enhancementGem" type="range" min="0" max="4" step="1" value="0" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."><input id="enhancementGemValue" class="slider-value" type="number" min="0" max="4" step="1" value="0" aria-label="Digital GEM value" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."></div>
+          </fieldset>
+          <label class="toggle"><input id="enhancementDeeEnabled" type="checkbox"><span>Digital DEE</span></label>
+          <div id="enhancementDeeControls" class="color-balance-controls">
+            <div class="slider-row"><label class="slider-label" for="enhancementDeeShadow">Shadows</label><input id="enhancementDeeShadow" type="range" min="0" max="100" step="1" value="0" disabled><input id="enhancementDeeShadowValue" class="slider-value" type="number" min="0" max="100" step="1" value="0" aria-label="Digital DEE shadows value" disabled></div>
+            <div class="slider-row"><label class="slider-label" for="enhancementDeeHighlight">Highlights</label><input id="enhancementDeeHighlight" type="range" min="0" max="100" step="1" value="0" disabled><input id="enhancementDeeHighlightValue" class="slider-value" type="number" min="0" max="100" step="1" value="0" aria-label="Digital DEE highlights value" disabled></div>
+            <div class="slider-row"><label class="slider-label" for="enhancementDeeThreshold">Threshold</label><input id="enhancementDeeThreshold" type="range" min="0" max="255" step="1" value="0" disabled><input id="enhancementDeeThresholdValue" class="slider-value" type="number" min="0" max="255" step="1" value="0" aria-label="Digital DEE threshold value" disabled></div>
+          </div>
+        </details>
+        <details id="toneCurveSection" class="subtool" data-control-module="curves" open>
+          <summary>Curves</summary>
+          <div class="curve-auto-actions"><button id="autoBlack" type="button">Auto black</button><button id="autoWhite" type="button">Auto white</button><button id="autoBlackWhite" type="button">Auto B+W</button></div>
+          <div class="curve-toolbar"><button id="histogramModeToggle" data-mode="source" aria-pressed="false">Live</button><select id="toneCurveChannel" aria-label="Curve channel"><option value="master">RGB</option><option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option></select></div>
+          <svg id="toneCurvePlot" class="curve-plot" viewBox="0 0 320 320" aria-label="Tone curve editor">
+            <path class="grid" d="M30 290H290M30 225H290M30 160H290M30 95H290M30 30H290M30 30V290M95 30V290M160 30V290M225 30V290M290 30V290"/>
+            <g id="toneHistogram"></g>
+            <path id="toneCurveLine" class="curve-line"/>
+            <g id="tonePixelProbe"></g>
+            <g id="toneHandles"></g>
+            <g id="toneAxisHandles"></g>
+            <g id="toneMidpointHandle"></g>
+          </svg>
+          <div class="curve-actions"><button id="toneResetCurve">Reset channel</button><button id="toneResetAll">Reset all</button></div>
+        </details>
+        <details id="colorBalanceSection" class="subtool" data-control-module="color-balance" open>
+          <summary>Balance</summary>
+          <div id="colorBalanceControls" class="color-balance-controls">
+            <div class="slider-row"><label class="slider-label" for="brightness">Brightness</label><input id="brightness" type="range" min="-100" max="100" step="1" value="0"><input id="brightnessValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Brightness value"></div>
+            <div class="slider-row"><label class="slider-label" for="contrast">Contrast</label><input id="contrast" type="range" min="-100" max="100" step="1" value="0"><input id="contrastValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Contrast value"></div>
+            <div class="slider-row"><label class="slider-label" for="balanceRed">Red</label><input id="balanceRed" type="range" min="-100" max="100" step="1" value="0"><input id="balanceRedValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Red balance value"></div>
+            <div class="slider-row"><label class="slider-label" for="balanceGreen">Green</label><input id="balanceGreen" type="range" min="-100" max="100" step="1" value="0"><input id="balanceGreenValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Green balance value"></div>
+            <div class="slider-row"><label class="slider-label" for="balanceBlue">Blue</label><input id="balanceBlue" type="range" min="-100" max="100" step="1" value="0"><input id="balanceBlueValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Blue balance value"></div>
+            <div class="slider-row"><label class="slider-label" for="temperature">Temperature</label><input id="temperature" type="range" min="-100" max="100" step="1" value="0"><input id="temperatureValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Temperature value"></div>
+          </div>
+        </details>
+        <details id="basicAdjustmentsSection" class="subtool" data-control-module="basic-adjustments">
+          <summary>HSL</summary>
+          <h3>Global</h3>
+          <div class="color-balance-controls">
+            <div class="slider-row"><label class="slider-label" for="hue">Hue</label><input id="hue" type="range" min="-100" max="100" step="1" value="0"><input id="hueValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Hue value"></div>
+            <div class="slider-row"><label class="slider-label" for="saturation">Saturation</label><input id="saturation" type="range" min="-100" max="100" step="1" value="0"><input id="saturationValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Saturation value"></div>
+            <div class="slider-row"><label class="slider-label" for="luminance">Luminance</label><input id="luminance" type="range" min="-100" max="100" step="1" value="0"><input id="luminanceValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Luminance value"></div>
+            <div class="slider-row"><label class="slider-label" for="vibrance">Vibrance</label><input id="vibrance" type="range" min="-100" max="100" step="1" value="0"><input id="vibranceValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Vibrance value"></div>
+          </div>
+          <h3>Per color</h3>
+          <div id="hslParts" class="segmented-control hsl-parts" role="radiogroup" aria-label="HSL part"><button type="button" role="radio" aria-checked="true" class="active" data-hsl-part="hue">Hue</button><button type="button" role="radio" aria-checked="false" data-hsl-part="saturation">Saturation</button><button type="button" role="radio" aria-checked="false" data-hsl-part="luminance">Luminance</button></div>
+          <div class="color-balance-controls">
+            <div class="slider-row"><label class="slider-label" for="hslRed">Red</label><input id="hslRed" class="hsl-color-slider" data-hsl-color="red" type="range" min="-100" max="100" step="1" value="0"><input id="hslRedValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Red value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslOrange">Orange</label><input id="hslOrange" class="hsl-color-slider" data-hsl-color="orange" type="range" min="-100" max="100" step="1" value="0"><input id="hslOrangeValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Orange value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslYellow">Yellow</label><input id="hslYellow" class="hsl-color-slider" data-hsl-color="yellow" type="range" min="-100" max="100" step="1" value="0"><input id="hslYellowValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Yellow value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslGreen">Green</label><input id="hslGreen" class="hsl-color-slider" data-hsl-color="green" type="range" min="-100" max="100" step="1" value="0"><input id="hslGreenValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Green value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslAqua">Aqua</label><input id="hslAqua" class="hsl-color-slider" data-hsl-color="aqua" type="range" min="-100" max="100" step="1" value="0"><input id="hslAquaValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Aqua value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslBlue">Blue</label><input id="hslBlue" class="hsl-color-slider" data-hsl-color="blue" type="range" min="-100" max="100" step="1" value="0"><input id="hslBlueValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Blue value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslPurple">Purple</label><input id="hslPurple" class="hsl-color-slider" data-hsl-color="purple" type="range" min="-100" max="100" step="1" value="0"><input id="hslPurpleValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Purple value"></div>
+            <div class="slider-row"><label class="slider-label" for="hslMagenta">Magenta</label><input id="hslMagenta" class="hsl-color-slider" data-hsl-color="magenta" type="range" min="-100" max="100" step="1" value="0"><input id="hslMagentaValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Magenta value"></div>
+          </div>
+        </details>
+        <details id="lchSection" class="subtool" data-control-module="lch">
+          <summary>LCH Editor</summary>
+          <div id="lchCurveChannel" class="segmented-control" role="radiogroup" aria-label="LCH curve channel"><button type="button" role="radio" aria-checked="true" class="active" data-channel="lightness">Lightness</button><button type="button" role="radio" aria-checked="false" data-channel="chroma">Chroma</button><button type="button" role="radio" aria-checked="false" data-channel="hue">Hue</button></div>
+          <svg id="lchCurvePlot" class="curve-plot lch-curve-plot" viewBox="0 0 320 320" aria-label="LCH curve editor" tabindex="0">
+            <image id="lchHueBackground" class="lch-hue-background" x="30" y="30" width="260" height="260" preserveAspectRatio="none"/>
+            <path id="lchGrid" class="grid" d="M30 290H290M30 225H290M30 160H290M30 95H290M30 30H290M30 30V290M95 30V290M160 30V290M225 30V290M290 30V290"/>
+            <g id="lchHistogram"></g>
+            <path id="lchReference" class="density-reference" d="M30 290L290 30"/>
+            <path id="lchCurveLine" class="curve-line"/>
+            <g id="lchCurveHandles"></g>
+            <g id="lchHueParts" class="lch-hue-parts"></g>
+          </svg>
+          <div id="lchHueReadout" class="lch-hue-readout hidden"><span>Input:</span><span id="lchHueInput"></span><span>Output:</span><span id="lchHueOutput"></span></div>
+          <div class="curve-actions"><button id="lchResetCurve" type="button">Reset channel</button><button id="lchResetAll" type="button">Reset all</button></div>
+        </details>
+        <details id="colorGradingSection" class="subtool" data-control-module="color-grading">
+          <summary>Grading</summary>
+          <div class="grading-wheels">
+            <figure><figcaption>Shadows</figcaption><canvas id="gradingShadows" class="grading-wheel" width="120" height="120" data-grade="shadows"></canvas><div class="grading-readout"><span class="grade-field"><input aria-label="Shadow strength" title="Strength" class="grade-number" data-grade="shadows" data-grade-value="strength" type="number" min="0" max="100" step="1" value="0"><span>%</span></span><span class="grade-field"><input aria-label="Shadow hue" title="Hue" class="grade-number" data-grade="shadows" data-grade-value="hue" type="number" min="0" max="359" step="1" value="0"><span>°</span></span></div></figure>
+            <figure><figcaption>Midtones</figcaption><canvas id="gradingMidtones" class="grading-wheel" width="120" height="120" data-grade="midtones"></canvas><div class="grading-readout"><span class="grade-field"><input aria-label="Midtone strength" title="Strength" class="grade-number" data-grade="midtones" data-grade-value="strength" type="number" min="0" max="100" step="1" value="0"><span>%</span></span><span class="grade-field"><input aria-label="Midtone hue" title="Hue" class="grade-number" data-grade="midtones" data-grade-value="hue" type="number" min="0" max="359" step="1" value="0"><span>°</span></span></div></figure>
+            <figure><figcaption>Highlights</figcaption><canvas id="gradingHighlights" class="grading-wheel" width="120" height="120" data-grade="highlights"></canvas><div class="grading-readout"><span class="grade-field"><input aria-label="Highlight strength" title="Strength" class="grade-number" data-grade="highlights" data-grade-value="strength" type="number" min="0" max="100" step="1" value="0"><span>%</span></span><span class="grade-field"><input aria-label="Highlight hue" title="Hue" class="grade-number" data-grade="highlights" data-grade-value="hue" type="number" min="0" max="359" step="1" value="0"><span>°</span></span></div></figure>
+          </div>
+        </details>
+      </details>
+      <section data-control-module="output">
+        <h2>Output</h2>
+        <div class="row"><button id="showOriginal">Hold for original</button><button id="resetAll">Reset edits</button></div>
+        <p id="renderStatus">No capture is open.</p>
+      </section>
+    </aside>
+
+    <aside id="scanPanel" class="panel active">
+      <section>
+        <h2>Scanner</h2>
+        <label>Device<select id="device"><option value="" disabled selected>No scanners connected</option></select></label>
+        <label>Scan folder<span class="folder-field"><input id="scanFolder" type="text" placeholder="Temporary folder"><button id="scanFolderBrowse" type="button" aria-label="Browse scan folders" data-glyph="more"></button></span></label>
+        <details class="scan-file-names" open>
+          <summary>File names</summary>
+          <label>Prefix<input id="namePrefix" type="text" value="Scan (" spellcheck="false"></label>
+          <label>Starting index<input id="startingIndex" type="number" min="0" step="1" value="1"></label>
+          <label>Digits<input id="nameDigits" type="number" min="1" max="9" step="1" value="3"></label>
+          <label>Suffix<input id="nameSuffix" type="text" value=")" spellcheck="false"></label>
+          <p id="nameExample" class="field-help">Example: Scan (001).tiff</p>
+        </details>
+        <div class="scan-preset-row"><select id="scanPreset" aria-label="Saved scan settings"><option value="">Saved scan settings</option></select><button id="saveScanPreset" type="button">Save settings</button></div>
+        <p id="scannerStatus">Checking nkscan.</p>
+      </section>
+      <section>
+        <h2>Film</h2>
+        <label>Film<select id="film"><option value="negative" selected>Color negative</option><option value="positive">Positive</option><option value="kodachrome">Kodachrome</option><option value="mono">Black and white negative</option></select></label>
+        <label>Format<select id="format"><option value="">From holder</option><option>135</option><option>half</option><option>IX240</option><option>16</option><option>645</option><option>66</option><option>67</option><option>68</option><option>69</option></select></label>
+        <button id="thumbnailButton" class="full-action">Get thumbnails</button>
+      </section>
+      <section>
+        <h2>Scan quality</h2>
+        <label>Scan DPI<input id="dpi" type="number" min="1" value="4000"></label>
+        <label>Preview DPI<input id="previewDpi" type="number" min="1" value="500"></label>
+        <label>Overscan margin (mm)<input id="overscan" type="number" min="0" max="2" step="0.1" value="0"></label>
+        <label>Samples<input id="samples" type="number" min="1" max="16" value="1"></label>
+        <label class="toggle"><input id="superfine" type="checkbox"><span>Superfine single-line mode</span></label>
+        <label class="toggle"><input id="bandingCorrection" type="checkbox" disabled><span>Banding correction</span></label>
+        <div class="row"><button id="calibrateBanding" type="button" disabled>Calibrate banding</button><button id="bandingDiagnostics" type="button" disabled>Banding diagnostics</button></div>
+        <p id="bandingStatus" class="field-help"></p>
+        <label><span>IR Dust Removal <span class="info-icon" tabindex="0" aria-label="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy." title="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy.">ⓘ</span></span><select id="irDustRemoval"><option value="during_scan">During scan (nkscan)</option><option value="after_scan">After scan (capture separate IR layer)</option><option value="none">None</option></select></label>
+        <div id="dustSettings" class="dust-driver-settings">
+          <label>Quality<select id="dustQuality"><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
+        </div>
+      </section>
+      <section>
+        <h2>Meter and focus</h2>
+        <label>White balance<select id="whiteBalance"><option value="default" selected>Film default</option><option value="unlocked">Per channel</option><option value="locked">Channels together</option></select></label>
+        <label class="toggle"><input id="lockAe" type="checkbox"><span>Reuse first exposure</span></label>
+        <label class="toggle"><input id="meter" type="checkbox" checked><span>Save meter passes</span></label>
+        <label class="toggle"><input id="nikonMeter" type="checkbox" checked><span>Nikon negative meter</span></label>
+        <label>Focus<select id="focusMode"><option value="default">Center autofocus</option><option value="point">Autofocus point</option><option value="position">Lens position</option></select></label>
+        <p id="focusModeHelp" class="field-help hidden"></p>
+        <div id="focusPointControls" class="two hidden"><label>X<input id="focusX" type="number" min="0" max="1" step="0.01" value="0.5"></label><label>Y<input id="focusY" type="number" min="0" max="1" step="0.01" value="0.5"></label></div>
+        <label id="focusPositionControl" class="hidden">Position<input id="focusPosition" type="number" min="0" max="65535" value="0"></label>
+        <label class="toggle"><input id="forceAutofocus" type="checkbox"><span>Force autofocus before scan</span></label>
+      </section>
+      <details>
+        <summary>Analog gain</summary>
+        <div class="manual-exposure">
+          <div class="slider-row"><label class="slider-label" for="exposureRSlider">Red</label><input id="exposureRSlider" type="range" min="0" max="1000" step="1" value="500"><input id="exposureR" class="slider-value scrub-number" type="number" min="1" max="67108863" placeholder="Auto" aria-label="Red analog gain"></div>
+          <div class="slider-row"><label class="slider-label" for="exposureGSlider">Green</label><input id="exposureGSlider" type="range" min="0" max="1000" step="1" value="500"><input id="exposureG" class="slider-value scrub-number" type="number" min="1" max="67108863" placeholder="Auto" aria-label="Green analog gain"></div>
+          <div class="slider-row"><label class="slider-label" for="exposureBSlider">Blue</label><input id="exposureBSlider" type="range" min="0" max="1000" step="1" value="500"><input id="exposureB" class="slider-value scrub-number" type="number" min="1" max="67108863" placeholder="Auto" aria-label="Blue analog gain"></div>
+        </div>
+      </details>
+      <section>
+        <label class="toggle"><input id="lockPipeline" type="checkbox" checked><span>Capture full Nikon pipeline data</span></label>
+        <label class="toggle"><input id="saveThumbnail" type="checkbox"><span>Keep framing thumbnail</span></label>
+        <label class="toggle"><input id="ejectAfterScan" type="checkbox"><span>Eject after scan</span></label>
+        <div class="row"><button id="scanButton" class="primary">Scan</button><button id="cancelButton">Cancel</button><button id="ejectButton">Eject</button><button id="calibrateButton" type="button" title="Calibrate light source, for correcting streaking along film travel direction">Calibrate</button></div>
+        <details id="scanLogSection" class="scan-log-section"><summary>nkscan log</summary><pre id="scanLog"></pre></details>
+        <details id="debugLogSection" class="scan-log-section" open><summary>Debug log</summary><div class="row"><button id="copyDebugLog" type="button">Copy</button><button id="downloadDebugLog" type="button">Download</button><button id="clearDebugLog" type="button">Clear</button></div><pre id="debugLog"></pre></details>
+      </section>
+    </aside>
+
+    <aside id="exportPanel" class="panel">
+      <section>
+        <h2>Export</h2>
+        <label>Folder<span class="folder-field"><input id="exportFolder" type="text" placeholder="Project exports folder"><button id="exportFolderBrowse" type="button" aria-label="Browse export folders" data-glyph="more"></button></span></label>
+        <label>Format<select id="exportFormat"><option value="tiff">TIFF</option><option value="png">PNG</option><option value="jxl">JPEG XL</option></select></label>
+        <label>Bit depth<select id="exportBitDepth"><option value="16">16-bit</option><option value="8">8-bit</option></select></label>
+        <label>Name<input id="exportNameTemplate" type="text" value="{{original name}}_edited"></label>
+        <p class="field-help">Names can use {{original name}}, {{index}}, and {{frame}}.</p>
+        <label>Upload destination<select id="uploadDestination"><option value="none">None</option><option value="immich">Immich</option></select></label>
+        <div id="immichSettings" class="upload-settings hidden">
+          <label>Server URL<input id="immichServerUrl" type="url" placeholder="https://photos.example.com"></label>
+          <label>API key<input id="immichApiKey" type="password" autocomplete="off"></label>
+          <p class="field-help">The key needs asset.upload. Album creation also needs album.create.</p>
+          <label class="toggle"><input id="immichUploadRaw" type="checkbox"><span>Also upload raw scans</span></label>
+          <label class="toggle"><input id="immichCreateAlbum" type="checkbox"><span>Create an album</span></label>
+          <label>Album name<input id="immichAlbumName" type="text" disabled></label>
+        </div>
+        <button id="exportButton" class="primary full-action">Export</button>
+        <p id="exportStatus">Check images in the left rail, or export the open image.</p>
+      </section>
+    </aside>
+
+    <section id="editRail" class="edit-rail" aria-label="Scans">
+      <div id="editSelectionBar" class="edit-selection-bar hidden"><button id="selectAllEdits" type="button">Select all</button><label class="batch-edit-toggle"><input id="batchEdits" type="checkbox"><span>Batch edits</span></label><span id="editSelectionCount"></span></div>
+      <div id="editFrameList" class="edit-frame-list"></div>
+    </section>
+    <div id="editRailResize" class="edit-rail-resize" title="Drag to resize thumbnails"></div>
+
+    <section id="scanWorkspace" class="scan-workspace">
+      <div class="scan-workspace-head"><h2>Frames</h2><span id="scanWorkspaceStatus">Get thumbnails to begin.</span></div>
+      <div id="scanFrameGrid" class="scan-frame-grid"></div>
+    </section>
+
+    <section id="preCalibrationWorkspace" class="precalibration-workspace">
+      <div class="precalibration-workspace-head"><h2>Roll preview</h2><span id="preCalibrationWorkspaceStatus">Open a folder or scan frames to begin.</span></div>
+      <div id="preCalibrationGrid" class="precalibration-grid"></div>
+    </section>
+
+    <section id="editWorkspace" class="workspace">
+      <div class="viewer-head"><span id="viewLabel">Edited Nikon output</span><button id="fullDetail" title="Run the full-resolution color pipeline. This can take longer on low-memory computers.">Full detail</button><span class="zoom-controls"><button id="zoomOut" class="icon-button" title="Zoom out" aria-label="Zoom out" data-glyph="zoomOut"></button><button id="zoomFit" data-zoom="fit">Fit</button><button data-zoom="1">100%</button><button data-zoom="2">200%</button><button data-zoom="4">400%</button><button id="zoomIn" class="icon-button" title="Zoom in" aria-label="Zoom in" data-glyph="zoomIn"></button><span id="zoomValue">Fit</span></span><span class="background-controls" aria-label="Image background"><button data-background="white" title="White background" aria-label="White background"></button><button data-background="middle" title="Middle grey background" aria-label="Middle grey background"></button><button data-background="dark" title="Dark grey background" aria-label="Dark grey background"></button><button data-background="black" title="Black background" aria-label="Black background"></button></span><button id="rawNegative" class="raw-negative-button" type="button" aria-pressed="false" title="Show the unedited scanner pixels">Raw negative</button><button id="followSession" type="button" aria-pressed="true" title="Follow the image selected in another session">Following</button><button id="fullscreenViewer" class="icon-button" type="button" aria-pressed="false" title="Show only the viewer" aria-label="Show only the viewer" data-glyph="fullscreen"></button><span id="timing"></span></div>
+      <div class="viewer" id="viewer"><div id="imageStage" class="image-stage"><div id="imageFrame" class="image-frame"><img id="preview" alt="Scan preview" draggable="false"><canvas id="livePreview" aria-label="Live color preview"></canvas></div><svg id="levelOverlay" aria-label="Crop and level controls"></svg></div><div id="emptyPreview">Open a capture or fetch a scanner preview.</div><div id="viewerProcessing" class="viewer-processing hidden" role="status" aria-label="Processing image" title="Processing image"><span class="spinner"></span></div></div>
+    </section>
+    <section id="exportWorkspace" class="export-workspace">
+      <div class="export-summary"><h2>Export full-resolution edits</h2><p id="exportSelectionSummary">Open or check an image to export it.</p><div id="exportResults" class="export-results"></div></div>
+    </section>
+  </main>
+  <div id="testChartDialog" class="test-chart-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="testChartTitle" tabindex="-1">
+    <div class="test-chart-panel">
+      <div class="test-chart-head"><h2 id="testChartTitle"></h2><span id="testChartHint" class="test-chart-hint hidden"></span><span class="test-chart-tools"><button type="button" data-tool="corners" aria-pressed="false">Corners</button><button id="testChartReset" class="hidden" type="button">Reset corners</button><span id="testChartPatchTools" class="test-chart-tools disabled-help"><button type="button" data-tool="grey" aria-pressed="false">Grey patch</button><button type="button" data-tool="red" aria-pressed="false">Red</button><button type="button" data-tool="green" aria-pressed="false">Green</button><button type="button" data-tool="blue" aria-pressed="false">Blue</button></span></span><button id="testChartClose" class="icon-button" type="button" aria-label="Close" data-glyph="close"></button></div>
+      <div id="testChartViewer" class="test-chart-viewer"><div id="testChartStage" class="test-chart-stage"><div id="testChartFrame" class="test-chart-frame"><div id="testChartLayer" class="test-chart-layer"><img id="testChartImage" alt="" draggable="false"></div><svg id="testChartMarks" class="test-chart-marks"></svg></div></div></div>
+    </div>
+  </div>
+  <div id="frameContextMenu" class="frame-context-menu hidden" role="menu">
+    <button type="button" data-frame-action="preview">Preview</button>
+    <button type="button" data-frame-action="scan">Scan</button>
+    <button type="button" data-frame-action="delete" class="danger">Delete</button>
+  </div>
+  <script src="/static/glyphs.js"></script>
+  <script src="/static/api-models.js"></script>
+  <script src="/static/api-client.js"></script>
+  <script src="/static/latest-request.js"></script>
+  <script src="/static/browser-resources.js"></script>
+  <script src="/static/browser-state.js"></script>
+  <script src="/static/image-thumbnail.js"></script>
+  <script src="/static/frame-card.js"></script>
+  <script src="/static/curve-editor.js"></script>
+  <script src="/static/hue-curve.js"></script>
+  <script src="/static/histogram-view.js"></script>
+  <script src="/static/range-control.js"></script>
+  <script src="/static/rectangle-tool.js"></script>
+  <script src="/static/scrub-number.js"></script>
+  <script src="/static/image-viewport.js"></script>
+  <script src="/static/crop-geometry.js"></script>
+  <script src="/static/nikon-evidence.js"></script>
+  <script src="/static/features/hotkeys.js"></script>
+  <script src="/static/features/preferences.js"></script>
+  <script src="/static/features/export.js"></script>
+  <script src="/static/features/edit.js"></script>
+  <script src="/static/features/edit-preview.js"></script>
+  <script src="/static/features/edit-render.js"></script>
+  <script src="/static/features/edit-color.js"></script>
+  <script src="/static/features/edit-hsl.js"></script>
+  <script src="/static/features/saved-edit-state.js"></script>
+  <script src="/static/features/session-document.js"></script>
+  <script src="/static/features/workspace-state.js"></script>
+  <script src="/static/features/edit-pixels.js"></script>
+  <script src="/static/features/edit-viewport.js"></script>
+  <script src="/static/features/edit-geometry.js"></script>
+  <script src="/static/features/frame-library.js"></script>
+  <script src="/static/features/frame-list-coordinator.js"></script>
+  <script src="/static/features/application-startup.js"></script>
+  <script src="/static/features/scan-workspace.js"></script>
+  <script src="/static/features/edit-workspace.js"></script>
+  <script src="/static/features/precalibration-client.js"></script>
+  <script src="/static/features/banding.js"></script>
+  <script src="/static/features/roll-negative.js"></script>
+  <script src="/static/features/roll-analysis.js"></script>
+  <script src="/static/features/test-chart-identifier.js"></script>
+  <script src="/static/features/precalibration.js"></script>
+  <script src="/static/features/project.js"></script>
+  <script src="/static/features/scan.js"></script>
+  <script src="/static/features/scan-frames.js"></script>
+  <script src="/static/features/session.js"></script>
+  <script src="/static/features/shell.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

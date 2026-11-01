@@ -1,0 +1,23 @@
+/* One scroll bar: the dialog never scrolls; its form does (2026-10-09). */.preferences-dialog{width:min(620px,calc(100vw - 30px));max-height:calc(100vh - 30px);flex-direction:column;padding:0;overflow:hidden;border:1px solid #535353;border-radius:7px;background:#1b1b1b;color:var(--text)}
+.preferences-dialog[open]{display:flex}
+.preferences-dialog::backdrop{background:#0009}
+.preferences-dialog form{min-height:0;overflow:auto}
+.preferences-dialog section{padding:14px 18px;margin:0}
+.preference-list{display:grid;gap:5px}
+.preference-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#141414;border:1px solid #363636;border-radius:4px}
+.preference-row label{display:flex;align-items:center;gap:8px;margin:0}
+.preference-row span{display:flex;gap:4px}
+.preference-row button{padding:2px 8px}
+.module-hidden{display:none!important}
+.quick-actions{display:flex;gap:6px;align-items:center;padding:9px 12px!important;background:#131313!important}
+.quick-actions button{min-width:38px}
+.quick-actions button[data-quick-action=auto-black]{margin-left:auto}
+#editPanel .quick-actions{padding:6px 8px!important}
+#editPanel .quick-actions button{height:24px;padding:2px 7px}
+
+.hotkey-row>span:first-child{display:block;flex:1;min-width:0}
+.hotkey-field{min-width:132px;text-align:center;font-family:inherit}
+.hotkey-field.recording{border-color:#6ba7ff;color:#6ba7ff}
+.performance-readout{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
+.performance-readout th,.performance-readout td{padding:4px 6px;border-top:1px solid #363636;text-align:left;vertical-align:top}
+.performance-readout small{color:var(--muted)}

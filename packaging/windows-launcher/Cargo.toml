@@ -1,0 +1,9 @@
+[package]
+name = "nkcolor-windows-launcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "nkcolor-server"
+path = "src/main.rs"

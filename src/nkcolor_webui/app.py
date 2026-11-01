@@ -1,0 +1,4374 @@
+"""Local-network Web UI for nkscan and nkcolor."""
+
+from __future__ import annotations
+
+import argparse
+import cv2
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import struct
+import tempfile
+import threading
+import time
+import uuid
+import zlib
+from collections import OrderedDict, deque
+from contextlib import contextmanager
+from dataclasses import dataclass
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+import numpy as np
+import tifffile
+
+try:
+    import imagecodecs
+except ImportError:  # JPEG XL stays unavailable in source-only development installs.
+    imagecodecs = None
+
+from nkcolor.capture import CaptureBundle, to_nikon_exposures
+from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
+from nkcolor.image import rgb16_to_rgb8
+from nkcolor.nikon import (
+    EditSettings,
+    NikonEditSession,
+    NikonFrameContext,
+)
+from nkcolor.nikon.edit import full_base_metadata
+from nkcolor.nikon.pipeline import (
+    has_complete_nikon_evidence,
+    supports_scanner_model,
+)
+from nkcolor.packed_reader import PackedTiffReader
+from nkcolor.packed_tiff import is_packed_tiff
+from nkcolor import test_chart
+
+from .autocrop import CropRecord, expanded_rotation_geometry, inset_bounds, rotate_bounds
+from .file_editor import FileEditSession
+from .image_primitives import display_negative, encode_jpeg
+from .output_edit import OutputSettings, default_output_renderer, lch_is_identity
+from .output_edit.hsl import HSL_COLORS
+from .level import guided_correction, horizontal_correction, vertical_correction
+from .models import (
+    ApiError,
+    AnalysisImageQuery,
+    BuilderViewRequest,
+    BuilderViewResponse,
+    CaptureIdRequest,
+    ClientPrecalModelRequest,
+    ClientPrecalSourceRequest,
+    DebugEventRequest,
+    DebugLogResponse,
+    EditedThumbnailQuery,
+    EmptyRequest,
+    EmptyJsonRequest,
+    ExportRequest,
+    ExportResponse,
+    FolderBrowseResponse,
+    FolderBrowseQuery,
+    FolderCreateRequest,
+    FolderOpenRequest,
+    FramePlacementRecord,
+    GeometryState,
+    GeometryResult,
+    HistogramPendingResponse,
+    HistogramResponse,
+    HtmlResponseMetadata,
+    ImageEditRecord,
+    LevelRequest,
+    LevelResponse,
+    LibraryDeleteResponse,
+    LibrarySelectionResponse,
+    LibraryThumbnailQuery,
+    OkResponse,
+    PixelProbeRequest,
+    PixelProbeResponse,
+    PngResponseMetadata,
+    PrecalPresetItem,
+    PrecalPresetListResponse,
+    ProjectOpenResponse,
+    ProjectItemApiRecord,
+    RenderRequest,
+    RootQuery,
+    SavePrecalPresetRequest,
+    SaveScanPresetRequest,
+    ScanPresetItem,
+    ScanPresetListResponse,
+    ScannerCancelResponse,
+    ScannerCapabilitiesRequest,
+    ScannerCapabilitiesResponse,
+    ScannerEjectResponse,
+    ScannerPreviewResponse,
+    ScannerStatusResponse,
+    ScannerStatusQuery,
+    ScannerStripThumbnailQuery,
+    ScanJobState,
+    ScanSettings,
+    SharedStateEnvelope,
+    SharedStateFileRecord,
+    SharedStateUpdateEnvelope,
+    StatusResponse,
+    StaticAssetQuery,
+    StaticResponseMetadata,
+    TextResponseMetadata,
+    JpegResponseMetadata,
+    ClientPrecalSourceBinaryMetadata,
+    ClientPrecalModelBinaryMetadata,
+    WorkQueueState,
+)
+from .presets import PresetStore, ScanPresetStore
+from .project import Project, ProjectItem, file_sha256
+from .render import (
+    CmsKey,
+    DeeKey,
+    DragKey,
+    EncodeKey,
+    GeometryKey,
+    InversionKey,
+    OutputKey,
+    PrecalibrationKey,
+    SourceKey,
+    StageCache,
+)
+from .runtime_logging import default_log_path
+from .status_logging import log_status
+from .routes import (
+    HttpRequest,
+    HttpResponse,
+    HttpStatusResponse,
+    RouteDispatcher,
+    authorize_request,
+    read_json_body,
+    request_error_status as _request_error_status,
+    write_http_response,
+)
+from .scanner import DirectNkscan, NkscanCli, frame_table_base_density, log_running_nkscan
+from .services.editor_service import EditorService
+from .services.banding_service import BandingService
+from .services.chart_mark_service import ChartMarkService
+from .services.roll_analysis_service import RollAnalysisService
+from .services.roll_negative_service import RollNegativeService
+from .services.export_service import ExportService, write_export_image
+from .services.project_service import ProjectService, StaleProjectError
+from .services.scan_service import (
+    ScanJob,
+    ScannerEphemeraReset,
+    ScanService,
+    exact_nikon_warning,
+    nikon_evidence,
+    prepare_preview_capture_options,
+    rotate_scanner_image,
+    scanner_quarter_turns,
+    write_frame_placement,
+)
+from .services.scan_naming import (
+    ScanNameConflict,
+    existing_conflicts,
+    naming_response,
+    requested_paths,
+)
+from .services.shared_state_service import SharedStateService
+from .services.thumbnail_service import ThumbnailService
+from .state_store import AtomicJsonStore
+from .stage_slot import StageSlotGroup
+from .prepared_image import PreparedImageStore
+from .work_queue import PriorityWorkQueue, WorkContext, WorkPriority, worker_limits
+
+
+SHARED_STATE_SCHEMA = 11
+FRAME_PLACEMENT_FILE = "nkcolor-frame-placement.json"
+
+CONTROL_MODULES = (
+    "histogram",
+    "pre-calibration",
+    "crop-rotate",
+    "curves",
+    "color-balance",
+    "lch",
+    "basic-adjustments",
+    "color-grading",
+    "output",
+)
+QUICK_ACTIONS = ("rotate-ccw", "rotate-cw", "auto-black")
+DEFAULT_PREFERENCES = {
+    "editPreviewPixels": 1800,
+    "openZoom": "buffer",
+    "hotkeys": {},
+    "modules": [
+        "histogram",
+        "pre-calibration",
+        "crop-rotate",
+        "curves",
+        "color-balance",
+        "lch",
+        "output",
+    ],
+    "quickActions": list(QUICK_ACTIONS),
+}
+
+
+def _bounded_int(value, default: int, low: int, high: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(low, min(high, parsed))
+
+
+DEFAULT_SCANNER_STATE = {
+    "device": "",
+    "scanFolder": "",
+    "film": "negative",
+    "format": "",
+    "dpi": "4000",
+    "previewDpi": "500",
+    "samples": "1",
+    "superfine": False,
+    "bandingCorrection": False,
+    "irDustRemoval": "during_scan",
+    "dustQuality": "normal",
+    "whiteBalance": "default",
+    "lockAe": False,
+    "meter": True,
+    "nikonMeter": True,
+    "focusMode": "default",
+    "focusX": "0.5",
+    "focusY": "0.5",
+    "focusPosition": "0",
+    "forceAutofocus": False,
+    "exposureR": "",
+    "exposureG": "",
+    "exposureB": "",
+    "lockPipeline": True,
+    "saveThumbnail": False,
+    "ejectAfterScan": False,
+}
+
+def read_frame_placement(capture: Path) -> Optional[FramePlacementRecord]:
+    try:
+        capture = Path(capture)
+        if capture.is_file():
+            data = PackedTiffReader.open(capture).read_member(
+                "nikon-metadata/" + FRAME_PLACEMENT_FILE
+            )
+            payload = json.loads(data)
+        else:
+            payload = json.loads((capture / FRAME_PLACEMENT_FILE).read_text(encoding="utf-8"))
+        return FramePlacementRecord.from_mapping(payload)
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+
+
+def read_frame_adjustment(capture: Path) -> Optional[int]:
+    placement = read_frame_placement(capture)
+    return None if placement is None else placement.adjustment
+
+
+def read_frame_rotation(capture: Path) -> Optional[int]:
+    placement = read_frame_placement(capture)
+    return None if placement is None else placement.quarter_turns
+
+
+STATIC = Path(__file__).with_name("static")
+LOGGER = logging.getLogger("nkcolor.webui")
+
+
+def encode_png(rgb8: np.ndarray, compression: int = 3) -> bytes:
+    image = np.ascontiguousarray(rgb8, dtype=np.uint8)
+    height, width, _ = image.shape
+    rows = np.empty((height, width * 3 + 1), dtype=np.uint8)
+    rows[:, 0] = 0
+    rows[:, 1:] = image.reshape(height, width * 3)
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + name
+            + data
+            + struct.pack(">I", zlib.crc32(name + data) & 0xFFFFFFFF)
+        )
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows.tobytes(), compression))
+        + chunk(b"IEND", b"")
+    )
+
+
+def server_timing_header(metadata: Dict[str, object]) -> str:
+    timings = metadata.get("timings_ms", {})
+    if isinstance(timings, dict) and timings:
+        return ", ".join(
+            f"{re.sub(r'[^a-zA-Z0-9_-]', '_', str(name))};dur={float(value):.1f}"
+            for name, value in timings.items()
+        )
+    return f"render;dur={float(metadata.get('render_ms', 0.0)):.1f}"
+
+
+def merge_shared_changes(current, base, submitted):
+    """Apply only values that a client changed since its last server copy."""
+    if submitted == base:
+        return json.loads(json.dumps(current))
+    if isinstance(current, dict) and isinstance(base, dict) and isinstance(submitted, dict):
+        result = json.loads(json.dumps(current))
+        for key in base.keys() - submitted.keys():
+            if key in current and current[key] == base[key]:
+                result.pop(key, None)
+        for key, value in submitted.items():
+            if key not in base:
+                result[key] = json.loads(json.dumps(value))
+            else:
+                result[key] = merge_shared_changes(current.get(key), base[key], value)
+        return result
+    return json.loads(json.dumps(submitted))
+
+
+def sanitize_shared_state(value):
+    """Keep shared settings and image state. Leave browser layout local."""
+    if not isinstance(value, dict):
+        return {}
+    schema = int(value.get("schema", 0) or 0)
+    result = {
+        key: json.loads(json.dumps(value[key]))
+        for key in (
+            "schema",
+            "edit",
+            "pre_calibration",
+            "frame_edits",
+            "geometry_drafts",
+            "scanner",
+            "scan_frames",
+            "preferences",
+        )
+        if key in value
+    }
+    frames = result.get("scan_frames")
+    if isinstance(frames, list):
+        result["scan_frames"] = [
+            {key: item[key] for key in item if key != "queued"}
+            for item in frames
+            if isinstance(item, dict)
+        ]
+    scanner = result.get("scanner")
+    scanner = scanner if isinstance(scanner, dict) else {}
+    if "dustQuality" not in scanner and "openiceQuality" in scanner:
+        scanner["dustQuality"] = scanner["openiceQuality"]
+    if "irDustRemoval" not in scanner:
+        driver = str(scanner.get("dustDriver", "")).lower()
+        if not any(key in scanner for key in ("dustDriver", "clean", "infrared")):
+            scanner["irDustRemoval"] = "during_scan"
+        elif driver in ("nkscan", "openice") or bool(scanner.get("clean", False)):
+            scanner["irDustRemoval"] = "during_scan"
+        elif bool(scanner.get("infrared", False)):
+            scanner["irDustRemoval"] = "after_scan"
+        else:
+            scanner["irDustRemoval"] = "none"
+    scanner.pop("clean", None)
+    scanner.pop("previewClean", None)
+    scanner.pop("dustDriver", None)
+    scanner.pop("previewDust", None)
+    scanner.pop("infrared", None)
+    for key in (
+        "openiceKind",
+        "openiceQuality",
+        "openiceCalibration",
+        "openiceCrosstalk",
+        "openiceRref",
+        "openiceIrRefRaw",
+        "openiceRepairMap",
+    ):
+        scanner.pop(key, None)
+    result["scanner"] = {**DEFAULT_SCANNER_STATE, **scanner}
+    preferences = result.get("preferences")
+    preferences = preferences if isinstance(preferences, dict) else {}
+    preview_pixels = _bounded_int(preferences.get("editPreviewPixels"), 1800, 280, 2400)
+    modules = preferences.get("modules", DEFAULT_PREFERENCES["modules"])
+    modules = list(dict.fromkeys(item for item in modules if item in CONTROL_MODULES)) if isinstance(modules, list) else list(DEFAULT_PREFERENCES["modules"])
+    quick_actions = preferences.get("quickActions", DEFAULT_PREFERENCES["quickActions"])
+    quick_actions = list(dict.fromkeys(item for item in quick_actions if item in QUICK_ACTIONS)) if isinstance(quick_actions, list) else list(DEFAULT_PREFERENCES["quickActions"])
+    open_zoom = preferences.get("openZoom")
+    hotkeys = preferences.get("hotkeys")
+    hotkeys = hotkeys if isinstance(hotkeys, dict) else {}
+    # Keep every preference the browser saves. A dropped field made each save
+    # answer differ from what the browser sent, so the browser applied the
+    # answer over its own newer edits and reset these two preferences.
+    # (User report, 2026-10-30: edits dropped on changing images.)
+    result["preferences"] = {
+        "editPreviewPixels": preview_pixels,
+        "openZoom": open_zoom if open_zoom in ("buffer", "fit") else "buffer",
+        "hotkeys": {
+            key[:64]: value[:64]
+            for key, value in list(hotkeys.items())[:200]
+            if isinstance(key, str) and isinstance(value, str)
+        },
+        "modules": modules,
+        "quickActions": quick_actions,
+    }
+    if schema < 6:
+        result["scanner"].update({
+            "film": "negative",
+            "whiteBalance": "default",
+            "irDustRemoval": "during_scan",
+            "meter": True,
+            "nikonMeter": True,
+            "focusMode": "default",
+            "lockPipeline": True,
+            "ejectAfterScan": False,
+        })
+    edit = result.get("edit")
+    if isinstance(edit, dict) and isinstance(edit.get("geometry"), dict):
+        if schema < 7 and edit["geometry"].get("quarter_turns") == 1:
+            edit["geometry"]["quarter_turns"] = 3
+        edit["geometry"].pop("debug_crop", None)
+    frame_edits = result.get("frame_edits")
+    if isinstance(frame_edits, dict):
+        for saved_edit in frame_edits.values():
+            if isinstance(saved_edit, dict) and isinstance(saved_edit.get("geometry"), dict):
+                if schema < 7 and saved_edit["geometry"].get("quarter_turns") == 1:
+                    saved_edit["geometry"]["quarter_turns"] = 3
+                saved_edit["geometry"].pop("debug_crop", None)
+    geometry_drafts = result.get("geometry_drafts")
+    if isinstance(geometry_drafts, dict):
+        for geometry in geometry_drafts.values():
+            if isinstance(geometry, dict):
+                geometry.pop("debug_crop", None)
+    result["schema"] = SHARED_STATE_SCHEMA
+    return result
+
+
+def _intersection(first, second):
+    result = (
+        max(first[0], second[0]),
+        max(first[1], second[1]),
+        min(first[2], second[2]),
+        min(first[3], second[3]),
+    )
+    return first if result[2] <= result[0] or result[3] <= result[1] else result
+
+
+def _clamp_bounds(bounds):
+    left, top, right, bottom = (float(value) for value in bounds)
+    left, right = sorted((max(0.0, min(1.0, left)), max(0.0, min(1.0, right))))
+    top, bottom = sorted((max(0.0, min(1.0, top)), max(0.0, min(1.0, bottom))))
+    if right <= left or bottom <= top:
+        return 0.0, 0.0, 1.0, 1.0
+    return left, top, right, bottom
+
+
+def geometry_metadata(data: Dict[str, object], detected_raw, full_raw_shape):
+    data = GeometryState.from_mapping(data).to_mapping()
+    quarter_turns = int(data.get("quarter_turns", 0)) % 4
+    flip_horizontal = bool(data.get("flip_horizontal", False))
+    flip_vertical = bool(data.get("flip_vertical", False))
+    angle = float(data.get("rotation", 0.0))
+    oriented_full_shape = full_raw_shape[:2] if quarter_turns % 2 == 0 else full_raw_shape[:2][::-1]
+    detected = rotate_bounds(detected_raw, quarter_turns)
+    if flip_horizontal:
+        detected = (1.0 - detected[2], detected[1], 1.0 - detected[0], detected[3])
+    if flip_vertical:
+        detected = (detected[0], 1.0 - detected[3], detected[2], 1.0 - detected[1])
+    buffer_pixels = max(0.0, float(data.get("autocrop_buffer", 0.0)))
+    requested_auto = bool(data.get("autocrop", True))
+    crop_modified = bool(data.get("crop_modified", False))
+    # A manual rectangle owns the crop even if an older saved state still has
+    # the Auto crop flag set.
+    auto_enabled = requested_auto and not crop_modified
+    auto_base = inset_bounds(detected, buffer_pixels, oriented_full_shape)
+    detected_polygon, _detected_safe, output_shape = expanded_rotation_geometry(detected, angle, oriented_full_shape)
+    _buffered_polygon, rotation_safe, _ = expanded_rotation_geometry(auto_base, angle, oriented_full_shape)
+    _full_polygon, movement, _ = expanded_rotation_geometry((0.0, 0.0, 1.0, 1.0), angle, oriented_full_shape)
+    if abs(angle) >= 0.001:
+        rotation_safe = inset_bounds(rotation_safe, 1.0, output_shape)
+        movement = inset_bounds(movement, 1.0, output_shape)
+    rotation_safe = _intersection(_clamp_bounds(rotation_safe), (0.0, 0.0, 1.0, 1.0))
+    movement = _intersection(_clamp_bounds(movement), (0.0, 0.0, 1.0, 1.0))
+    manual = _clamp_bounds(data.get("crop", (0, 0, 1, 1)))
+    use_detected = auto_enabled
+    selected = auto_base if use_detected else manual
+    if use_detected:
+        _selected_polygon, selected, _ = expanded_rotation_geometry(selected, angle, oriented_full_shape)
+    # Automatic crops stay inside the rotated detected area. Manual crops can
+    # move across the complete image, while the full-image rotation-safe area
+    # keeps blank rotated corners out of the result.
+    constraint = rotation_safe if auto_enabled else movement
+    real = _clamp_bounds(_intersection(constraint, selected))
+    return {
+        "detected_crop": detected,
+        "detected_polygon": detected_polygon,
+        "real_crop": real,
+        "safe_crop": rotation_safe,
+        "movement_crop": movement,
+        "buffered_crop": auto_base,
+        "output_shape": output_shape,
+        "debug_crop": bool(data.get("debug_crop", False)),
+        # The browser repeats this calculation while the user moves the crop
+        # or the rotation. These two values do not change with the geometry.
+        "detected_raw": [float(value) for value in detected_raw],
+        "source_shape": [int(full_raw_shape[0]), int(full_raw_shape[1])],
+    }
+
+
+def recovery_raw_bounds(data: Dict[str, object], detected_raw, full_raw_shape):
+    """Map the current displayed crop back to an enclosing raw-image box."""
+    geometry = geometry_metadata(data, detected_raw, full_raw_shape)
+    left, top, right, bottom = geometry["real_crop"]
+    quarter_turns = int(data.get("quarter_turns", 0)) % 4
+    oriented_shape = full_raw_shape[:2] if quarter_turns % 2 == 0 else full_raw_shape[:2][::-1]
+    source_height, source_width = (float(oriented_shape[0]), float(oriented_shape[1]))
+    output_height, output_width = (float(value) for value in geometry["output_shape"])
+    radians = np.deg2rad(float(data.get("rotation", 0.0)))
+    cosine, sine = float(np.cos(radians)), float(np.sin(radians))
+    source_cx, source_cy = source_width / 2.0, source_height / 2.0
+    output_cx, output_cy = output_width / 2.0, output_height / 2.0
+    points = []
+    for x, y in ((left, top), (right, top), (right, bottom), (left, bottom)):
+        dx, dy = x * output_width - output_cx, y * output_height - output_cy
+        raw_x = (cosine * dx + sine * dy + source_cx) / source_width
+        raw_y = (-sine * dx + cosine * dy + source_cy) / source_height
+        if bool(data.get("flip_horizontal", False)):
+            raw_x = 1.0 - raw_x
+        if bool(data.get("flip_vertical", False)):
+            raw_y = 1.0 - raw_y
+        for _ in range(quarter_turns):
+            raw_x, raw_y = 1.0 - raw_y, raw_x
+        points.append((raw_x, raw_y))
+    return _clamp_bounds((
+        min(point[0] for point in points),
+        min(point[1] for point in points),
+        max(point[0] for point in points),
+        max(point[1] for point in points),
+    ))
+
+
+def displayed_point_to_raw(point, data: Dict[str, object], detected_raw, full_raw_shape):
+    """Map a point in the visible crop back to the unrotated scan."""
+    if not isinstance(point, (list, tuple)) or len(point) != 2:
+        raise ValueError("point must contain x and y")
+    x, y = (float(value) for value in point)
+    if not np.isfinite((x, y)).all() or x < 0.0 or x > 1.0 or y < 0.0 or y > 1.0:
+        raise ValueError("point must be inside the image")
+    geometry = geometry_metadata(data, detected_raw, full_raw_shape)
+    left, top, right, bottom = geometry["real_crop"]
+    output_height, output_width = (float(value) for value in geometry["output_shape"])
+    display_x = (left + x * (right - left)) * output_width
+    display_y = (top + y * (bottom - top)) * output_height
+    quarter_turns = int(data.get("quarter_turns", 0)) % 4
+    oriented_shape = full_raw_shape[:2] if quarter_turns % 2 == 0 else full_raw_shape[:2][::-1]
+    source_height, source_width = (float(value) for value in oriented_shape)
+    radians = np.deg2rad(float(data.get("rotation", 0.0)))
+    cosine, sine = float(np.cos(radians)), float(np.sin(radians))
+    dx, dy = display_x - output_width / 2.0, display_y - output_height / 2.0
+    raw_x = (cosine * dx + sine * dy + source_width / 2.0) / source_width
+    raw_y = (-sine * dx + cosine * dy + source_height / 2.0) / source_height
+    if bool(data.get("flip_horizontal", False)):
+        raw_x = 1.0 - raw_x
+    if bool(data.get("flip_vertical", False)):
+        raw_y = 1.0 - raw_y
+    for _ in range(quarter_turns):
+        raw_x, raw_y = 1.0 - raw_y, raw_x
+    return max(0.0, min(1.0, raw_x)), max(0.0, min(1.0, raw_y))
+
+
+def apply_geometry(
+    image: np.ndarray,
+    data: Dict[str, object],
+    detected_raw,
+    full_raw_shape,
+):
+    quarter_turns = int(data.get("quarter_turns", 0)) % 4
+    result = np.rot90(image, quarter_turns) if quarter_turns else image
+    flip_horizontal = bool(data.get("flip_horizontal", False))
+    flip_vertical = bool(data.get("flip_vertical", False))
+    if flip_horizontal:
+        result = np.fliplr(result)
+    if flip_vertical:
+        result = np.flipud(result)
+    angle = float(data.get("rotation", 0.0))
+    height, width = result.shape[:2]
+    if abs(angle) >= 0.001:
+        radians = np.deg2rad(angle)
+        cosine, sine = np.cos(radians), np.sin(radians)
+        output_width = int(np.ceil(abs(width * cosine) + abs(height * sine)))
+        output_height = int(np.ceil(abs(width * sine) + abs(height * cosine)))
+        source_cx, source_cy = (width - 1) / 2.0, (height - 1) / 2.0
+        output_cx, output_cy = (output_width - 1) / 2.0, (output_height - 1) / 2.0
+        rotated = np.zeros((output_height, output_width, result.shape[2]), dtype=result.dtype)
+        x_axis = np.arange(output_width, dtype=np.float32)[None, :]
+        tile_rows = max(1, 1_000_000 // max(1, output_width))
+        for row in range(0, output_height, tile_rows):
+            stop = min(output_height, row + tile_rows)
+            y_axis = np.arange(row, stop, dtype=np.float32)[:, None]
+            source_x = cosine * (x_axis - output_cx) + sine * (y_axis - output_cy) + source_cx
+            source_y = -sine * (x_axis - output_cx) + cosine * (y_axis - output_cy) + source_cy
+            x0 = np.floor(source_x).astype(np.int32)
+            y0 = np.floor(source_y).astype(np.int32)
+            x1, y1 = x0 + 1, y0 + 1
+            valid = (x0 >= 0) & (y0 >= 0) & (x1 < width) & (y1 < height)
+            x0c, x1c = np.clip(x0, 0, width - 1), np.clip(x1, 0, width - 1)
+            y0c, y1c = np.clip(y0, 0, height - 1), np.clip(y1, 0, height - 1)
+            fx, fy = source_x - x0, source_y - y0
+            mixed = (
+                result[y0c, x0c] * ((1 - fx) * (1 - fy))[..., None]
+                + result[y0c, x1c] * (fx * (1 - fy))[..., None]
+                + result[y1c, x0c] * ((1 - fx) * fy)[..., None]
+                + result[y1c, x1c] * (fx * fy)[..., None]
+            )
+            block = rotated[row:stop]
+            block[valid] = np.rint(mixed[valid]).astype(result.dtype)
+        result = rotated
+
+    geometry = geometry_metadata(data, detected_raw, full_raw_shape)
+    real = geometry["real_crop"]
+    debug = geometry["debug_crop"]
+    if not debug:
+        height, width = result.shape[:2]
+        left, top, right, bottom = real
+        x0, x1 = int(left * width), max(int(right * width), int(left * width) + 1)
+        y0, y1 = int(top * height), max(int(bottom * height), int(top * height) + 1)
+        result = result[max(0, y0):min(y1, height), max(0, x0):min(x1, width)]
+    return result, geometry
+
+
+def render_export_pixels(
+    editor,
+    payload: Dict[str, object],
+    detected_crop,
+    bit_depth: int,
+    progress=None,
+    profile=None,
+) -> np.ndarray:
+    """Render one export through the same recovery and crop path as previews."""
+    started = time.perf_counter()
+    settings = EditSettings.from_mapping(payload)
+    if profile is not None:
+        profile.add("settings", (time.perf_counter() - started) * 1000.0)
+    stage_started = time.perf_counter()
+    recovery_bounds = recovery_raw_bounds(
+        payload.get("geometry", {}), detected_crop, editor.full_source_shape
+    )
+    if profile is not None:
+        profile.add("recovery_bounds", (time.perf_counter() - stage_started) * 1000.0)
+    stage_started = time.perf_counter()
+    base, metadata = editor.render_full_base(
+        settings,
+        recovery_bounds=recovery_bounds,
+        progress=progress,
+    )
+    if profile is not None:
+        profile.add("base_render", (time.perf_counter() - stage_started) * 1000.0)
+        profile.merge("base_", metadata.get("timings_ms", {}))
+    stage_started = time.perf_counter()
+    output_settings = OutputSettings.from_edit(payload)
+    renderer = default_output_renderer()
+    prepared = renderer.prepare(output_settings)
+    if profile is not None:
+        profile.add("output_prepare", (time.perf_counter() - stage_started) * 1000.0)
+    stage_started = time.perf_counter()
+    # LCH-only edits have no prepared tables but still change the pixels.
+    if prepared is not None or not lch_is_identity(output_settings):
+        for row in range(0, base.shape[0], 128):
+            base[row : row + 128] = renderer.apply(
+                base[row : row + 128], output_settings, prepared=prepared
+            )
+    if profile is not None:
+        profile.add("output_apply", (time.perf_counter() - stage_started) * 1000.0)
+    output = base
+    geometry = dict(payload.get("geometry", {}))
+    geometry["debug_crop"] = False
+    stage_started = time.perf_counter()
+    output, _geometry = apply_geometry(
+        output, geometry, detected_crop, editor.full_source_shape
+    )
+    if profile is not None:
+        profile.add("geometry", (time.perf_counter() - stage_started) * 1000.0)
+    stage_started = time.perf_counter()
+    if bit_depth == 8:
+        output = rgb16_to_rgb8(output)
+    else:
+        output = np.ascontiguousarray(output, dtype=np.uint16)
+    if profile is not None:
+        profile.add("bit_depth", (time.perf_counter() - stage_started) * 1000.0)
+    return output
+
+
+def render_output_preview(
+    base: np.ndarray, payload: Dict[str, object]
+) -> tuple[np.ndarray, Dict[str, object]]:
+    """Apply the saved output edits to a post-CMS image; return 8-bit pixels.
+
+    The output-edit stage runs here, after nkcolor. nkcolor returns the
+    post-CMS image and knows nothing about curves, LCH, or grading.
+    """
+    image, metadata = default_output_renderer().render_8bit(
+        base, OutputSettings.from_edit(payload), to_8bit=rgb16_to_rgb8
+    )
+    metadata["cms"] = EditSettings.from_mapping(payload).cms
+    return image, metadata
+
+
+def render_preview_with_output(
+    editor,
+    payload: Dict[str, object],
+    *,
+    quality: str,
+    recovery_bounds=None,
+) -> tuple[np.ndarray, Dict[str, object]]:
+    """Render one reduced preview through CMS, then apply the output edits."""
+    base, metadata = editor.render_post_cms(
+        EditSettings.from_mapping(payload),
+        quality=quality,
+        recovery_bounds=recovery_bounds,
+    )
+    image = rgb16_to_rgb8(default_output_renderer().apply(base, OutputSettings.from_edit(payload)))
+    metadata["shape"] = list(image.shape)
+    return image, metadata
+
+
+def render_edited_thumbnail(
+    editor,
+    payload: Dict[str, object],
+    detected_crop,
+    quality: str,
+) -> bytes:
+    """Render one saved edit with the same recovery bounds as the editor."""
+    image, _metadata = render_preview_with_output(
+        editor,
+        payload,
+        quality=quality,
+        recovery_bounds=recovery_raw_bounds(
+            payload.get("geometry", {}), detected_crop, editor.full_source_shape
+        ),
+    )
+    image, _geometry = apply_geometry(
+        image, payload.get("geometry", {}), detected_crop, editor.full_source_shape
+    )
+    scale = min(1.0, 480.0 / max(image.shape[:2]))
+    if scale < 1.0:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return encode_jpeg(image, quality=86)
+
+
+@dataclass(frozen=True)
+class _CachedStageValue:
+    value: object
+    nbytes: int
+
+
+def _stage_value_size(value: object) -> int:
+    if isinstance(value, np.ndarray):
+        return int(value.nbytes)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return len(value) if not isinstance(value, memoryview) else value.nbytes
+    if isinstance(value, (tuple, list)):
+        return sum(_stage_value_size(item) for item in value)
+    return 0
+
+
+def _source_key(editor, quality: str) -> SourceKey:
+    frame = getattr(editor, "frame_context", None)
+    identity = (
+        str(frame.key)
+        if frame is not None
+        else str(getattr(editor, "_source_path", id(editor)))
+    )
+    sources = getattr(editor, "sources", {})
+    selected = sources.get(quality) if isinstance(sources, Mapping) else None
+    raw_shape = (
+        selected.shape
+        if selected is not None
+        else getattr(editor, "full_source_shape", (1, 1, 3))
+    )
+    shape = tuple(int(value) for value in raw_shape)
+    source_revision = str(getattr(editor, "source_revision", "raw"))
+    revision = (
+        f"{identity}:{shape}"
+        if source_revision == "raw"
+        else f"{identity}:{source_revision}:{shape}"
+    )
+    return SourceKey(identity, revision, quality)
+
+
+def _render_keys(editor, payload, quality: str, apply_output: bool):
+    source = _source_key(editor, quality)
+    precalibration = PrecalibrationKey.from_payload(source, payload)
+    inversion = InversionKey.from_payload(precalibration, payload)
+    drag = DragKey.from_payload(inversion, payload)
+    dee = DeeKey.from_payload(drag, payload)
+    cms = CmsKey.from_payload(dee, payload)
+    output = OutputKey.from_payload(cms, payload, apply_output=apply_output)
+    return source, precalibration, cms, output
+
+
+class RenderCache:
+    def __init__(self, editor: NikonEditSession, detected_crop):
+        self.editor = editor
+        self.detected_crop = detected_crop
+        self.cache = StageCache(128 * 1024 * 1024)
+
+    def get(self, payload: Dict[str, object]):
+        quality = str(payload.get("quality", "draft"))
+        _source, _precalibration, _base, output = _render_keys(
+            self.editor, payload, quality, True
+        )
+        geometry_key = GeometryKey.from_payload(output, payload)
+        key = EncodeKey.from_options(
+            geometry_key,
+            format="png",
+            options={
+                "compression": 1 if quality == "draft" else 4,
+                "client_geometry": bool(payload.get("client_geometry")),
+            },
+        )
+
+        def build():
+            recovery_bounds = recovery_raw_bounds(
+                payload.get("geometry", {}),
+                self.detected_crop,
+                self.editor.full_source_shape,
+            )
+            image, metadata = render_preview_with_output(
+                self.editor,
+                payload,
+                quality=quality,
+                recovery_bounds=recovery_bounds,
+            )
+            if payload.get("client_geometry"):
+                geometry = geometry_metadata(
+                    payload.get("geometry", {}),
+                    self.detected_crop,
+                    self.editor.full_source_shape,
+                )
+            else:
+                image, geometry = apply_geometry(
+                    image,
+                    payload.get("geometry", {}),
+                    self.detected_crop,
+                    self.editor.full_source_shape,
+                )
+            metadata.update(geometry)
+            result = (encode_png(image, 1 if quality == "draft" else 4), metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        return self.cache.get_or_create(key, build).value
+
+
+class EditorPreviewCache:
+    """Cache a responsive exact-color preview without full-resolution work."""
+
+    def __init__(self, editor: NikonEditSession, detected_crop=(0.0, 0.0, 1.0, 1.0)):
+        self.editor = editor
+        self.detected_crop = detected_crop
+        self.values = StageCache(32 * 1024 * 1024)
+        self.inversions = StageCache(80 * 1024 * 1024)
+        self.drag_results = StageCache(80 * 1024 * 1024)
+        self.dee_results = StageCache(80 * 1024 * 1024)
+        self.cms_results = StageCache(80 * 1024 * 1024)
+
+    def cache_keys(self, payload: Dict[str, object], apply_output: bool):
+        settings = EditSettings.from_mapping(payload)
+        output_settings = OutputSettings.from_edit(payload)
+        preview_pixels = _bounded_int(payload.get("edit_preview_pixels"), 1800, 280, 2400)
+        settings_payload = {
+            "curves": {
+                name: [list(point) for point in settings.curves[index]]
+                for index, name in enumerate(("red", "green", "blue"))
+            },
+            "matrix": settings.matrix.tolist(),
+            "light": settings.light,
+            "density_bounds": None
+            if settings.density_bounds is None
+            else settings.density_bounds.tolist(),
+            "output": {
+                "curves": {
+                    name: [list(point) for point in output_settings.tone_curves[index]]
+                    for index, name in enumerate(("master", "red", "green", "blue"))
+                },
+                "curve_gamma": dict(
+                    zip(("master", "red", "green", "blue"), output_settings.curve_gamma)
+                ),
+                "brightness": output_settings.brightness,
+                "contrast": output_settings.contrast,
+                "balance": output_settings.color_balance.tolist(),
+                "temperature": output_settings.temperature,
+                "luminance": output_settings.luminance,
+                "saturation": output_settings.saturation,
+                "vibrance": output_settings.vibrance,
+                "hue": output_settings.hue,
+                "lch": {
+                    **{
+                        name: [list(point) for point in output_settings.lch_curves[index]]
+                        for index, name in enumerate(("lightness", "chroma", "hue"))
+                    },
+                    "hue_offset": output_settings.hue_offset,
+                },
+                "grading": {
+                    name: output_settings.grading[index].tolist()
+                    for index, name in enumerate(("shadows", "midtones", "highlights"))
+                },
+            },
+            "cms": settings.cms,
+            "highlight_recovery": settings.highlight_recovery,
+            "enhancement": settings.enhancement.to_mapping(),
+            "infrared_dust": settings.infrared_dust,
+            "quality": "editor",
+            "edit_preview_pixels": preview_pixels,
+        }
+        if output_settings.hsl.any():
+            # Only set HSL values add the key, so older payloads stay the same.
+            settings_payload["output"]["hsl"] = {
+                name: output_settings.hsl[index].tolist()
+                for index, name in enumerate(HSL_COLORS)
+            }
+        source_quality = (
+            "draft" if preview_pixels <= 280 else "display" if preview_pixels <= 1000 else "editor"
+        )
+        source = _source_key(self.editor, source_quality)
+        precalibration = PrecalibrationKey.from_payload(source, settings_payload)
+        inversion_key = InversionKey.from_payload(precalibration, settings_payload)
+        drag_key = DragKey.from_payload(inversion_key, settings_payload)
+        dee_key = DeeKey.from_payload(drag_key, settings_payload)
+        cms_key = CmsKey.from_payload(dee_key, settings_payload)
+        output = OutputKey.from_payload(
+            cms_key, settings_payload, apply_output=apply_output
+        )
+        geometry = GeometryKey.from_payload(output, {})
+        key = EncodeKey.from_options(geometry, format="jpeg", options={"quality": 90})
+        return settings_payload, inversion_key, drag_key, dee_key, cms_key, key
+
+    def prime(
+        self,
+        payload: Dict[str, object],
+        apply_output: bool,
+        image: bytes,
+        metadata: Dict[str, object],
+    ) -> None:
+        _settings_payload, _inversion_key, _drag_key, _dee_key, _cms_key, key = self.cache_keys(
+            payload, apply_output
+        )
+        result = (bytes(image), dict(metadata))
+        self.values.put(
+            key,
+            _CachedStageValue(result, _stage_value_size(result)),
+        )
+
+    def has(self, payload: Dict[str, object], apply_output: bool) -> bool:
+        _settings_payload, _inversion_key, _drag_key, _dee_key, _cms_key, key = self.cache_keys(
+            payload, apply_output
+        )
+        return self.values.get(key) is not None
+
+    def get(self, payload: Dict[str, object], apply_output: bool):
+        settings_payload, inversion_key, drag_key, dee_key, cms_key, key = self.cache_keys(
+            payload, apply_output
+        )
+        settings = EditSettings.from_mapping(settings_payload)
+
+        def build_inversion():
+            preview_pixels = int(settings_payload.get("edit_preview_pixels", 1800))
+            source_quality = "draft" if preview_pixels <= 280 else "display" if preview_pixels <= 1000 else "editor"
+            base, base_metadata = self.editor.render_preview_inversion(
+                settings,
+                quality=source_quality,
+                recovery_bounds=recovery_raw_bounds(
+                    payload.get("geometry", {}),
+                    self.detected_crop,
+                    self.editor.full_source_shape,
+                ),
+            )
+            longest = max(base.shape[:2])
+            if longest > preview_pixels:
+                resize_started = time.perf_counter()
+                scale = preview_pixels / longest
+                base = cv2.resize(base, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                base_metadata = dict(base_metadata)
+                base_metadata["shape"] = list(base.shape)
+                base_metadata.setdefault("timings_ms", {})["preview_resize"] = (
+                    time.perf_counter() - resize_started
+                ) * 1000.0
+            result = (base, base_metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        def build_drag():
+            image, metadata = self.inversions.get_or_create(
+                inversion_key, build_inversion
+            ).value
+            started = time.perf_counter()
+            image = self.editor.apply_drag_stage(image, settings)
+            metadata = dict(metadata)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            metadata["drag"] = list(settings.enhancement.drag_names())
+            metadata["drag_ms"] = elapsed
+            metadata["render_ms"] += elapsed
+            result = (image, metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        def build_dee():
+            image, metadata = self.drag_results.get_or_create(
+                drag_key, build_drag
+            ).value
+            started = time.perf_counter()
+            image = self.editor.apply_dee_stage(image, settings)
+            metadata = dict(metadata)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            metadata["dee"] = settings.enhancement.dee.enabled
+            metadata["dee_ms"] = elapsed
+            metadata["render_ms"] += elapsed
+            result = (image, metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        def build_cms():
+            image, metadata = self.dee_results.get_or_create(
+                dee_key, build_dee
+            ).value
+            started = time.perf_counter()
+            image = self.editor.apply_cms_stage(image, settings)
+            metadata = dict(metadata)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            metadata["cms"] = settings.cms
+            metadata["render_ms"] += elapsed
+            result = (image, metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        def build_output():
+            base, base_metadata = self.cms_results.get_or_create(cms_key, build_cms).value
+            if apply_output:
+                image, metadata = render_output_preview(base, settings_payload)
+                metadata["render_ms"] += base_metadata["render_ms"]
+                metadata["final_exposures"] = base_metadata["final_exposures"]
+            else:
+                image = ((base.astype(np.uint32) + 128) // 257).astype(np.uint8)
+                metadata = dict(base_metadata)
+            result = (encode_jpeg(image), metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        return self.values.get_or_create(key, build_output).value
+
+
+class RawPreviewCache:
+    """Cache a direct 8-bit view of the unprocessed scanner pixels."""
+
+    def __init__(self, editor: NikonEditSession, source_path: Optional[Path] = None):
+        self.editor = editor
+        self.source_path = None if source_path is None else Path(source_path)
+        self.cache = StageCache(32 * 1024 * 1024)
+
+    def get(self) -> bytes:
+        key = _source_key(self.editor, "editor")
+
+        def build():
+            source = self.editor.sources["editor"]
+            if self.source_path is not None:
+                try:
+                    raw = np.asarray(tifffile.memmap(self.source_path, mode="r"))
+                except (OSError, ValueError):
+                    raw = np.asarray(tifffile.imread(self.source_path))
+                raw = raw[..., :3]
+                if raw.dtype != np.uint16:
+                    maximum = np.iinfo(raw.dtype).max
+                    raw = np.rint(
+                        raw.astype(np.float64) * 65535.0 / maximum
+                    ).astype(np.uint16)
+                target_height, target_width = source.shape[:2]
+                if raw.shape[:2] != (target_height, target_width):
+                    raw = cv2.resize(
+                        raw,
+                        (target_width, target_height),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                source = raw
+            shown = ((source.astype(np.uint32) + 128) // 257).astype(np.uint8)
+            value = encode_jpeg(shown)
+            return _CachedStageValue(value, len(value))
+
+        return self.cache.get_or_create(key, build).value
+
+
+class FullBaseCache:
+    """Full detail base image, kept per stage boundary.
+
+    Stages: inversion (pre-calibration, highlight recovery) -> Digital GEM,
+    ROC and DEE -> Nikon CMS. Each boundary keeps one finished result, so a
+    CMS change re-runs only CMS, and a GEM, ROC or DEE change starts from the
+    kept inversion. Output edits run later, in `CropPreviewCache`.
+    """
+
+    def __init__(self, editor: NikonEditSession, detected_crop, progress=None):
+        self.editor = editor
+        self.detected_crop = detected_crop
+        self.progress = progress
+        self.stages = StageSlotGroup("inversion", "enhancement", "cms")
+
+    def _keys(self, payload: Dict[str, object]):
+        source = _source_key(self.editor, "full")
+        precalibration = PrecalibrationKey.from_payload(source, payload)
+        inversion = InversionKey.from_payload(precalibration, payload)
+        drag = DragKey.from_payload(inversion, payload)
+        dee = DeeKey.from_payload(drag, payload)
+        return inversion, dee, CmsKey.from_payload(dee, payload)
+
+    def _staged(self) -> bool:
+        return all(
+            callable(getattr(self.editor, name, None))
+            for name in ("render_full_inversion", "apply_full_enhancements", "apply_full_cms")
+        )
+
+    def get(self, payload: Dict[str, object]):
+        inversion_key, enhancement_key, cms_key = self._keys(payload)
+        settings = EditSettings.from_mapping(payload)
+        self.stages.activate()
+
+        def build_inversion():
+            image, metadata = self.editor.render_full_inversion(
+                settings,
+                recovery_bounds=recovery_raw_bounds(
+                    payload.get("geometry", {}),
+                    self.detected_crop,
+                    self.editor.full_source_shape,
+                ),
+                progress=self.progress,
+            )
+            self.editor.release_full_source()
+            return image, metadata
+
+        def build_enhancement():
+            image, metadata = self.stages["inversion"].get_or_create(
+                inversion_key, build_inversion
+            )
+            image, timings = self.editor.apply_full_enhancements(
+                image, settings, progress=self.progress
+            )
+            return image, metadata, timings
+
+        def build_cms():
+            started = time.perf_counter()
+            image, metadata, enhancement_timings = self.stages["enhancement"].get_or_create(
+                enhancement_key, build_enhancement
+            )
+            image, cms_timings, cms_workers = self.editor.apply_full_cms(
+                image, settings, progress=self.progress
+            )
+            metadata = full_base_metadata(
+                metadata,
+                settings,
+                enhancement_timings,
+                cms_timings,
+                cms_workers,
+                render_ms=(time.perf_counter() - started) * 1000.0,
+            )
+            return image, encode_jpeg(rgb16_to_rgb8(image)), metadata
+
+        def build_whole():
+            image, metadata = self.editor.render_full_base(
+                settings,
+                recovery_bounds=recovery_raw_bounds(
+                    payload.get("geometry", {}),
+                    self.detected_crop,
+                    self.editor.full_source_shape,
+                ),
+                progress=self.progress,
+            )
+            self.editor.release_full_source()
+            return image, encode_jpeg(rgb16_to_rgb8(image)), metadata
+
+        if self.stages["cms"].has(cms_key):
+            return self.stages["cms"].get(cms_key)
+        try:
+            result = self.stages["cms"].get_or_create(
+                cms_key, build_cms if self._staged() else build_whole
+            )
+        except Exception:
+            if self.progress:
+                self.progress("failed", None)
+            raise
+        if self.progress:
+            self.progress("complete", 1.0)
+        return result
+
+
+class CropPreviewCache:
+    def __init__(self, editor: NikonEditSession, base_cache: FullBaseCache):
+        self.editor = editor
+        self.base_cache = base_cache
+        self.values = StageCache(64 * 1024 * 1024)
+
+    def get(self, payload: Dict[str, object]):
+        _source, _precalibration, _base, output = _render_keys(
+            self.editor, payload, "full", True
+        )
+        geometry = GeometryKey.from_payload(output, {})
+        key = EncodeKey.from_options(geometry, format="jpeg", options={"quality": 90})
+
+        def build():
+            base, _base_jpeg, base_metadata = self.base_cache.get(payload)
+            image, metadata = render_output_preview(base, payload)
+            output_ms = metadata["render_ms"]
+            metadata["render_ms"] += base_metadata["render_ms"]
+            metadata["final_exposures"] = base_metadata["final_exposures"]
+            metadata["timings_ms"] = dict(base_metadata.get("timings_ms", {}))
+            metadata["timings_ms"]["output_edits"] = output_ms
+            result = (encode_jpeg(image), metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
+        return self.values.get_or_create(key, build).value
+
+
+class State:
+    @property
+    def server_id(self) -> str:
+        service = getattr(self, "shared_state_service", None)
+        if service is None:
+            return str(self.__dict__.get("_legacy_server_id", ""))
+        return service.server_id
+
+    @server_id.setter
+    def server_id(self, value: str) -> None:
+        self.__dict__["_legacy_server_id"] = str(value)
+
+    @property
+    def ui_state(self) -> Dict[str, object]:
+        service = getattr(self, "shared_state_service", None)
+        if service is None:
+            return self.__dict__.setdefault("_legacy_ui_state", {})
+        return service.snapshot().to_mapping()["state"]
+
+    @ui_state.setter
+    def ui_state(self, value: Dict[str, object]) -> None:
+        service = getattr(self, "shared_state_service", None)
+        if service is None:
+            self.__dict__["_legacy_ui_state"] = value
+        else:
+            service.replace(
+                value,
+                author=service.snapshot().author,
+                sanitize=False,
+            )
+
+    @property
+    def ui_revision(self) -> int:
+        service = getattr(self, "shared_state_service", None)
+        if service is None:
+            return int(self.__dict__.get("_legacy_ui_revision", 0))
+        return service.snapshot().revision
+
+    @ui_revision.setter
+    def ui_revision(self, value: int) -> None:
+        if getattr(self, "shared_state_service", None) is not None:
+            raise AttributeError("ui_revision is owned by SharedStateService")
+        self.__dict__["_legacy_ui_revision"] = int(value)
+
+    @property
+    def ui_author(self) -> str:
+        service = getattr(self, "shared_state_service", None)
+        if service is None:
+            return str(self.__dict__.get("_legacy_ui_author", ""))
+        return service.snapshot().author
+
+    @ui_author.setter
+    def ui_author(self, value: str) -> None:
+        if getattr(self, "shared_state_service", None) is not None:
+            raise AttributeError("ui_author is owned by SharedStateService")
+        self.__dict__["_legacy_ui_author"] = str(value)
+
+    def _active_editor_value(self, name: str):
+        service = getattr(self, "editor_service", None)
+        if service is None:
+            return self.__dict__.get(f"_legacy_{name}")
+        active = service.active_snapshot()
+        if active is None:
+            return None
+        return active.context.get(name)
+
+    def _set_legacy_editor_value(self, name: str, value) -> None:
+        if getattr(self, "editor_service", None) is not None:
+            raise AttributeError(f"{name} is owned by EditorService")
+        self.__dict__[f"_legacy_{name}"] = value
+
+    @property
+    def editor(self):
+        return self._active_editor_value("editor")
+
+    @editor.setter
+    def editor(self, value) -> None:
+        self._set_legacy_editor_value("editor", value)
+
+    @property
+    def autocrop(self):
+        return self._active_editor_value("autocrop")
+
+    @autocrop.setter
+    def autocrop(self, value) -> None:
+        self._set_legacy_editor_value("autocrop", value)
+
+    @property
+    def render_cache(self):
+        return self._active_editor_value("render_cache")
+
+    @render_cache.setter
+    def render_cache(self, value) -> None:
+        self._set_legacy_editor_value("render_cache", value)
+
+    @property
+    def editor_preview_cache(self):
+        return self._active_editor_value("editor_preview_cache")
+
+    @editor_preview_cache.setter
+    def editor_preview_cache(self, value) -> None:
+        self._set_legacy_editor_value("editor_preview_cache", value)
+
+    @property
+    def full_base_cache(self):
+        return self._active_editor_value("full_base_cache")
+
+    @full_base_cache.setter
+    def full_base_cache(self, value) -> None:
+        self._set_legacy_editor_value("full_base_cache", value)
+
+    @property
+    def crop_preview_cache(self):
+        return self._active_editor_value("crop_preview_cache")
+
+    @crop_preview_cache.setter
+    def crop_preview_cache(self, value) -> None:
+        self._set_legacy_editor_value("crop_preview_cache", value)
+
+    @property
+    def raw_preview_cache(self):
+        return self._active_editor_value("raw_preview_cache")
+
+    @raw_preview_cache.setter
+    def raw_preview_cache(self, value) -> None:
+        self._set_legacy_editor_value("raw_preview_cache", value)
+
+    @property
+    def histogram_cache(self):
+        return self._active_editor_value("histogram_cache")
+
+    @histogram_cache.setter
+    def histogram_cache(self, value) -> None:
+        self._set_legacy_editor_value("histogram_cache", value)
+
+    @property
+    def capture_lock(self):
+        service = getattr(self, "project_service", None)
+        if service is None:
+            return self.__dict__.get("_legacy_capture_lock")
+        return service.migration_lock
+
+    @capture_lock.setter
+    def capture_lock(self, value) -> None:
+        # Some focused tests build a partial State without running __init__.
+        self.__dict__["_legacy_capture_lock"] = value
+
+    @property
+    def captures(self):
+        service = getattr(self, "project_service", None)
+        if service is None:
+            return self.__dict__.setdefault("_legacy_captures", OrderedDict())
+        return service.migration_records
+
+    @captures.setter
+    def captures(self, value) -> None:
+        service = getattr(self, "project_service", None)
+        if service is None:
+            self.__dict__["_legacy_captures"] = value
+        else:
+            service.replace_records(value)
+
+    @property
+    def project(self) -> Optional[Project]:
+        service = getattr(self, "project_service", None)
+        if service is None:
+            return self.__dict__.get("_legacy_project")
+        return service.current_project
+
+    @project.setter
+    def project(self, value: Optional[Project]) -> None:
+        service = getattr(self, "project_service", None)
+        if service is None:
+            self.__dict__["_legacy_project"] = value
+            return
+        if value is None:
+            service.replace_project(None, [])
+        else:
+            service.replace_project(value, [])
+
+    @property
+    def project_generation(self) -> int:
+        service = getattr(self, "project_service", None)
+        if service is None:
+            return int(self.__dict__.get("_legacy_project_generation", 0))
+        return service.generation
+
+    @project_generation.setter
+    def project_generation(self, value: int) -> None:
+        self.__dict__["_legacy_project_generation"] = int(value)
+
+    @property
+    def active_capture_id(self) -> Optional[str]:
+        service = getattr(self, "project_service", None)
+        if service is None:
+            return self.__dict__.get("_legacy_active_capture_id")
+        return service.selected_id
+
+    @property
+    def active_selection(self) -> Tuple[Optional[str], int]:
+        """Return the active capture id and its selection change count."""
+        service = getattr(self, "project_service", None)
+        if service is None:
+            return self.__dict__.get("_legacy_active_capture_id"), 0
+        return service.selection
+
+    @active_capture_id.setter
+    def active_capture_id(self, value: Optional[str]) -> None:
+        service = getattr(self, "project_service", None)
+        if service is None:
+            self.__dict__["_legacy_active_capture_id"] = value
+        elif value is None:
+            service.clear_selection()
+        else:
+            service.select(str(value))
+
+    def _scanner_value(self, name: str, legacy_default=None):
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            return self.__dict__.get(f"_legacy_{name}", legacy_default)
+        return getattr(service, name)
+
+    @property
+    def cli(self):
+        return self._scanner_value("cli")
+
+    @cli.setter
+    def cli(self, value) -> None:
+        self.__dict__["_legacy_cli"] = value
+
+    @property
+    def direct(self):
+        return self._scanner_value("direct")
+
+    @direct.setter
+    def direct(self, value) -> None:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            self.__dict__["_legacy_direct"] = value
+        else:
+            service.replace_direct(value)
+
+    @property
+    def job(self):
+        return self._scanner_value("job")
+
+    @job.setter
+    def job(self, value) -> None:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            self.__dict__["_legacy_job"] = value
+        else:
+            service.replace_job(value)
+
+    @property
+    def preview_roots(self):
+        return self._scanner_value("migration_preview_roots", set())
+
+    @preview_roots.setter
+    def preview_roots(self, value) -> None:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            self.__dict__["_legacy_migration_preview_roots"] = value
+        else:
+            roots = service.migration_preview_roots
+            roots.clear()
+            roots.update(value)
+
+    @property
+    def scanner_preview_ids(self):
+        return self._scanner_value("migration_preview_ids", {})
+
+    @scanner_preview_ids.setter
+    def scanner_preview_ids(self, value) -> None:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            self.__dict__["_legacy_migration_preview_ids"] = value
+        else:
+            values = service.migration_preview_ids
+            values.clear()
+            values.update(value)
+
+    @property
+    def scanner_scan_ids(self):
+        return self._scanner_value("migration_scan_ids", {})
+
+    @scanner_scan_ids.setter
+    def scanner_scan_ids(self, value) -> None:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            self.__dict__["_legacy_migration_scan_ids"] = value
+        else:
+            values = service.migration_scan_ids
+            values.clear()
+            values.update(value)
+
+    @property
+    def scanner_media_loaded(self) -> Optional[bool]:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            return self.__dict__.get("_legacy_scanner_media_loaded")
+        return service.media_loaded
+
+    @scanner_media_loaded.setter
+    def scanner_media_loaded(self, value: Optional[bool]) -> None:
+        service = getattr(self, "scan_service", None)
+        if service is None:
+            self.__dict__["_legacy_scanner_media_loaded"] = value
+        else:
+            service.set_media_loaded(value)
+
+    def __init__(
+        self,
+        capture: Optional[Path],
+        nkscan: str,
+        library: Path,
+        open_library_project: bool = True,
+    ):
+        server_id = uuid.uuid4().hex
+        self.library = Path(library).expanduser().resolve()
+        self.library.mkdir(parents=True, exist_ok=True)
+        self.global_state_path = self.library / "shared-settings.json"
+        self.project_service = ProjectService(self.library)
+        self.state_store = AtomicJsonStore(server_id)
+        self.persisted_scanner_signature: Optional[str] = None
+        self.persisted_image_signatures: Dict[str, str] = {}
+        initial_ui_state = self._load_global_state()
+        self.shared_state_service = SharedStateService(
+            initial_ui_state,
+            sanitize_shared_state,
+            merge_shared_changes,
+            server_id=server_id,
+        )
+        self.debug_lock = threading.Lock()
+        self.debug_path = self.library / "debug.log"
+        self.crash_log_path = default_log_path()
+        self.debug_lines = deque(maxlen=5000)
+        self.debug_stream = None
+        self._client_cml4_asset_cache: Dict[str, tuple[bytes, List[int]]] = {}
+        available_workers = max(2, os.cpu_count() or 2)
+        default_workers = min(8, available_workers)
+        requested_workers = int(os.environ.get("NKCOLOR_WORKERS", str(default_workers)))
+        work_workers, background_workers = worker_limits(
+            available_workers, requested_workers
+        )
+        self.work_queue = PriorityWorkQueue(
+            workers=work_workers,
+            group_limits={"background": background_workers},
+            event=self._record_work_event,
+        )
+        initial_snapshot = self.shared_state_service.snapshot()
+        self.thumbnail_service = ThumbnailService(
+            limit=2**31 - 1,
+            render_slots=background_workers,
+        )
+        self.editor_service = EditorService()
+        self.banding_service = BandingService(self.library / "banding-calibration.json")
+        self.roll_negative_service = RollNegativeService()
+        self.roll_analysis_service = RollAnalysisService()
+        self.chart_mark_service = ChartMarkService()
+        self.export_service = ExportService(
+            jpegxl_available=bool(
+                imagecodecs is not None and imagecodecs.JPEGXL.available
+            ),
+            activity_callback=self.update_render_activity,
+            profile_callback=lambda stage, details: log_status(
+                LOGGER, "NKCOLOR_EXPORT_PROFILE", stage, **details
+            ),
+        )
+        cli = NkscanCli(nkscan)
+        direct = DirectNkscan()
+        job = ScanJob(
+            cli,
+            self.library,
+            self.register_capture,
+            lambda: self.clear_scanner_ephemera(media_ejected=True),
+            self.work_queue,
+            banding=self.banding_service,
+        )
+        self.scan_service = ScanService(
+            job,
+            direct,
+            cli,
+            display_negative=display_negative,
+            encode_jpeg=encode_jpeg,
+            on_ephemera_reset=self._apply_scanner_ephemera_reset,
+            publish_capture=self.register_capture,
+            banding=self.banding_service,
+        )
+        self.presets = PresetStore(self.library / "presets")
+        self.scan_presets = ScanPresetStore(self.library / "scan-presets")
+        if open_library_project:
+            if not self.reopen_saved_project(background=True):
+                self.open_project(self.library, select_first=False, background=True)
+        if capture:
+            if not is_packed_tiff(capture):
+                raise ValueError(f"nkcolor accepts only packed TIFF files: {capture}")
+            capture_id = self.register_capture(capture)
+            self.open_capture(capture_id)
+
+    def add_debug_event(self, event: str, details=None, source: str = "browser", client_id: str = "") -> None:
+        """Record only the small set of browser stages needed for diagnosis."""
+        if event not in {"image.open.browser", "image.preview.browser"}:
+            return
+        fields = dict(details) if isinstance(details, Mapping) else {"detail": details}
+        stage = str(fields.pop("stage", "event"))
+        fields["event"] = event
+        fields["source"] = source
+        if client_id:
+            fields["client_id"] = client_id[:80]
+        line = log_status(LOGGER, "NKCOLOR_BROWSER_STATUS", stage, **fields)
+        with self.debug_lock:
+            self.debug_lines.append(line)
+            if self.debug_stream is not None:
+                try:
+                    self.debug_stream.write(line + "\n")
+                except OSError:
+                    self.debug_stream = None
+
+    def _record_work_event(self, event: str, details: Dict[str, object]) -> None:
+        """Record queue boundaries for operations that can hold the open screen."""
+        if details.get("name") != "Open selected image":
+            return
+        log_status(LOGGER, "NKCOLOR_IMAGE_OPEN", f"queue-{event.removeprefix('work.')}", **details)
+
+    def debug_log(self) -> Dict[str, object]:
+        with self.debug_lock:
+            return {
+                "path": str(self.debug_path),
+                "server_log_path": None if self.crash_log_path is None else str(self.crash_log_path),
+                "lines": list(self.debug_lines),
+            }
+
+    def clear_debug_log(self) -> Dict[str, object]:
+        with self.debug_lock:
+            self.debug_lines.clear()
+            try:
+                if self.debug_stream is not None:
+                    self.debug_stream.close()
+                self.debug_path.write_text("")
+                self.debug_stream = self.debug_path.open("a", encoding="utf-8", buffering=1)
+            except OSError:
+                self.debug_stream = None
+        return self.debug_log()
+
+    def close(self) -> None:
+        # A scan can use the work queue to publish its packed TIFF. Keep the
+        # queue alive until all active scanner work has completed.
+        scan_service = getattr(self, "scan_service", None)
+        if scan_service is None:
+            self.job.close()
+        else:
+            scan_service.close()
+        self.work_queue.shutdown(wait=True)
+        with self.debug_lock:
+            if self.debug_stream is not None:
+                try:
+                    self.debug_stream.close()
+                finally:
+                    self.debug_stream = None
+
+    def record_request_performance(
+        self,
+        method: str,
+        path: str,
+        elapsed_ms: float,
+        status: int,
+        response_bytes: int,
+        request_bytes: int,
+    ) -> None:
+        """Routine request performance logging is disabled."""
+        return None
+
+    @contextmanager
+    def scanner_operation(self):
+        with self.scan_service.operation():
+            yield
+
+    def _has_scanner_ephemera(self) -> bool:
+        with self.capture_lock:
+            previews = bool(self.scanner_preview_ids)
+        frames = bool(self.shared_state_service.snapshot().state.get("scan_frames"))
+        return bool(self.direct.frames or previews or frames)
+
+    def scanner_status(self, location: str) -> Dict[str, object]:
+        """Read film presence without disturbing an active scanner operation."""
+        frames = bool(self.shared_state_service.snapshot().state.get("scan_frames"))
+        result = self.scan_service.status(location, external_ephemera=frames)
+        if not result.get("busy") and result.get("media_loaded") is False:
+            result.update({
+                "active_capture_id": self.active_capture_id,
+                "editor": self.editor is not None,
+            })
+            try:
+                result["library"] = self.library_items()
+            except Exception as error:
+                LOGGER.exception("scanner status could not serialize project items")
+                result["project_error"] = str(error)
+        return result
+
+    @staticmethod
+    def _capture_id(path: Path) -> str:
+        return hashlib.sha1(str(path.resolve()).encode()).hexdigest()[:16]
+
+    def _packed_cache_root(self, capture: Path) -> Path:
+        """Return the persistent packed-file cache for the capture's project."""
+        capture = Path(capture).resolve()
+        project = self.project
+        if project is not None and capture.parent == project.root:
+            return project.sidecar / "packed-cache"
+        return self.library / "packed-cache"
+
+    def _clear_active_capture_locked(self, capture_id: str) -> None:
+        if self.active_capture_id != capture_id:
+            return
+        self.active_capture_id = None
+        self.editor_service.clear_active(capture_id)
+
+    def _discard_preview_files(self, item: Optional[Dict[str, object]]) -> None:
+        if not item or not item.get("preview"):
+            return
+        capture = Path(item["path"]).resolve()
+        for root in self.scan_service.discard_preview_roots_for(capture):
+            shutil.rmtree(root, ignore_errors=True)
+
+    def register_capture(
+        self,
+        capture: Path,
+        thumbnail: Optional[Path] = None,
+        image: Optional[Path] = None,
+        frame: Optional[int] = None,
+        *,
+        preview: bool = False,
+        name: Optional[str] = None,
+        frame_offset: Optional[int] = None,
+        frame_rotation: Optional[int] = None,
+        scanner_result: bool = False,
+        prepared_editor=None,
+    ) -> str:
+        capture = Path(capture)
+        image = Path(image) if image else capture if capture.is_file() else capture / "scan.tiff"
+        scanner_model = None
+        manifest = {}
+        try:
+            if capture.is_file():
+                manifest = PackedTiffReader.open(capture).capture_manifest
+            else:
+                manifest = json.loads((capture / "manifest.json").read_text())
+            scanner_model = manifest.get("scanner", {}).get("model")
+        except (OSError, ValueError, TypeError):
+            pass
+        nikon_available, warning = nikon_evidence(manifest)
+        infrared_available = manifest.get("scan", {}).get("infrared_channel") == 3
+        if frame is None and manifest:
+            try:
+                frame_number = manifest.get("frame", {}).get("number")
+                frame = int(frame_number) - 1 if frame_number is not None else None
+            except (OSError, ValueError, TypeError):
+                frame = None
+        if frame_offset is None or frame_rotation is None:
+            placement = read_frame_placement(capture)
+            if placement is not None:
+                if frame_offset is None:
+                    frame_offset = placement.adjustment
+                if frame_rotation is None:
+                    frame_rotation = placement.quarter_turns
+        capture_id = self._capture_id(image)
+        self.editor_service.remove_context(capture_id)
+        self.persisted_image_signatures.pop(capture_id, None)
+        obsolete_preview = None
+        with self.capture_lock:
+            if frame is not None:
+                preview_id = self.scan_service.pop_preview(frame)
+                if preview_id in self.captures and preview_id != capture_id:
+                    obsolete_preview = self.captures.pop(preview_id)
+                    self.editor_service.remove_context(preview_id)
+                    self._clear_active_capture_locked(preview_id)
+            metadata = (
+                self.library / "capture-cache" / capture_id
+                if capture.is_file()
+                else capture
+            )
+            if self.project is not None and image.parent.resolve() == self.project.root:
+                metadata = self.project.metadata_for(image)
+            self.captures[capture_id] = {
+                "id": capture_id,
+                "path": capture,
+                "metadata": metadata,
+                "image": image,
+                "name": name or image.name,
+                "thumbnail": thumbnail,
+                "process": "negative",
+                "nikon_available": nikon_available,
+                "infrared_available": infrared_available,
+                "warning": warning,
+                "preview": preview,
+                "frame": frame,
+                "frame_offset": frame_offset,
+                "frame_rotation": frame_rotation,
+                "thumbnail_version": 0,
+                "thumbnail_final": False,
+                "cache_error": None,
+                "scan_hash": str(
+                    manifest.get("sha256", {}).get(
+                        manifest.get("scan", {}).get("file", ""), ""
+                    )
+                ) or None,
+            }
+            self.editor_service.invalidate_density_bounds()
+            if hasattr(self, "thumbnail_service"):
+                self.thumbnail_service.clear()
+            if preview and frame is not None:
+                self.scan_service.associate_preview(frame, capture_id)
+            elif scanner_result and frame is not None:
+                self.scan_service.associate_scan(frame, capture_id)
+            generation = self.project_generation
+        self._discard_preview_files(obsolete_preview)
+        if scanner_result:
+            self._remember_scanner_rotation(capture_id, frame_rotation)
+        if prepared_editor is not None:
+            try:
+                self._prepare_capture_context(
+                    capture_id,
+                    generation,
+                    prepared_editor=prepared_editor,
+                )
+            except Exception:
+                LOGGER.exception(
+                    "could not reuse prepared scan pixels for %s", capture_id
+                )
+        if hasattr(self, "work_queue") and image.is_file():
+            self.work_queue.submit(
+                f"Prepare {name or image.name}",
+                WorkPriority.BACKGROUND,
+                lambda _context: self._prepare_and_warm_capture_safely(
+                    capture_id, generation
+                ),
+                category="image-cache",
+                key=(
+                    f"prepare-project:{generation}:{capture_id}"
+                ),
+                group="background",
+            )
+        return capture_id
+
+    def _remember_scanner_rotation(self, capture_id: str, quarter_turns: int) -> None:
+        """Store acquisition orientation as the new scan's per-image edit."""
+        saved = self.shared_state_service.snapshot().to_mapping()["state"]
+        frame_edits = saved.setdefault("frame_edits", {})
+        key = f"capture:{capture_id}"
+        edit = json.loads(json.dumps(frame_edits.get(key, {})))
+        geometry = dict(edit.get("geometry", {}))
+        geometry["quarter_turns"] = scanner_quarter_turns(quarter_turns)
+        edit["geometry"] = geometry
+        frame_edits[key] = edit
+        saved["schema"] = SHARED_STATE_SCHEMA
+        snapshot = self.shared_state_service.replace(
+            saved, author="server", sanitize=False
+        )
+        if self.project is not None:
+            self._persist_ui_state(snapshot.to_mapping()["state"], snapshot.revision)
+
+    def _scan_destination(self, requested: str = "") -> Path:
+        if requested.strip():
+            return Path(requested).expanduser().resolve()
+        if self.project is not None:
+            return self.project.root
+        return Path(tempfile.mkdtemp(prefix="nkcolor-scan-"))
+
+    def reopen_saved_project(self, background: bool = True) -> bool:
+        """Reopen the last selected scan folder after a server restart."""
+        requested = self.shared_state_service.scanner_folder()
+        if not isinstance(requested, str) or not requested.strip():
+            return False
+        root = Path(requested).expanduser()
+        if not root.is_dir():
+            return False
+        self.open_project(
+            root,
+            select_first=False,
+            as_scan_folder=True,
+            background=background,
+        )
+        return True
+
+    def banding_diagnostics_folder(self, options: Mapping[str, object]) -> Path:
+        """Return the folder that receives a banding diagnostics capture.
+
+        The capture goes into the open folder. Without one it goes into the
+        scan folder of the Scan panel.
+        """
+        if self.project is not None:
+            return self.project.root
+        requested = str(options.get("scan_folder", "")).strip()
+        if requested:
+            return Path(requested).expanduser().resolve()
+        raise ValueError("open a folder before you capture banding diagnostics")
+
+    def scanner_options(self, value: Dict[str, object]) -> Dict[str, object]:
+        """Attach the model read from the selected scanner to an operation."""
+        return self.scan_service.scanner_options(value)
+
+    def scan_name_suggestion(self, options: Dict[str, object]) -> Dict[str, object]:
+        destination = self._scan_destination(str(options.get("scan_folder", "")))
+        return naming_response(destination, dict(options))
+
+    def _scan_replacements(
+        self,
+        destination: Path,
+        options: Mapping[str, object],
+        frame_items: List[Dict[str, object]],
+    ) -> Dict[int, Dict[str, str]]:
+        """Return the scan each frame position may write over.
+
+        A frame replaces its own completed scan only when it asks for that
+        same file name. A new scan index names a different picture, so the
+        earlier file stays and the scan writes a new one.
+        """
+        destination = Path(destination).resolve()
+        named = any(
+            key in options
+            for key in ("name_prefix", "name_digits", "name_suffix", "starting_index")
+        )
+        requested = (
+            requested_paths(destination, dict(options), frame_items) if named else ()
+        )
+        result: Dict[int, Dict[str, str]] = {}
+        with self.capture_lock:
+            for position, frame_item in enumerate(frame_items):
+                capture_id = str(frame_item.get("replace_scan_capture_id", ""))
+                existing = self.captures.get(capture_id)
+                expected_frame = int(frame_item.get("frame", 0)) - 1
+                if (
+                    not existing
+                    or existing.get("preview")
+                    or existing.get("frame") != expected_frame
+                    or not self.scan_service.owns_scan(expected_frame, capture_id)
+                ):
+                    continue
+                capture = Path(existing["path"]).resolve()
+                image = Path(existing["image"]).resolve()
+                if (
+                    capture != image
+                    or capture.parent != destination
+                    or not is_packed_tiff(capture)
+                ):
+                    continue
+                if named and requested[position].resolve() != image:
+                    continue
+                result[position] = {
+                    "capture_id": capture_id,
+                    "image": str(image),
+                    "capture": str(capture),
+                }
+        return result
+
+    def scan_name_conflicts(self, options: Dict[str, object]) -> tuple[Path, ...]:
+        """Check exact output paths before closing the live scanner session."""
+        if not any(key in options for key in ("name_prefix", "name_digits", "name_suffix", "starting_index")):
+            return ()
+        options = dict(options)
+        destination = self._scan_destination(str(options.get("scan_folder", "")))
+        frame_items = [dict(item) for item in options.get("frame_items", [])]
+        replacements = {
+            Path(record["image"])
+            for record in self._scan_replacements(
+                destination, options, frame_items
+            ).values()
+        }
+        return existing_conflicts(destination, options, frame_items, replacements=replacements)
+
+    def queue_scanner_thumbnails(self, options: Dict[str, object]) -> Dict[str, object]:
+        return self.scan_service.queue_thumbnails(options)
+
+    def capture_scanner_preview(self, options: Dict[str, object]) -> tuple[str, tuple]:
+        return self.scan_service.capture_preview(options)
+
+    def queue_scanner_preview(self, options: Dict[str, object]):
+        return self.scan_service.queue_preview(options)
+
+    def queue_scanner_focus(self, options: Dict[str, object]) -> Dict[str, object]:
+        return self.scan_service.queue_focus(options)
+
+    def _apply_scanner_ephemera_reset(
+        self, reset: ScannerEphemeraReset
+    ) -> None:
+        """Remove application records after ScanService detaches scanner state."""
+        preview_ids = set(reset.preview_ids)
+        with self.capture_lock:
+            for capture_id in preview_ids:
+                self.captures.pop(capture_id, None)
+            if preview_ids:
+                if hasattr(self, "thumbnail_service"):
+                    self.thumbnail_service.clear()
+            if self.active_capture_id in preview_ids:
+                self.active_capture_id = None
+        if hasattr(self, "editor_service"):
+            for capture_id in preview_ids:
+                self.editor_service.remove_context(capture_id)
+            if preview_ids:
+                self.editor_service.invalidate_density_bounds()
+        elif self.active_capture_id is None:
+            for name in (
+                "editor",
+                "autocrop",
+                "render_cache",
+                "editor_preview_cache",
+                "full_base_cache",
+                "crop_preview_cache",
+                "raw_preview_cache",
+                "histogram_cache",
+            ):
+                self.__dict__[f"_legacy_{name}"] = None
+        for root in reset.temp_roots:
+            shutil.rmtree(root, ignore_errors=True)
+        current = self.shared_state_service.snapshot()
+        if current.state:
+            saved = current.to_mapping()["state"]
+            saved["scan_frames"] = []
+            updated = self.shared_state_service.replace(
+                saved, author="server", sanitize=False
+            )
+            revision = updated.revision
+            saved = updated.to_mapping()["state"]
+        else:
+            revision = current.revision
+            saved = None
+        if saved is not None and self.project is not None:
+            self._persist_ui_state(saved, revision)
+
+    def clear_scanner_ephemera(self, media_ejected: bool = False) -> None:
+        """Remove framing data and temporary preview captures after ejection."""
+        self.scan_service.clear_ephemera(media_ejected=media_ejected)
+
+    def remember_scanner_settings(self, value) -> None:
+        """Commit the controls sent with a scanner action before state changes."""
+        if not isinstance(value, dict):
+            return
+        self.add_debug_event(
+            "server.scanner-settings.received",
+            value,
+            source="server",
+            client_id="scanner-action",
+        )
+        self.update_shared_ui_state({
+            "author": "scanner-action",
+            "base_state": {},
+            "state": {"schema": SHARED_STATE_SCHEMA, "scanner": value},
+        })
+
+    def register_project_item(self, item: ProjectItem) -> str:
+        record = self._project_item_record(item)
+        return self.project_service.register_record(record)
+
+    @staticmethod
+    def _project_item_record(item: ProjectItem) -> Dict[str, object]:
+        thumbnail = None
+        frame_offset = None
+        if item.capture is not None:
+            candidate = Path(item.metadata) / "nkcolor" / "thumbnail.jpg"
+            if candidate.is_file():
+                thumbnail = candidate
+            frame_offset = read_frame_adjustment(item.capture)
+        return {
+            "id": item.id,
+            "path": item.capture or item.image,
+            "metadata": item.metadata or item.image,
+            "image": item.image,
+            "name": item.image.name,
+            "thumbnail": thumbnail,
+            "process": item.process,
+            "scan_hash": item.scan_hash,
+            "nikon_available": item.capture is not None and item.warning is None,
+            "infrared_available": item.infrared_available,
+            "warning": item.warning,
+            "preview": False,
+            "frame": item.frame,
+            "frame_offset": frame_offset,
+            # The top-level TIFF is the oriented project image. A saved
+            # per-image edit restores a later rotation.
+            "frame_rotation": None,
+            "thumbnail_version": 0,
+            "thumbnail_final": False,
+            "cache_error": None,
+        }
+
+    def _load_global_state(self) -> Dict[str, object]:
+        try:
+            loaded = SharedStateFileRecord.from_mapping(
+                self.state_store.read(self.global_state_path)
+            )
+            loaded_mapping = loaded.to_mapping()
+            raw = loaded_mapping.get("state", loaded_mapping)
+            if not raw:
+                return {}
+            state = sanitize_shared_state(raw)
+            edit = state.get("edit")
+            if isinstance(edit, dict):
+                state["edit"] = {
+                    key: json.loads(json.dumps(edit[key]))
+                    for key in ("curves", "matrix", "light")
+                    if key in edit
+                }
+            state.pop("frame_edits", None)
+            state.pop("geometry_drafts", None)
+            return state
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    @staticmethod
+    def _image_edit_path(item: Dict[str, object]) -> Path:
+        return Path(item["metadata"]) / "nkcolor" / "edits.json"
+
+    def _prepared_store_for(self, item: Dict[str, object]):
+        return PreparedImageStore(Path(item["metadata"]) / "nkcolor"), "cache"
+
+    def _roll_conversion_for_item(self, item: Mapping[str, object]):
+        """Return the roll film base and slope state for a Nikon negative."""
+        if item.get("process") != "negative" or not item.get("nikon_available"):
+            return None
+        return self.roll_negative_service.conversion()
+
+    def _load_image_edits(self) -> tuple[Dict[str, object], Dict[str, object]]:
+        edits = {}
+        drafts = {}
+        for item in self.captures.values():
+            if item.get("preview"):
+                continue
+            try:
+                saved = ImageEditRecord.from_mapping(
+                    self.state_store.read(self._image_edit_path(item))
+                ).to_mapping()
+                key = f"capture:{item['id']}"
+                self.persisted_image_signatures[str(item["id"])] = json.dumps(
+                    saved, sort_keys=True, separators=(",", ":")
+                )
+                if isinstance(saved.get("edit"), dict):
+                    edits[key] = saved["edit"]
+                if isinstance(saved.get("geometry_draft"), dict):
+                    drafts[key] = saved["geometry_draft"]
+            except (OSError, ValueError, TypeError):
+                continue
+        return edits, drafts
+
+    def shared_ui_state(self) -> Dict[str, object]:
+        snapshot = self.shared_state_service.snapshot()
+        saved = snapshot.to_mapping()["state"]
+        revision = snapshot.revision
+        author = snapshot.author
+        render_activity = self.editor_service.render_activity_snapshot()
+        active_capture_id, active_serial = self.active_selection
+        result = {
+            "server_id": self.server_id,
+            "revision": revision,
+            "author": author,
+            "state": saved,
+            "project_path": None if self.project is None else str(self.project.root),
+            "project_generation": int(self.project_generation),
+            "active_capture_id": active_capture_id,
+            "active_serial": active_serial,
+            "library": self.library_items(),
+            "job": self.scan_service.job_status(include_log=False),
+            "render": render_activity,
+            "work": WorkQueueState.from_mapping(self.work_queue.snapshot()).to_mapping(),
+        }
+        return SharedStateEnvelope.from_mapping(result).to_mapping()
+
+    def _persist_ui_state(self, saved: Dict[str, object], revision: int) -> Dict[str, object]:
+        """Write only the newest state and serialize all state-file changes."""
+        started = time.perf_counter()
+        total_bytes = 0
+        retries = 0
+        project_written = False
+        scanner_written = False
+        with self.state_store.lock:
+            current = self.shared_state_service.snapshot()
+            if revision != current.revision:
+                return {
+                    "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                    "bytes": 0,
+                    "replace_retries": 0,
+                    "skipped_stale": True,
+                }
+            project = self.project
+            edit = saved.get("edit", {})
+            shared_edit = {
+                key: json.loads(json.dumps(edit[key]))
+                for key in ("curves", "matrix", "light")
+                if isinstance(edit, dict) and key in edit
+            }
+            shared_value = SharedStateFileRecord(
+                state={
+                    "schema": SHARED_STATE_SCHEMA,
+                    "edit": shared_edit,
+                    "pre_calibration": saved.get("pre_calibration", {}),
+                    "scanner": saved.get("scanner", {}),
+                    "scan_frames": saved.get("scan_frames", []),
+                    "preferences": saved.get("preferences", DEFAULT_PREFERENCES),
+                }
+            ).to_mapping()
+            signature = json.dumps(shared_value, sort_keys=True, separators=(",", ":"))
+            if signature != self.persisted_scanner_signature or not self.global_state_path.is_file():
+                result = self.state_store.write_unlocked(self.global_state_path, shared_value)
+                total_bytes += int(result["bytes"])
+                retries += int(result["replace_retries"])
+                self.persisted_scanner_signature = signature
+                scanner_written = True
+            frame_edits = saved.get("frame_edits", {})
+            geometry_drafts = saved.get("geometry_drafts", {})
+            if project is not None and isinstance(frame_edits, dict) and isinstance(geometry_drafts, dict):
+                for item in self.captures.values():
+                    if item.get("preview"):
+                        continue
+                    key = f"capture:{item['id']}"
+                    image_edit = frame_edits.get(key)
+                    geometry_draft = geometry_drafts.get(key)
+                    if not isinstance(image_edit, dict) and not isinstance(geometry_draft, dict):
+                        continue
+                    path = self._image_edit_path(item)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    value = {"format": "nkcolor-image-edits-v1"}
+                    if isinstance(image_edit, dict):
+                        value["edit"] = image_edit
+                    if isinstance(geometry_draft, dict):
+                        value["geometry_draft"] = geometry_draft
+                    value = ImageEditRecord.from_mapping(value).to_mapping()
+                    signature = json.dumps(value, sort_keys=True, separators=(",", ":"))
+                    capture_id = str(item["id"])
+                    if (
+                        signature != self.persisted_image_signatures.get(capture_id)
+                        or not path.is_file()
+                    ):
+                        result = self.state_store.write_unlocked(path, value)
+                        total_bytes += int(result["bytes"])
+                        retries += int(result["replace_retries"])
+                        self.persisted_image_signatures[capture_id] = signature
+                        project_written = True
+        return {
+            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            "bytes": total_bytes,
+            "replace_retries": retries,
+            "project_written": project_written,
+            "scanner_written": scanner_written,
+            "skipped_stale": False,
+        }
+
+    def update_render_activity(self, phase: str, progress) -> None:
+        self.editor_service.update_render_activity(phase, progress)
+        LOGGER.debug(
+            "render phase=%s progress=%s",
+            phase,
+            "none" if progress is None else f"{float(progress):.3f}",
+        )
+
+    def update_shared_ui_state(self, data: Dict[str, object]) -> Dict[str, object]:
+        data = SharedStateUpdateEnvelope.from_mapping(data).to_mapping()
+        media_loaded = self.scan_service.media_loaded
+        change = self.shared_state_service.update(data, media_loaded=media_loaded)
+        if not change.changed:
+            return self.shared_ui_state()
+        saved = change.to_mapping()["state"]
+        revision = change.revision
+        author = change.author
+        persistence = self._persist_ui_state(saved, revision)
+        if persistence["skipped_stale"]:
+            return self.shared_ui_state()
+        self._refresh_crop_density_bounds(change.changed_crop_ids)
+        result = self.shared_ui_state()
+        result.update({"revision": revision, "author": author})
+        self.add_debug_event(
+            "server.state.saved",
+            {
+                "revision": revision,
+                "schema": saved.get("schema"),
+                "persist_ms": persistence["elapsed_ms"],
+                "persist_bytes": persistence["bytes"],
+                "replace_retries": persistence["replace_retries"],
+                "scanner_written": persistence["scanner_written"],
+                "frames": {
+                    "count": len(saved.get("scan_frames", [])),
+                    "queued": sum(
+                        1 for item in saved.get("scan_frames", [])
+                        if isinstance(item, dict) and item.get("queued", True)
+                    ),
+                    "offsets": [
+                        {"frame": item.get("frame"), "offset": item.get("offset")}
+                        for item in saved.get("scan_frames", [])
+                        if isinstance(item, dict) and item.get("offset")
+                    ],
+                },
+            },
+            source="server",
+            client_id=author,
+        )
+        return result
+
+    def open_project(
+        self,
+        root: Path,
+        select_first: bool = True,
+        as_scan_folder: bool = False,
+        background: bool = False,
+    ) -> None:
+        project = Project(root, data_root=self.library / "project-cache")
+        stored_state = self.shared_state_service.snapshot().to_mapping()["state"]
+        if as_scan_folder:
+            scanner = dict(stored_state.get("scanner", {}))
+            scanner["scanFolder"] = str(project.root)
+            stored_state["scanner"] = scanner
+        discovered = project.provisional_items() if background else project.discover()
+        records = [self._project_item_record(item) for item in discovered]
+        self.editor_service.reset()
+        with self.capture_lock:
+            opened = self.project_service.replace_project_records(project, records)
+            project_generation = opened.generation
+            self.roll_negative_service.bind(project.sidecar)
+            self.roll_analysis_service.bind(project.sidecar)
+            self.chart_mark_service.bind(project.sidecar)
+            self.persisted_image_signatures.clear()
+            self.thumbnail_service.clear()
+            self.scan_service.clear_associations()
+            if not background:
+                self.add_debug_event("project.discovered", project.last_discovery_stats, source="server")
+            image_edits, geometry_drafts = self._load_image_edits()
+            stored_state.pop("frame_edits", None)
+            stored_state.pop("geometry_drafts", None)
+            if image_edits:
+                stored_state["frame_edits"] = image_edits
+            if geometry_drafts:
+                stored_state["geometry_drafts"] = geometry_drafts
+            first = next((item["id"] for item in self.captures.values() if item["process"] not in ("pending", "unreadable")), None)
+        replaced = self.shared_state_service.replace(
+            stored_state, author="server", sanitize=bool(stored_state)
+        )
+        revision = replaced.revision
+        saved = replaced.to_mapping()["state"]
+        if as_scan_folder:
+            self._persist_ui_state(saved, revision)
+        if background:
+            self._schedule_project_discovery(project, project_generation, select_first)
+        else:
+            if select_first and first:
+                self.open_capture(first)
+            self._schedule_project_preparation(project_generation)
+
+    def _schedule_project_discovery(
+        self,
+        project: Project,
+        generation: int,
+        select_first: bool,
+    ) -> None:
+        """Resolve project items away from request and startup threads."""
+        with self.capture_lock:
+            remaining = {
+                capture_id
+                for capture_id, item in self.captures.items()
+                if not item.get("hidden")
+            }
+        remaining_lock = threading.Lock()
+        first_scheduled = False
+        verification_items = []
+
+        def finish_one(capture_id: str) -> None:
+            with remaining_lock:
+                remaining.discard(capture_id)
+                complete = not remaining
+            if complete:
+                with self.capture_lock:
+                    if generation != self.project_generation:
+                        return
+                self._publish_project_density_ready(generation)
+
+        def publish(item: ProjectItem) -> bool:
+            nonlocal first_scheduled
+            with self.capture_lock:
+                if generation != self.project_generation or self.project is not project:
+                    return False
+            try:
+                self.project_service.register_record(
+                    self._project_item_record(item), generation=generation
+                )
+            except StaleProjectError:
+                return False
+            if item.process == "unreadable":
+                LOGGER.error("packed image rejected path=%s error=%s", item.image, item.warning)
+                self.work_queue.record_failure(
+                    f"Open {item.image.name}", item.warning or "packed TIFF rejected", "image-cache"
+                )
+                finish_one(item.id)
+                return True
+            verification_items.append(item)
+            future = self.work_queue.submit(
+                f"Prepare {item.image.name}",
+                WorkPriority.BACKGROUND,
+                lambda _context, selected=item.id: self._prepare_capture_safely(
+                    selected, generation
+                ),
+                category="image-cache",
+                key=(
+                    f"prepare-project:{generation}:{item.id}"
+                ),
+                group="background",
+            )
+            future.add_done_callback(lambda _future, selected=item.id: finish_one(selected))
+            if select_first and not first_scheduled:
+                first_scheduled = True
+                self.work_queue.submit(
+                    f"Open {item.image.name}",
+                    WorkPriority.VISIBLE,
+                    lambda _context, selected=item.id: self.open_capture(selected),
+                    category="image",
+                    key=f"open-project-first:{generation}:{item.id}",
+                )
+            return True
+
+        def discover(_context) -> None:
+            try:
+                project.discover(on_item=publish, verify=False)
+                self.add_debug_event("project.discovered", project.last_discovery_stats, source="server")
+            except Exception as error:
+                LOGGER.exception("could not inspect project folder %s", project.root)
+                with remaining_lock:
+                    unresolved = list(remaining)
+                for capture_id in unresolved:
+                    self._mark_capture_prepare_failure(capture_id, error, generation)
+                    finish_one(capture_id)
+            if not remaining:
+                self._publish_project_density_ready(generation)
+            schedule_verification(0)
+
+        def schedule_verification(index: int) -> None:
+            """Queue one disk-heavy check at a time, after higher-priority work."""
+            if index >= len(verification_items):
+                return
+            with self.capture_lock:
+                if generation != self.project_generation or self.project is not project:
+                    return
+            item = verification_items[index]
+            try:
+                future = self.work_queue.submit(
+                    f"Verify {item.image.name}",
+                    WorkPriority.INTEGRITY,
+                    lambda _context, selected=item: self._verify_project_item_safely(
+                        project, selected, generation
+                    ),
+                    category="image-integrity",
+                    key=f"verify-project:{generation}:{item.id}:{item.scan_hash}",
+                    group="background",
+                )
+            except RuntimeError:
+                return
+            future.add_done_callback(
+                lambda _future, next_index=index + 1: schedule_verification(next_index)
+            )
+
+        self.work_queue.submit(
+            f"Inspect folder {project.root.name}",
+            WorkPriority.BACKGROUND,
+            discover,
+            category="project",
+            key=f"discover-project:{generation}",
+            group="background",
+        )
+
+    def library_items(self):
+        return self.project_service.list_items()
+
+    def _rebuild_derived_pixels(self, generation: int) -> None:
+        """Discard derived pixels and rebuild them with the current correction."""
+        with self.capture_lock:
+            if generation != self.project_generation:
+                return
+            active_id = self.active_capture_id
+            for item in self.captures.values():
+                if item.get("hidden"):
+                    continue
+                item["prepared"] = False
+                item["cache_ready"] = False
+                item["density_bounds"] = None
+                item["thumbnail_bytes"] = None
+                item["thumbnail_final"] = False
+                item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
+        self.editor_service.reset()
+        self.thumbnail_service.clear()
+        self._client_cml4_asset_cache.clear()
+        if active_id is not None:
+            context = self._prepare_capture_context(active_id, generation)
+            self.editor_service.activate(active_id, context)
+        self._schedule_project_preparation(generation)
+
+    def _roll_negative_paths(self) -> List[Path]:
+        with self.capture_lock:
+            return [
+                Path(item["path"])
+                for item in self.captures.values()
+                if not item.get("hidden")
+                and not item.get("preview")
+                and item.get("process") == "negative"
+                and item.get("nikon_available")
+                and Path(item["path"]).is_file()
+            ]
+
+    def roll_negative_status(self) -> Dict[str, object]:
+        paths = self._roll_negative_paths()
+        if paths and self.roll_negative_service.needs_initial_measurement():
+            try:
+                self.queue_roll_negative_measurement()
+            except (RuntimeError, ValueError):
+                pass
+        return self.roll_negative_service.status(eligible_images=len(paths))
+
+    def set_roll_negative_mode(self, mode: str) -> Dict[str, object]:
+        generation = self.project_generation
+        changed = self.roll_negative_service.set_mode(mode)
+        if changed:
+            self._rebuild_derived_pixels(generation)
+            log_status(
+                LOGGER, "NKCOLOR_ROLL_NEGATIVE", "mode",
+                mode=mode, revision=self.roll_negative_service.status()["revision"],
+            )
+        return self.roll_negative_service.status(
+            eligible_images=len(self._roll_negative_paths())
+        )
+
+    def queue_roll_negative_measurement(self) -> Dict[str, object]:
+        generation = self.project_generation
+        paths = self._roll_negative_paths()
+        token = self.roll_negative_service.begin_measurement(len(paths))
+
+        def measure(_context) -> None:
+            if not self.roll_negative_service.mark_measuring(token):
+                return
+            started = time.perf_counter()
+            log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measuring", images=len(paths))
+            try:
+                calibration = self.roll_negative_service.measure(paths)
+                with self.capture_lock:
+                    if generation != self.project_generation:
+                        return
+                if not self.roll_negative_service.commit_measurement(token, calibration):
+                    return
+                self._rebuild_derived_pixels(generation)
+                log_status(
+                    LOGGER, "NKCOLOR_ROLL_NEGATIVE", "ready",
+                    images=calibration.frame_count,
+                    base_frames=list(calibration.base_frames),
+                    factors=json.dumps(
+                        {k: [round(v, 4) for v in f] for k, f in calibration.factors.items()}
+                    ),
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                )
+            except Exception as error:
+                self.roll_negative_service.fail_measurement(token, error)
+                log_status(
+                    LOGGER, "NKCOLOR_ROLL_NEGATIVE", "failed", level=logging.ERROR,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                    error=str(error),
+                )
+                raise
+
+        self.work_queue.submit(
+            "Measure roll film base and slope",
+            WorkPriority.VISIBLE,
+            measure,
+            category="image",
+            key=f"roll-negative:{generation}:{token}",
+        )
+        return self.roll_negative_service.status(eligible_images=len(paths))
+
+    def _roll_analysis_paths(self) -> List[Path]:
+        # Every Nikon negative on the roll: the pre-calibration domain needs
+        # each frame's Nikon reference density.
+        with self.capture_lock:
+            return [
+                Path(item["path"])
+                for item in self.captures.values()
+                if not item.get("hidden")
+                and not item.get("preview")
+                and item.get("process") == "negative"
+                and item.get("nikon_available")
+                and Path(item["path"]).is_file()
+            ]
+
+    def _roll_analysis_capture_ids(self) -> Dict[str, str]:
+        with self.capture_lock:
+            return {str(item["path"]): str(capture_id) for capture_id, item in self.captures.items()}
+
+    def roll_analysis_status(self) -> Dict[str, object]:
+        paths = self._roll_analysis_paths()
+        status = self.roll_analysis_service.status(paths)
+        ids = self._roll_analysis_capture_ids()
+        status["frames"] = [
+            {"capture_id": ids[frame.pop("path")], **frame}
+            for frame in status["frames"] if frame["path"] in ids
+        ]
+        status["test_charts"] = [
+            {"capture_id": ids[chart.pop("path")], **chart}
+            for chart in self.chart_mark_service.status(paths) if chart["path"] in ids
+        ]
+        status["chart_greys"] = self.chart_mark_service.grey_count(paths)
+        status["grey_line"] = self.roll_negative_service.grey_line_status()
+        return status
+
+    def _roll_analysis_editor(self, path: Path):
+        return NikonEditSession(path, cache_root=self._packed_cache_root(path))
+
+    def _queue_roll_analysis_task(
+        self, task: str, label: str, paths, work, *, from_charts: bool = False,
+    ) -> Dict[str, object]:
+        generation = self.project_generation
+        token = self.roll_analysis_service.begin(task, len(paths), from_charts=from_charts)
+
+        def run(_context) -> None:
+            if not self.roll_analysis_service.mark_running(token):
+                return
+            started = time.perf_counter()
+            log_status(LOGGER, "NKCOLOR_ROLL_ANALYSIS", "running", task=task, images=len(paths))
+            try:
+                work(token, generation)
+                log_status(
+                    LOGGER, "NKCOLOR_ROLL_ANALYSIS", "ready", task=task, images=len(paths),
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                )
+            except Exception as error:
+                self.roll_analysis_service.fail(token, error)
+                log_status(
+                    LOGGER, "NKCOLOR_ROLL_ANALYSIS", "failed", level=logging.ERROR, task=task,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                    error=str(error),
+                )
+                raise
+
+        self.work_queue.submit(
+            label, WorkPriority.VISIBLE, run, category="image",
+            key=f"roll-analysis:{task}:{generation}:{token}",
+        )
+        return self.roll_analysis_status()
+
+    def queue_roll_analysis(self) -> Dict[str, object]:
+        """Collect the roll data that every automatic step uses."""
+        paths = self._roll_analysis_paths()
+
+        def work(token: int, generation: int) -> None:
+            frames, samples, charts = self.roll_analysis_service.collect(
+                paths, open_editor=self._roll_analysis_editor
+            )
+            with self.capture_lock:
+                if generation != self.project_generation:
+                    return
+            self.roll_analysis_service.commit_collection(token, frames, samples, charts)
+
+        return self._queue_roll_analysis_task("collect", "Analyze roll", paths, work)
+
+    def queue_roll_neutralize(self) -> Dict[str, object]:
+        """Find the roll's grey scale: from its test charts when it has them,
+        otherwise from its daylight frames (user direction, 2026-10-30)."""
+        eligible = self._roll_analysis_paths()
+        if self.chart_mark_service.grey_count(eligible) >= 2:
+            return self._queue_chart_neutralize(eligible)
+        frames = self.roll_analysis_service.daylight_frames(eligible)
+
+        def work(token: int, generation: int) -> None:
+            shared = self.shared_state_service.snapshot().state or {}
+            result = self.roll_analysis_service.neutralize(
+                frames, self.project_density_bounds(),
+                open_editor=self._roll_analysis_editor,
+                precalibration=shared.get("pre_calibration", {}),
+            )
+            with self.capture_lock:
+                if generation != self.project_generation:
+                    return
+            self.roll_analysis_service.commit_neutralize(token, result)
+
+        return self._queue_roll_analysis_task(
+            "neutralize", "Auto neutralize roll", [path for path, _r, _s in frames], work
+        )
+
+    def _roll_analysis_capture_path(self, capture_id: str) -> Path:
+        with self.capture_lock:
+            item = self.captures.get(str(capture_id))
+            if item is None:
+                raise ValueError("unknown image")
+            return Path(item["path"])
+
+    #: How long the test chart chain waits for a film base measurement under way.
+    CHART_BASE_WAIT_SECONDS = 300.0
+
+    def _chart_roll_base(self, generation: int):
+        """The roll film base for the test chart neutralize.
+
+        A new roll measures its film base on its own task; the chain can
+        reach this step first (seen 2026-10-30: the base was ready 0.3 s
+        later). Wait for a measurement under way; when none has run, measure
+        the base here. None when the roll changed meanwhile.
+        """
+        deadline = time.monotonic() + self.CHART_BASE_WAIT_SECONDS
+        while True:
+            base = self.roll_negative_service.base()
+            if base is not None:
+                return base
+            state = self.roll_negative_service.status()["state"]
+            if state not in ("queued", "measuring"):
+                break
+            if time.monotonic() > deadline:
+                raise ValueError("the roll film base is not measured yet")
+            time.sleep(0.1)
+        paths = self._roll_analysis_paths()
+        token = self.roll_negative_service.begin_measurement(len(paths))
+        if not self.roll_negative_service.mark_measuring(token):
+            raise ValueError("the roll film base is not measured yet")
+        try:
+            calibration = self.roll_negative_service.measure(paths)
+        except Exception as error:
+            self.roll_negative_service.fail_measurement(token, error)
+            raise
+        with self.capture_lock:
+            if generation != self.project_generation:
+                return None
+        self.roll_negative_service.commit_measurement(token, calibration)
+        return self.roll_negative_service.base()
+
+    def queue_test_chart_neutralize(self) -> Dict[str, object]:
+        """The test chart chain (user report, 2026-10-30: the charts could be
+        marked but nothing used them): analyze the roll when its analysis is
+        missing or out of date, then neutralize from the test charts. One
+        task, so the status polling follows both steps."""
+        eligible = self._roll_analysis_paths()
+        if self.chart_mark_service.grey_count(eligible) < 2:
+            raise ValueError("mark at least two grey patches")
+        analyzed = self.roll_analysis_service.status(eligible)["analyzed"]
+        return self._queue_chart_neutralize(eligible, collect=not analyzed)
+
+    def _queue_chart_neutralize(self, eligible: List[Path], *, collect: bool = False) -> Dict[str, object]:
+        charts = self.chart_mark_service.status(eligible)
+
+        def work(token: int, generation: int) -> None:
+            if collect:
+                frames, samples, chart_images = self.roll_analysis_service.collect(
+                    eligible, open_editor=self._roll_analysis_editor
+                )
+                with self.capture_lock:
+                    if generation != self.project_generation:
+                        return
+                if not self.roll_analysis_service.commit_collection(
+                    token, frames, samples, chart_images, then="neutralize"
+                ):
+                    return
+            shared = self.shared_state_service.snapshot().state or {}
+            light = str(shared.get("pre_calibration", {}).get("light", "tungsten"))
+            base = self._chart_roll_base(generation)
+            if base is None:
+                return
+            measured = self.chart_mark_service.grey_above_base(
+                eligible, open_editor=self._roll_analysis_editor, light=light, base=base
+            )
+            # The shadows below the chart's black patch follow the roll's own
+            # population, from frames in the charts' light (user report, 2026-10-30)
+            frames = self.roll_analysis_service.frames_with_light(
+                eligible,
+                self.roll_analysis_service.chart_light(eligible, [c["path"] for c in charts]),
+            )
+            population = self.roll_analysis_service.population_path(
+                frames, open_editor=self._roll_analysis_editor, light=light, base=base
+            )
+            result, path = self.roll_analysis_service.neutralize_from_charts(
+                measured, light=light,
+                chart_frames=sum(any(p["kind"] == "grey" for p in c["patches"]) for c in charts),
+                population=population,
+            )
+            with self.capture_lock:
+                if generation != self.project_generation:
+                    return
+            self.roll_negative_service.set_grey_line(path, result)
+            # Rebuild before the result shows, so the browser asks for new renders
+            self._rebuild_derived_pixels(generation)
+            self.roll_analysis_service.commit_neutralize(token, result)
+
+        if collect:
+            return self._queue_roll_analysis_task(
+                "collect", "Analyze roll, then neutralize from test charts",
+                eligible, work, from_charts=True,
+            )
+        return self._queue_roll_analysis_task(
+            "neutralize", "Auto neutralize roll from test charts",
+            [Path(chart["path"]) for chart in charts], work, from_charts=True,
+        )
+
+    def set_test_chart(self, capture_id: str, corners, patches, rect_transform=None) -> Dict[str, object]:
+        """Save one frame's test chart marks and measure its patches."""
+        self.chart_mark_service.set_chart(
+            self._roll_analysis_capture_path(capture_id), corners, patches,
+            open_editor=self._roll_analysis_editor,
+            rect_transform=None if rect_transform is None else np.asarray(rect_transform, dtype=np.float64),
+        )
+        return self.roll_analysis_status()
+
+    def test_chart_image(self, capture_id: str, view: str = "frame") -> bytes:
+        """The frame's Nikon render, large, for marking its test chart.
+
+        ``view`` "chart" crops and straightens the chart from its saved
+        corners (user direction, 2026-10-30), at the chart's own resolution
+        within ``test_chart.VIEW_MIN`` and ``VIEW_MAX`` on the long side.
+        """
+        path = self._roll_analysis_capture_path(capture_id)
+        chart = self.chart_mark_service.chart(path) if view == "chart" else None
+        if view == "chart" and not (chart and chart.get("corners")):
+            raise ValueError("mark the 4 corners of the chart first")
+        shared = self.shared_state_service.snapshot().state or {}
+        precalibration = shared.get("pre_calibration", {})
+        settings = EditSettings.from_mapping({
+            "cms": False, "light": str(precalibration.get("light", "tungsten")),
+            "matrix": precalibration.get("matrix", np.eye(3).tolist()),
+        })
+        editor = self._roll_analysis_editor(path)
+        rendered, _metadata = editor.render_post_cms(settings, quality="editor")
+        image = np.round(np.asarray(rendered)[..., :3] / 257.0).astype(np.uint8)
+        if chart is not None:
+            height, width = image.shape[:2]
+            image = test_chart.warp_view(
+                image, np.asarray(chart["transform"], dtype=np.float64),
+                test_chart.view_size(chart["corners"], width, height),
+            )
+        return encode_jpeg(image, quality=90)
+
+    def set_grey_line_on(self, on: bool) -> Dict[str, object]:
+        """Switch the roll's test chart grey line on or off."""
+        generation = self.project_generation
+        if self.roll_negative_service.set_grey_line_on(on):
+            self._rebuild_derived_pixels(generation)
+            log_status(LOGGER, "NKCOLOR_GREY_LINE", "switched", on=bool(on))
+        return self.roll_analysis_status()
+
+    def set_roll_frame_light(self, capture_id: str, light: str) -> Dict[str, object]:
+        self.roll_analysis_service.set_light(self._roll_analysis_capture_path(capture_id), light)
+        return self.roll_analysis_status()
+
+    def roll_chart_image(self, capture_id: str) -> bytes:
+        """The Nikon render behind one frame's chart targets, as a JPEG."""
+        shared = self.shared_state_service.snapshot().state or {}
+        picture = self.roll_analysis_service.chart_picture(
+            self._roll_analysis_capture_path(capture_id),
+            open_editor=self._roll_analysis_editor,
+            precalibration=shared.get("pre_calibration", {}),
+        )
+        return encode_jpeg(picture, quality=88)
+
+    def set_roll_frame_chart(self, capture_id: str, chart: bool) -> Dict[str, object]:
+        self.roll_analysis_service.set_chart(self._roll_analysis_capture_path(capture_id), chart)
+        return self.roll_analysis_status()
+
+    def _item_density_bounds(self, item: Dict[str, object]) -> np.ndarray:
+        """Measure representative scan pixels for the shared density axis."""
+        image_path = Path(item["image"])
+        try:
+            source = np.asarray(tifffile.memmap(image_path, mode="r"))
+        except (OSError, ValueError):
+            source = np.asarray(tifffile.imread(image_path))
+        if source.ndim != 3 or source.shape[2] < 3 or not np.issubdtype(source.dtype, np.integer):
+            raise ValueError(f"{image_path} must contain integer RGB pixels")
+        source = source[..., :3]
+        height, width = source.shape[:2]
+        step = max(1, int(np.ceil(np.sqrt((height * width) / 1_000_000.0))))
+        pixels = np.asarray(source[::step, ::step, :3])
+        dtype_max = float(np.iinfo(source.dtype).max)
+        scan_hash = str(item.get("scan_hash") or "")
+        manifest = None
+        if item.get("nikon_available"):
+            capture_path = Path(item["path"])
+            manifest = CaptureBundle.load(
+                capture_path,
+                verify=False,
+                cache_root=self._packed_cache_root(capture_path),
+            ).manifest
+            # Measure the scan as Nikon Scan's exposures would give it, as the
+            # Nikon editor does. The rescale is per pixel.
+            pixels = to_nikon_exposures(pixels, manifest)
+            if not scan_hash:
+                scan_hash = str(manifest["sha256"][manifest["scan"]["file"]])
+        if not scan_hash:
+            scan_hash = file_sha256(image_path)
+        crop_root = Path(item["metadata"]) / "nkcolor"
+        crop_record = CropRecord(crop_root)
+        autocrop = crop_record.load(image_path, scan_hash)
+        if autocrop is None:
+            autocrop = crop_record.load_or_detect(
+                image_path,
+                scan_hash,
+                source if manifest is None else to_nikon_exposures(source, manifest),
+            )
+        geometry = self._saved_geometry(item["id"])
+        crop_bounds = recovery_raw_bounds(geometry, autocrop.bounds, source.shape)
+        _full_bounds, reference = shared_relative_density_bounds(
+            pixels, source_max=dtype_max
+        )
+        bounds, _reference = shared_relative_density_bounds(
+            crop_normalized(pixels, crop_bounds),
+            source_max=dtype_max,
+            reference=reference,
+        )
+        return bounds
+
+    def _saved_geometry(self, capture_id: str) -> Dict[str, object]:
+        state = self.shared_state_service.snapshot().state
+        frame_edits = state.get("frame_edits", {})
+        edit = frame_edits.get(f"capture:{capture_id}", {}) if isinstance(frame_edits, Mapping) else {}
+        geometry = edit.get("geometry", {}) if isinstance(edit, Mapping) else {}
+        return dict(geometry) if isinstance(geometry, Mapping) else {}
+
+    @staticmethod
+    def _crop_geometry_map(state: Dict[str, object]) -> Dict[str, object]:
+        frame_edits = state.get("frame_edits", {})
+        if not isinstance(frame_edits, dict):
+            return {}
+        return {
+            key[len("capture:"):]: edit.get("geometry", {})
+            for key, edit in frame_edits.items()
+            if key.startswith("capture:")
+            and isinstance(edit, dict)
+            and isinstance(edit.get("geometry"), dict)
+        }
+
+    def _refresh_crop_density_bounds(self, capture_ids) -> None:
+        changed = [str(value) for value in capture_ids]
+        if not changed:
+            return
+        self.editor_service.invalidate_density_bounds()
+        with self.capture_lock:
+            for capture_id in changed:
+                item = self.captures.get(capture_id)
+                if item is not None:
+                    item["density_bounds"] = None
+            active_id = self.active_capture_id
+        for capture_id in changed:
+            with self.capture_lock:
+                if capture_id not in self.captures:
+                    continue
+            context = self._prepare_capture_context(capture_id)
+            editor = context["editor"]
+            autocrop = context["autocrop"]
+            crop_bounds = recovery_raw_bounds(
+                self._saved_geometry(capture_id),
+                autocrop.bounds,
+                editor.full_source_shape,
+            )
+            bounds = editor.density_bounds_for_crop(crop_bounds, self._density_light())
+            with context["histogram_cache"]["lock"]:
+                context["histogram_cache"]["values"].clear()
+            with self.capture_lock:
+                item = self.captures.get(capture_id)
+                if item is not None:
+                    item["density_bounds"] = bounds.tolist()
+        self.editor_service.invalidate_density_bounds()
+        self._prepared_density_bounds()
+
+    def project_density_bounds(self) -> np.ndarray:
+        """Return one per-channel density range for all negative images."""
+        def build() -> np.ndarray:
+            with self.capture_lock:
+                items = [
+                    dict(item) for item in self.captures.values()
+                    if not item.get("hidden")
+                    and item.get("process") == "negative"
+                    and item.get("process") != "unreadable"
+                ]
+                active_id = self.active_capture_id
+                active_editor = self.editor
+                active_autocrop = self.autocrop
+            ranges = []
+            for item in items:
+                prepared_bounds = item.get("density_bounds")
+                if prepared_bounds is not None:
+                    ranges.append(
+                        np.asarray(prepared_bounds, dtype=np.float32).reshape(3, 2)
+                    )
+                elif (
+                    item["id"] == active_id
+                    and active_editor is not None
+                    and active_autocrop is not None
+                ):
+                    crop_bounds = recovery_raw_bounds(
+                        self._saved_geometry(str(item["id"])),
+                        active_autocrop.bounds,
+                        active_editor.full_source_shape,
+                    )
+                    ranges.append(
+                        active_editor.density_bounds_for_crop(crop_bounds, self._density_light())
+                    )
+                else:
+                    ranges.append(self._item_density_bounds(item))
+            if not ranges:
+                crop_bounds = (
+                    recovery_raw_bounds(
+                        self._saved_geometry(str(active_id)),
+                        active_autocrop.bounds,
+                        active_editor.full_source_shape,
+                    )
+                    if active_editor is not None
+                    and active_autocrop is not None
+                    and active_id is not None
+                    else None
+                )
+                ranges = [
+                    active_editor.density_bounds_for_crop(crop_bounds, self._density_light())
+                    if crop_bounds is not None
+                    else np.asarray(((0.0, 1.0),) * 3, dtype=np.float32)
+                ]
+            stacked = np.stack(ranges)
+            bounds = np.column_stack((stacked[:, :, 0].min(axis=0), stacked[:, :, 1].max(axis=0)))
+            bounds[:, 1] = np.maximum(bounds[:, 1], bounds[:, 0] + 1e-6)
+            return bounds.astype(np.float32)
+
+        return self.editor_service.get_or_build_density_bounds(build)
+
+    def _prepared_density_bounds(self) -> Optional[np.ndarray]:
+        """Build the shared range when every negative image is prepared."""
+        with self.capture_lock:
+            items = [
+                item for item in self.captures.values()
+                if not item.get("hidden") and item.get("process") == "negative"
+            ]
+            if not items or any(item.get("density_bounds") is None for item in items):
+                return None
+            stacked = np.stack(
+                [np.asarray(item["density_bounds"], dtype=np.float32).reshape(3, 2) for item in items]
+            )
+            bounds = np.column_stack(
+                (stacked[:, :, 0].min(axis=0), stacked[:, :, 1].max(axis=0))
+            ).astype(np.float32)
+            bounds[:, 1] = np.maximum(bounds[:, 1], bounds[:, 0] + 1e-6)
+        self.editor_service.set_density_bounds(bounds)
+        return bounds.copy()
+
+    def _publish_project_density_ready(self, generation: int) -> None:
+        """Invalidate thumbnail URLs once when the shared range becomes complete."""
+        bounds = self._prepared_density_bounds()
+        if bounds is None:
+            return
+        with self.capture_lock:
+            if generation != self.project_generation:
+                return
+            if not self.editor_service.mark_density_published(generation):
+                return
+            self.thumbnail_service.clear()
+            for item in self.captures.values():
+                if item.get("prepared") and not item.get("hidden"):
+                    item["thumbnail_final"] = False
+                    item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
+
+    def _density_light(self) -> str:
+        """The shared light: the density axis shows the negative in this light."""
+        edit = (self.shared_state_service.snapshot().state or {}).get("edit", {})
+        light = edit.get("light", "tungsten") if isinstance(edit, Mapping) else "tungsten"
+        return "sunlight" if light == "sunlight" else "tungsten"
+
+    def current_histograms(self, wait_for_project: bool = True) -> Dict[str, object]:
+        """Measure only the open frame while using the folder-wide density axis."""
+        with self.capture_lock:
+            editor = self.editor
+            capture_id = self.active_capture_id
+            histogram_cache = self.histogram_cache
+            autocrop = self.autocrop
+        if editor is None or capture_id is None:
+            raise RuntimeError("no capture is open")
+        bounds = self._prepared_density_bounds()
+        if bounds is None:
+            if not wait_for_project:
+                return {"capture_id": capture_id, "pending": True}
+            bounds = self.project_density_bounds()
+        crop_bounds = recovery_raw_bounds(
+            self._saved_geometry(capture_id), autocrop.bounds, editor.full_source_shape
+        )
+        light = self._density_light()
+        cache_key = np.asarray(bounds, dtype=np.float32).tobytes() + np.asarray(
+            crop_bounds, dtype=np.float32
+        ).tobytes() + light.encode("utf-8")
+        if histogram_cache is None:
+            payload = editor.histograms(density_bounds=bounds, crop_bounds=crop_bounds, light=light)
+        else:
+            with histogram_cache["lock"]:
+                payload = histogram_cache["values"].get(cache_key)
+                if payload is None:
+                    payload = editor.histograms(density_bounds=bounds, crop_bounds=crop_bounds, light=light)
+                    histogram_cache["values"][cache_key] = payload
+        result = dict(payload)
+        result["capture_id"] = capture_id
+        return result
+
+    def current_analysis_image(self) -> tuple[bytes, Dict[str, object]]:
+        """Return the captured Nikon meter image and its original rectangle."""
+        with self.capture_lock:
+            editor = self.editor
+            capture_id = self.active_capture_id
+        if not isinstance(editor, NikonEditSession) or capture_id is None:
+            raise RuntimeError("the open image has no Nikon analysis capture")
+        height, width = editor.meter_pixels.shape[:2]
+        return encode_jpeg(display_negative(editor.meter_pixels), quality=90), {
+            "capture_id": capture_id,
+            "shape": [height, width],
+            "default_rect": list(editor.default_analysis_rectangle()),
+        }
+
+    def current_pixel_probe(self, payload: Dict[str, object]) -> Dict[str, object]:
+        """Read one scan point without starting an image render."""
+        with self.capture_lock:
+            editor = self.editor
+            autocrop = self.autocrop
+            capture_id = self.active_capture_id
+        if editor is None or autocrop is None or capture_id is None:
+            raise RuntimeError("no capture is open")
+        bounds = np.asarray(payload.get("density_bounds"), dtype=np.float32).reshape(3, 2)
+        geometry = payload.get("geometry")
+        if not isinstance(geometry, dict):
+            raise ValueError("geometry is required")
+        raw_x, raw_y = displayed_point_to_raw(
+            payload.get("point"), geometry, autocrop.bounds, editor.full_source_shape
+        )
+        return {
+            "capture_id": capture_id,
+            "density": editor.density_at(raw_x, raw_y, bounds, self._density_light()),
+        }
+
+    def scanner_strip_thumbnail(self) -> Optional[bytes]:
+        """Encode one bounded strip image for instant browser-side frame positioning."""
+        return self.scan_service.strip_thumbnail()
+
+    def delete_capture(self, capture_id: str) -> Dict[str, object]:
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None:
+                raise ValueError("unknown scan")
+            if item.get("preview"):
+                raise ValueError("scanner previews disappear when the strip is ejected")
+            if self.project is None:
+                raise ValueError("open the scan folder before deleting a scan")
+            data_folder = getattr(self, "library", self.project.sidecar)
+            trash = data_folder / "trash" / f"{int(time.time())}-{capture_id}"
+            trash.mkdir(parents=True, exist_ok=False)
+            image = Path(item["image"]).resolve()
+            metadata = Path(item.get("metadata") or self.project.metadata_for(image)).resolve()
+            project_root = self.project.root.resolve()
+            if image.parent != project_root:
+                raise ValueError("the scan is outside the open folder")
+            shutil.move(str(image), str(trash / image.name))
+            if metadata.exists() and metadata.parent == self.project.sidecar.resolve():
+                shutil.move(str(metadata), str(trash / "metadata"))
+            self.captures.pop(capture_id, None)
+            if hasattr(self, "persisted_image_signatures"):
+                self.persisted_image_signatures.pop(capture_id, None)
+            if hasattr(self, "editor_service"):
+                self.editor_service.remove_context(capture_id)
+                self.editor_service.invalidate_density_bounds()
+            if self.active_capture_id == capture_id:
+                self.active_capture_id = None
+        return {
+            "deleted": capture_id,
+            "recoverable_from": str(trash),
+            "active_capture_id": self.active_capture_id,
+            "library": self.library_items(),
+        }
+
+    def export_images(
+        self,
+        data: Dict[str, object],
+        work_context: Optional[WorkContext] = None,
+    ) -> Dict[str, object]:
+        """Render selected captures at full precision and write final files."""
+        started = time.perf_counter()
+        export_id = uuid.uuid4().hex[:12]
+        requested_items = data.get("items", [])
+        log_status(
+            LOGGER,
+            "NKCOLOR_EXPORT",
+            "start",
+            export_id=export_id,
+            images=len(requested_items) if isinstance(requested_items, list) else 0,
+            format=data.get("format"),
+            bit_depth=data.get("bit_depth"),
+        )
+
+        def render_item(requested_item, bit_depth, progress):
+            profile = progress.export_profile
+            stage_started = time.perf_counter()
+            capture_id = str(requested_item.get("id", ""))
+            with self.capture_lock:
+                source_item = self.captures.get(capture_id)
+                if source_item is None or source_item.get("hidden"):
+                    raise ValueError("an export image is no longer available")
+                item = dict(source_item)
+            if item.get("process") == "unreadable":
+                raise ValueError(str(item.get("warning") or "the TIFF cannot be read"))
+            profile.add("item_lookup", (time.perf_counter() - stage_started) * 1000.0)
+
+            image_path = Path(item["image"])
+            capture_path = Path(item["path"])
+            stage_started = time.perf_counter()
+            if item.get("nikon_available"):
+                editor = NikonEditSession(
+                    capture_path,
+                    cache_root=self._packed_cache_root(capture_path),
+                    roll_conversion=self._roll_conversion_for_item(item),
+                )
+                profile.add("editor_open", (time.perf_counter() - stage_started) * 1000.0)
+                scan = editor.bundle.manifest["scan"]
+                scan_hash = editor.bundle.manifest["sha256"][scan["file"]]
+            else:
+                editor = FileEditSession(
+                    image_path,
+                    str(item["process"]),
+                )
+                profile.add("editor_open", (time.perf_counter() - stage_started) * 1000.0)
+                stage_started = time.perf_counter()
+                scan_hash = file_sha256(image_path)
+                profile.add("source_hash", (time.perf_counter() - stage_started) * 1000.0)
+            stage_started = time.perf_counter()
+            crop_root = Path(item["metadata"]) / "nkcolor"
+            detected = CropRecord(crop_root).load_or_detect(
+                image_path, scan_hash, editor.full_source
+            ).bounds
+            profile.add("crop_analysis", (time.perf_counter() - stage_started) * 1000.0)
+
+            payload = requested_item.get("edit", {})
+            payload = dict(payload) if isinstance(payload, dict) else {}
+            if not editor.cms_supported:
+                payload["cms"] = False
+            output = render_export_pixels(
+                editor,
+                payload,
+                detected,
+                bit_depth,
+                progress=progress,
+                profile=profile,
+            )
+            return output, item, image_path
+
+        project_root = None if self.project is None else self.project.root
+        try:
+            result = self.export_service.export(
+                data,
+                project_root=project_root,
+                render_item=render_item,
+                work_context=work_context,
+                export_id=export_id,
+            )
+        except Exception as error:
+            log_status(
+                LOGGER,
+                "NKCOLOR_EXPORT",
+                "failed",
+                level=logging.ERROR,
+                export_id=export_id,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                error=str(error),
+            )
+            raise
+        log_status(
+            LOGGER, "NKCOLOR_EXPORT", "done",
+            export_id=export_id,
+            files=len(result.get("files", [])) if isinstance(result, Mapping) else None,
+            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        )
+        return result
+
+    def start_scan(self, options: Dict[str, object]) -> Dict[str, object]:
+        options = dict(options)
+        frame_table_items = list(options.pop("frame_table_items", []))
+        frame_rects = [
+            {"frame": int(item["frame"]), "rect": list(item["rect"])}
+            for item in frame_table_items
+            if isinstance(item.get("rect"), (list, tuple)) and len(item["rect"]) == 4
+        ]
+        if frame_rects:
+            options["frame_rects"] = frame_rects
+            options["base_density"] = frame_table_base_density(frame_table_items)
+        requested = str(options.get("scan_folder", "")).strip()
+        destination = self._scan_destination(requested)
+        frame_items = [dict(item) for item in options.get("frame_items", [])]
+        conflicts = self.scan_name_conflicts({**options, "frame_items": frame_items})
+        if conflicts and not bool(options.get("overwrite_existing", False)):
+            raise ScanNameConflict(conflicts)
+        destination.mkdir(parents=True, exist_ok=True)
+        if self.project is None or self.project.root != destination:
+            self.open_project(destination, select_first=False, as_scan_folder=True)
+        replacement_ids = set()
+        overwritten_ids = set()
+        conflict_paths = {Path(path).resolve() for path in conflicts}
+        for position, record in self._scan_replacements(
+            destination, options, frame_items
+        ).items():
+            frame_items[position]["_replacement"] = record
+            replacement_ids.add(record["capture_id"])
+        with self.capture_lock:
+            if bool(options.get("overwrite_existing", False)):
+                overwritten_ids.update(
+                    capture_id
+                    for capture_id, existing in self.captures.items()
+                    if Path(existing["image"]).resolve() in conflict_paths
+                )
+        with self.capture_lock:
+            if self.active_capture_id in replacement_ids | overwritten_ids:
+                self._clear_active_capture_locked(self.active_capture_id)
+        for capture_id in replacement_ids | overwritten_ids:
+            self.editor_service.remove_context(capture_id)
+        options["frame_items"] = frame_items
+        options["scan_folder"] = str(destination)
+        return self.scan_service.queue_scan(options)
+
+    def browse_folders(self, requested: str = "") -> Dict[str, object]:
+        current = Path(requested).expanduser() if requested else (
+            self.project.root if self.project else Path.home()
+        )
+        current = current.resolve()
+        if current.is_file():
+            current = current.parent
+        while not current.is_dir() and current.parent != current:
+            current = current.parent
+        if not current.is_dir():
+            raise NotADirectoryError(current)
+        folders = []
+        for child in sorted(current.iterdir(), key=lambda path: path.name.lower()):
+            try:
+                if child.is_dir() and child.name != "metadata":
+                    folders.append({"name": child.name, "path": str(child.resolve())})
+            except OSError:
+                continue
+        parent = current.parent
+        breadcrumbs = []
+        cursor = current
+        while True:
+            breadcrumbs.append({
+                "name": cursor.name or cursor.anchor or str(cursor),
+                "path": str(cursor),
+            })
+            if cursor.parent == cursor:
+                break
+            cursor = cursor.parent
+        breadcrumbs.reverse()
+
+        places = []
+        seen = set()
+
+        def add_place(name: str, path: Path) -> None:
+            try:
+                resolved = path.expanduser().resolve()
+                available = resolved.is_dir()
+            except OSError:
+                return
+            key = os.path.normcase(str(resolved))
+            if key in seen or not available:
+                return
+            seen.add(key)
+            places.append({"name": name, "path": str(resolved)})
+
+        home = Path.home()
+        add_place("Home", home)
+        if self.project is not None:
+            add_place("Current project", self.project.root)
+        for name in ("Desktop", "Documents", "Downloads", "Pictures"):
+            add_place(name, home / name)
+        if os.name == "nt":
+            for code in range(ord("A"), ord("Z") + 1):
+                drive = Path(f"{chr(code)}:\\")
+                add_place(f"{chr(code)}:", drive)
+        else:
+            add_place("Computer", Path("/"))
+            volumes = Path("/Volumes")
+            if volumes.is_dir():
+                for volume in sorted(volumes.iterdir(), key=lambda path: path.name.lower()):
+                    add_place(volume.name, volume)
+        return {
+            "path": str(current),
+            "parent": None if parent == current else str(parent),
+            "folders": folders,
+            "breadcrumbs": breadcrumbs,
+            "places": places,
+            "writable": os.access(current, os.W_OK),
+        }
+
+    def create_folder(self, parent: str, name: str) -> Dict[str, object]:
+        clean = str(name).strip()
+        if not clean or clean in (".", "..") or "/" in clean or "\\" in clean:
+            raise ValueError("enter one folder name")
+        root = Path(parent).expanduser().resolve()
+        if not root.is_dir():
+            raise NotADirectoryError(root)
+        target = root / clean
+        target.mkdir()
+        return self.browse_folders(str(target))
+
+    def _prepare_lock(self, capture_id: str) -> threading.Lock:
+        return self.editor_service.prepare_lock(capture_id)
+
+    def _editor_payload_for_item(self, item: Dict[str, object]) -> Dict[str, object]:
+        saved = self.shared_state_service.snapshot().to_mapping()["state"]
+        edit_key = f"capture:{item['id']}"
+        frame_edits = saved.get("frame_edits", {})
+        payload = dict(frame_edits.get(edit_key, {})) if isinstance(frame_edits, dict) else {}
+        if item.get("frame_rotation") is not None:
+            geometry = dict(payload.get("geometry", {}))
+            geometry.setdefault("quarter_turns", scanner_quarter_turns(item["frame_rotation"]))
+            payload["geometry"] = geometry
+        shared_edit = saved.get("edit", {})
+        if isinstance(shared_edit, dict):
+            for key in ("curves", "matrix", "light"):
+                if key in shared_edit:
+                    payload[key] = shared_edit[key]
+        bounds = self._prepared_density_bounds()
+        if bounds is None and item.get("density_bounds") is not None:
+            bounds = np.asarray(item["density_bounds"], dtype=np.float32).reshape(3, 2)
+        if bounds is not None:
+            payload["density_bounds"] = bounds.tolist()
+        preferences = saved.get("preferences", {})
+        if isinstance(preferences, dict):
+            payload["edit_preview_pixels"] = _bounded_int(
+                preferences.get("editPreviewPixels"), 1800, 280, 2400
+            )
+        if not item.get("nikon_available"):
+            payload["cms"] = False
+        else:
+            if item.get("process") == "negative":
+                payload["_roll_conversion"] = self.roll_negative_service.fingerprint()
+            capture = Path(str(item["path"]))
+            if capture.is_file():
+                stat = capture.stat()
+                payload["_capture_revision"] = f"{stat.st_size}:{stat.st_mtime_ns}"
+            else:
+                manifest = capture / "manifest.json"
+                if manifest.is_file():
+                    payload["_capture_revision"] = file_sha256(manifest)
+        return payload
+
+    def _restore_prepared_renders(
+        self,
+        item: Dict[str, object],
+        context: Dict[str, object],
+    ) -> None:
+        payload = self._editor_payload_for_item(item)
+        source = Path(item["image"])
+        cache = context["editor_preview_cache"]
+        prepared_store, prepared_key = self._prepared_store_for(item)
+        for apply_output in (False, True):
+            if cache.has(payload, apply_output):
+                continue
+            prepared = prepared_store.load_render(prepared_key, source, payload, apply_output)
+            if prepared is not None:
+                image, metadata = prepared
+                cache.prime(payload, apply_output, image, metadata)
+
+    def _prepare_capture_context(
+        self,
+        capture_id: str,
+        generation: Optional[int] = None,
+        *,
+        prepared_editor=None,
+        operation_id: str = "",
+    ) -> Dict[str, object]:
+        if generation is None:
+            generation = self.project_generation
+        if generation != self.project_generation:
+            raise StaleProjectError("the project changed before image preparation")
+        cached = self.editor_service.get_context(capture_id)
+        if cached is not None:
+            if operation_id:
+                log_status(
+                    LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
+                    operation_id=operation_id, capture_id=capture_id, cache_layer="memory",
+                )
+            return cached
+        with self._prepare_lock(capture_id):
+            cached = self.editor_service.get_context(capture_id)
+            if cached is not None:
+                if operation_id:
+                    log_status(
+                        LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
+                        operation_id=operation_id, capture_id=capture_id,
+                        cache_layer="memory-after-wait",
+                    )
+                return cached
+            started = time.perf_counter()
+            with self.capture_lock:
+                if generation != self.project_generation:
+                    raise StaleProjectError("the project changed before image preparation")
+                source_item = self.captures.get(capture_id)
+                if source_item is None or source_item.get("hidden"):
+                    raise ValueError("unknown scan")
+                if source_item.get("process") == "unreadable":
+                    raise ValueError(str(source_item.get("warning") or "the TIFF cannot be read"))
+                item = dict(source_item)
+                active_id = self.active_capture_id
+                project = self.project
+                prepared_store, prepared_key = self._prepared_store_for(item)
+            image = Path(item["image"])
+            capture = Path(item["path"])
+            if operation_id:
+                log_status(
+                    LOGGER, "NKCOLOR_IMAGE_OPEN", "prepare-start",
+                    operation_id=operation_id, capture_id=capture_id,
+                    image=image.name, nikon=bool(item.get("nikon_available")),
+                )
+            prepared = prepared_store.load(prepared_key, image)
+            cache_layer = (
+                "scan-publication"
+                if prepared_editor is not None
+                else "disk" if prepared is not None else "source"
+            )
+            if prepared_editor is not None:
+                editor = prepared_editor
+                if isinstance(editor, NikonEditSession):
+                    editor.set_roll_conversion(self._roll_conversion_for_item(item))
+                scan_hash = str(item.get("scan_hash") or file_sha256(image))
+                layout = getattr(editor, "layout", None)
+                prepared = None
+            elif item.get("nikon_available"):
+                bundle = CaptureBundle.load(
+                    capture,
+                    verify=False,
+                    cache_root=self._packed_cache_root(capture),
+                )
+                frame_context = self.editor_service.get_or_create_nikon_context(
+                    capture_id,
+                    lambda: NikonFrameContext.from_capture(bundle, key=capture_id),
+                )
+                editor = NikonEditSession(
+                    capture,
+                    preview_sources=None if prepared is None else prepared.sources,
+                    preview_infrared_sources=(
+                        None if prepared is None else prepared.infrared_sources
+                    ),
+                    density_bounds=None if prepared is None else prepared.density_bounds,
+                    verify=False,
+                    cache_root=self._packed_cache_root(capture),
+                    bundle=bundle,
+                    frame_context=frame_context,
+                    roll_conversion=self._roll_conversion_for_item(item),
+                )
+                scan = editor.bundle.manifest["scan"]
+                scan_hash = str(editor.bundle.manifest["sha256"][scan["file"]])
+                layout = None
+            else:
+                editor = FileEditSession(
+                    image,
+                    str(item["process"]),
+                    preview_sources=None if prepared is None else prepared.sources,
+                    layout=None if prepared is None else prepared.layout,
+                    density_bounds=None if prepared is None else prepared.density_bounds,
+                )
+                scan_hash = str(item.get("scan_hash") or file_sha256(image))
+                layout = editor.layout
+            crop_root = Path(item["metadata"]) / "nkcolor"
+            crop_record = CropRecord(crop_root)
+            autocrop = crop_record.load(image, scan_hash)
+            if autocrop is None:
+                autocrop = crop_record.load_or_detect(image, scan_hash, editor.full_source)
+            density_crop = recovery_raw_bounds(
+                self._saved_geometry(capture_id),
+                autocrop.bounds,
+                editor.full_source_shape,
+            )
+            density_bounds = editor.density_bounds_for_crop(density_crop, self._density_light())
+            if prepared is not None:
+                prepared_store.update_density_bounds(prepared_key, image, density_bounds)
+            if prepared is None:
+                prepared = prepared_store.save(
+                    prepared_key,
+                    image,
+                    editor.sources,
+                    density_bounds,
+                    editor.full_source_shape,
+                    layout,
+                    infrared_sources=editor.infrared_sources,
+                )
+            if prepared_editor is not None:
+                editor.sources = dict(prepared.sources)
+                editor.infrared_sources = dict(prepared.infrared_sources)
+            editor.release_full_source()
+            context = {
+                "editor": editor,
+                "autocrop": autocrop,
+                "render_cache": RenderCache(editor, autocrop.bounds),
+                "editor_preview_cache": EditorPreviewCache(editor, autocrop.bounds),
+                "full_base_cache": FullBaseCache(
+                    editor,
+                    autocrop.bounds,
+                    progress=self.update_render_activity,
+                ),
+                "histogram_cache": {"lock": threading.Lock(), "values": {}},
+            }
+            context["crop_preview_cache"] = CropPreviewCache(
+                editor, context["full_base_cache"]
+            )
+            context["raw_preview_cache"] = RawPreviewCache(editor, image)
+            with self.capture_lock:
+                if generation != self.project_generation:
+                    raise StaleProjectError("the project changed during image preparation")
+                current = self.captures.get(capture_id)
+                if current is None or current.get("hidden"):
+                    raise ValueError("the scan is no longer available")
+                if Path(current["image"]) != Path(item["image"]):
+                    raise StaleProjectError("the scan changed during image preparation")
+                current["prepared"] = True
+                current["cache_ready"] = True
+                current["density_bounds"] = density_bounds.tolist()
+                current["scan_hash"] = scan_hash
+            self._prepared_density_bounds()
+            self._restore_prepared_renders(item, context)
+            self.editor_service.put_context(capture_id, context)
+            if operation_id:
+                log_status(
+                    LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
+                    operation_id=operation_id,
+                    capture_id=capture_id,
+                    cache_layer=cache_layer,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                    full_pixels_retained=editor._full_source is not None,
+                )
+            return context
+
+    def _warm_prepared_capture(
+        self, capture_id: str, generation: Optional[int] = None
+    ) -> None:
+        if generation is None:
+            generation = self.project_generation
+        context = self._prepare_capture_context(capture_id, generation)
+        final_bounds = self._prepared_density_bounds() is not None
+        with self.capture_lock:
+            if generation != self.project_generation:
+                raise StaleProjectError("the project changed during image cache work")
+            item = dict(self.captures[capture_id])
+        payload = self._editor_payload_for_item(item)
+        source = Path(item["image"])
+        cache = context["editor_preview_cache"]
+        prepared_store, prepared_key = self._prepared_store_for(item)
+        for apply_output in (False, True):
+            prepared = prepared_store.load_render(
+                prepared_key, source, payload, apply_output
+            )
+            if prepared is None:
+                image, metadata = cache.get(payload, apply_output=apply_output)
+                prepared_store.save_render(
+                    prepared_key,
+                    source,
+                    payload,
+                    apply_output,
+                    image,
+                    metadata,
+                )
+        self.capture_edited_thumbnail(capture_id, allow_unprepared=True)
+        with self.capture_lock:
+            if generation != self.project_generation:
+                raise StaleProjectError("the project changed during image cache work")
+            item = self.captures.get(capture_id)
+            if item is not None and not item.get("hidden"):
+                item["cache_ready"] = True
+                item["cache_error"] = None
+                item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
+                item["thumbnail_final"] = final_bounds
+
+    def _mark_capture_prepare_failure(
+        self,
+        capture_id: str,
+        error: BaseException,
+        generation: Optional[int] = None,
+    ) -> None:
+        """Publish a terminal image error instead of leaving a dead pending card."""
+        with self.capture_lock:
+            if generation is not None and generation != self.project_generation:
+                return
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden"):
+                return
+            item["process"] = "unreadable"
+            item["warning"] = f"Could not open this packed TIFF: {error}"
+            item["prepared"] = False
+            item["cache_ready"] = False
+            item["thumbnail_final"] = False
+
+    def _verify_project_item_safely(
+        self,
+        project: Project,
+        discovered: ProjectItem,
+        generation: int,
+    ) -> None:
+        """Verify a usable packed TIFF later and publish any integrity failure."""
+        try:
+            project.verify_item(discovered.image)
+        except Exception as error:
+            with self.capture_lock:
+                if generation != self.project_generation or self.project is not project:
+                    return
+                item = self.captures.get(discovered.id)
+                if (
+                    item is None
+                    or item.get("hidden")
+                    or str(item.get("scan_hash") or "") != str(discovered.scan_hash or "")
+                ):
+                    return
+                item["process"] = "unreadable"
+                item["warning"] = f"Packed TIFF integrity check failed: {error}"
+                item["prepared"] = False
+                item["cache_ready"] = False
+                item["thumbnail_final"] = False
+                self._clear_active_capture_locked(discovered.id)
+                self.editor_service.remove_context(discovered.id)
+                self.editor_service.invalidate_density_bounds()
+            LOGGER.exception("packed image integrity check failed path=%s", discovered.image)
+            raise
+
+    def _mark_capture_cache_failure(
+        self,
+        capture_id: str,
+        error: BaseException,
+        generation: Optional[int] = None,
+    ) -> None:
+        """Keep an openable image available when only its preview cache fails."""
+        with self.capture_lock:
+            if generation is not None and generation != self.project_generation:
+                return
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden"):
+                return
+            item["cache_ready"] = True
+            item["cache_error"] = f"Could not cache this image preview: {error}"
+            item["thumbnail_final"] = False
+
+    def _prepare_and_warm_capture_safely(
+        self, capture_id: str, generation: Optional[int] = None
+    ) -> None:
+        try:
+            self._prepare_capture_context(capture_id, generation)
+        except StaleProjectError:
+            return
+        except Exception as error:
+            self._mark_capture_prepare_failure(capture_id, error, generation)
+            LOGGER.exception("could not open packed image %s", capture_id)
+            raise
+        try:
+            self._prepared_density_bounds()
+            self._warm_prepared_capture(capture_id, generation)
+        except Exception as error:
+            self._mark_capture_cache_failure(capture_id, error, generation)
+            LOGGER.exception("could not cache packed image %s", capture_id)
+            raise
+
+    def _prepare_capture_safely(
+        self, capture_id: str, generation: Optional[int] = None
+    ) -> None:
+        """Prepare source, crop, and density data without rendering a thumbnail."""
+        try:
+            self._prepare_capture_context(capture_id, generation)
+        except StaleProjectError:
+            return
+        except Exception as error:
+            self._mark_capture_prepare_failure(capture_id, error, generation)
+            LOGGER.exception("could not open packed image %s", capture_id)
+            raise
+
+    def _warm_prepared_capture_safely(self, capture_id: str) -> None:
+        generation = self.project_generation
+        try:
+            self._warm_prepared_capture(capture_id, generation)
+        except Exception as error:
+            self._mark_capture_cache_failure(capture_id, error, generation)
+            LOGGER.exception("could not cache packed image %s", capture_id)
+            raise
+
+    def _schedule_project_preparation(self, generation: int) -> None:
+        with self.capture_lock:
+            items = [
+                (capture_id, str(item["name"]))
+                for capture_id, item in self.captures.items()
+                if not item.get("hidden") and item.get("process") != "unreadable"
+            ]
+        remaining = {capture_id for capture_id, _name in items}
+        remaining_lock = threading.Lock()
+
+        def prepare(capture_id: str) -> None:
+            try:
+                with self.capture_lock:
+                    if generation != self.project_generation:
+                        return
+                self._prepare_capture_safely(capture_id, generation)
+            finally:
+                with remaining_lock:
+                    remaining.discard(capture_id)
+                    complete = not remaining
+                if complete:
+                    self._publish_project_density_ready(generation)
+
+        for capture_id, name in items:
+            self.work_queue.submit(
+                f"Prepare {name}",
+                WorkPriority.BACKGROUND,
+                lambda _context, selected=capture_id: prepare(selected),
+                category="image-cache",
+                key=f"prepare-project:{generation}:{capture_id}",
+                group="background",
+            )
+
+    def open_capture(self, capture_id: str, operation_id: str = "") -> None:
+        started = time.perf_counter()
+        generation = self.project_generation
+        log_status(
+            LOGGER, "NKCOLOR_IMAGE_OPEN", "open-start",
+            operation_id=operation_id, capture_id=capture_id, generation=generation,
+        )
+        stage = "prepare"
+        try:
+            context = (
+                self._prepare_capture_context(
+                    capture_id, generation, operation_id=operation_id
+                )
+                if operation_id
+                else self._prepare_capture_context(capture_id, generation)
+            )
+            with self.capture_lock:
+                selected_item = dict(self.captures[capture_id])
+            stage = "restore-renders"
+            restore_started = time.perf_counter()
+            log_status(
+                LOGGER, "NKCOLOR_IMAGE_OPEN", "restore-start",
+                operation_id=operation_id, capture_id=capture_id,
+            )
+            self._restore_prepared_renders(selected_item, context)
+            log_status(
+                LOGGER, "NKCOLOR_IMAGE_OPEN", "restore-done",
+                operation_id=operation_id, capture_id=capture_id,
+                elapsed_ms=round((time.perf_counter() - restore_started) * 1000.0, 1),
+            )
+            stage = "activate"
+            with self.capture_lock:
+                self.project_service.select(capture_id, generation=generation)
+                self.editor_service.activate(capture_id, context)
+        except Exception as error:
+            log_status(
+                LOGGER, "NKCOLOR_IMAGE_OPEN", "failed", level=logging.ERROR,
+                operation_id=operation_id, capture_id=capture_id, failed_stage=stage,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                error=str(error),
+            )
+            raise
+        log_status(
+            LOGGER, "NKCOLOR_IMAGE_OPEN", "open-done",
+            operation_id=operation_id, capture_id=capture_id,
+            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        )
+
+    def capture_thumbnail(self, capture_id: str) -> bytes:
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None:
+                raise ValueError("unknown scan")
+            if item.get("thumbnail_bytes"):
+                return item["thumbnail_bytes"]
+            thumbnail = item.get("thumbnail")
+            if thumbnail and Path(thumbnail).is_file():
+                return Path(thumbnail).read_bytes()
+            if capture_id != self.active_capture_id or self.editor_preview_cache is None:
+                image = np.asarray(tifffile.imread(item["image"]))[..., :3]
+                if image.dtype == np.uint16:
+                    shown = ((image.astype(np.uint32) + 128) // 257).astype(np.uint8)
+                else:
+                    shown = image.astype(np.uint8)
+                if item.get("process") != "positive":
+                    shown = display_negative(image)
+                scale = min(1.0, 480.0 / max(shown.shape[:2]))
+                if scale < 1.0:
+                    shown = cv2.resize(shown, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                cached = encode_jpeg(shown, quality=86)
+                item["thumbnail_bytes"] = cached
+                return cached
+            identity = [[0, 0], [1, 1]]
+            jpeg, _metadata = self.editor_preview_cache.get({
+                "curves": {"red": identity, "green": identity, "blue": identity},
+                "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "cms": bool(self.editor.cms_supported),
+            }, apply_output=False)
+            decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            decoded = cv2.rotate(decoded, cv2.ROTATE_90_CLOCKWISE)
+            scale = min(1.0, 480.0 / max(decoded.shape[:2]))
+            if scale < 1.0:
+                decoded = cv2.resize(decoded, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            cached = encode_jpeg(cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB), quality=86)
+            item["thumbnail_bytes"] = cached
+            return cached
+
+    def capture_edited_thumbnail(self, capture_id: str, allow_unprepared: bool = True) -> bytes:
+        """Render a small thumbnail with the saved edit for this image."""
+        generation = self.project_generation
+        with self.capture_lock:
+            source_item = self.captures.get(capture_id)
+            if source_item is None or source_item.get("hidden"):
+                raise ValueError("unknown scan")
+            item = dict(source_item)
+        saved = self.shared_state_service.snapshot().to_mapping()["state"]
+
+        edit_key = f"capture:{capture_id}"
+        frame_edits = saved.get("frame_edits", {})
+        payload = dict(frame_edits.get(edit_key, {})) if isinstance(frame_edits, dict) else {}
+        if item.get("frame_rotation") is not None:
+            geometry = dict(payload.get("geometry", {}))
+            geometry.setdefault("quarter_turns", scanner_quarter_turns(item["frame_rotation"]))
+            payload["geometry"] = geometry
+        shared_edit = saved.get("edit", {})
+        if isinstance(shared_edit, dict):
+            for key in ("curves", "matrix", "light"):
+                if key in shared_edit:
+                    payload[key] = shared_edit[key]
+        density_bounds = self._prepared_density_bounds()
+        if density_bounds is not None:
+            self._publish_project_density_ready(generation)
+        if density_bounds is None and item.get("density_bounds") is not None:
+            density_bounds = np.asarray(item["density_bounds"], dtype=np.float32).reshape(3, 2)
+        if density_bounds is None or not item.get("prepared"):
+            if not allow_unprepared:
+                return self.capture_thumbnail(capture_id)
+            self._prepare_capture_context(capture_id)
+            density_bounds = self.project_density_bounds()
+        payload["density_bounds"] = density_bounds.tolist()
+        if not item.get("nikon_available"):
+            payload["cms"] = False
+        geometry = payload.get("geometry")
+        if not isinstance(geometry, dict):
+            geometry = {}
+        payload["geometry"] = {
+            "quarter_turns": 0,
+            "flip_horizontal": False,
+            "flip_vertical": False,
+            "rotation": 0,
+            "crop": [0, 0, 1, 1],
+            "crop_modified": False,
+            "autocrop": True,
+            "autocrop_buffer": 0,
+            **geometry,
+            "debug_crop": False,
+        }
+        cache_digest = hashlib.sha256(
+            (capture_id + "\0" + json.dumps(payload, sort_keys=True, separators=(",", ":"))).encode()
+        ).hexdigest()
+        cache_key = f"{capture_id}:{cache_digest}"
+
+        def render_thumbnail() -> bytes:
+            context = self._prepare_capture_context(capture_id, generation)
+            editor = context["editor"]
+            detected = context["autocrop"].bounds
+            quality = "display" if item.get("nikon_available") else "draft"
+            return render_edited_thumbnail(editor, payload, detected, quality)
+
+        encoded = self.thumbnail_service.get_or_render(
+            capture_id, cache_key, render_thumbnail
+        )
+        with self.capture_lock:
+            current = self.captures.get(capture_id)
+            if (
+                generation == self.project_generation
+                and current is not None
+                and not current.get("hidden")
+            ):
+                current["cache_ready"] = True
+                current["thumbnail_final"] = (
+                    self.editor_service.get_density_bounds() is not None
+                )
+        return encoded
+
+    def client_precalibration_source(
+        self,
+        capture_id: str,
+        geometry: Dict[str, object],
+        *,
+        quality: str = "display",
+        apply_source_geometry: bool = True,
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Return one cached reduced 16-bit scan for browser-side Pre-cal work."""
+        if abs(float(geometry.get("rotation", 0.0))) >= 0.001:
+            raise ValueError("client Pre-cal previews do not support fine rotation")
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        context = self._prepare_capture_context(capture_id)
+        editor = context["editor"]
+        if quality not in ("draft", "display", "editor"):
+            raise ValueError("client processing source quality is invalid")
+        if apply_source_geometry:
+            transformed, _metadata = apply_geometry(
+                editor.sources[quality],
+                {**geometry, "debug_crop": False},
+                context["autocrop"].bounds,
+                editor.full_source_shape,
+            )
+        else:
+            transformed = editor.sources[quality]
+        source = np.ascontiguousarray(transformed, dtype="<u2")
+        frame = getattr(editor, "frame_context", editor)
+        return source.tobytes(), {
+            "shape": list(source.shape),
+            "native_bits": int(frame.native_bits),
+            "captured_exposures": [float(value) for value in frame.captured_exposures],
+            "profile": frame.profile.name,
+        }
+
+    def client_precalibration_context(
+        self, capture_id: str
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Return the exact meter pixels and values needed by the browser builder."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        prepared = self._prepare_capture_context(capture_id)
+        editor = prepared["editor"]
+        frame = editor.frame_context
+        meter = np.ascontiguousarray(frame.meter_pixels, dtype="<u2")
+        return meter.tobytes(), {
+            "shape": list(meter.shape),
+            "profile": frame.profile.name,
+            "variant": int(frame.profile.variant.native_id),
+            "native_bits": int(frame.native_bits),
+            "analysis_rect": list(frame.analysis_rect),
+            "startup_exposures": [float(value) for value in frame.startup_exposures],
+            "meter_exposures": [float(value) for value in frame.meter_exposures],
+            "exposure_bits": int(frame.meter_exposures.dtype.itemsize * 8),
+            "reference": [float(value) for value in frame.reference],
+            "span": [float(value) for value in frame.span],
+        }
+
+    def client_precalibration_assets(
+        self, capture_id: str
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Return one scanner family's immutable Nikon builder tables."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        prepared = self._prepare_capture_context(capture_id)
+        editor = prepared["editor"]
+        frame = editor.frame_context
+        assets = editor.precalibration_builder.assets
+        parts = (
+            np.ascontiguousarray(assets.master, dtype="<f8").tobytes(),
+            np.ascontiguousarray(assets.templates, dtype="<f8").tobytes(),
+            np.ascontiguousarray(assets.fixed, dtype="<u2").tobytes(),
+            np.ascontiguousarray(assets.gamma, dtype="<u2").tobytes(),
+        )
+        return b"".join(parts), {
+            "profile": frame.profile.name,
+            "lengths": [len(part) for part in parts],
+        }
+
+    def client_cml4_assets(
+        self, capture_id: str
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Return the immutable CML4 tables for one scanner profile."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        prepared = self._prepare_capture_context(capture_id)
+        editor = prepared["editor"]
+        frame = editor.frame_context
+        profile = frame.profile.name
+        with self.capture_lock:
+            cached = self._client_cml4_asset_cache.get(profile)
+        if cached is not None:
+            body, lengths = cached
+            return body, {"profile": profile, "lengths": lengths}
+        cml4 = editor.nikon_renderer._cms_instance()
+        parts = (
+            np.ascontiguousarray(cml4.atan, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.sincos, dtype="<i2").tobytes(),
+            np.ascontiguousarray(cml4.reciprocal, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.s1_input, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.s1_clut, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.s1_output, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.s2_input, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.s2_clut, dtype="<u2").tobytes(),
+            np.ascontiguousarray(cml4.s2_output, dtype="<u2").tobytes(),
+        )
+        body = b"".join(parts)
+        lengths = [len(part) for part in parts]
+        with self.capture_lock:
+            self._client_cml4_asset_cache.setdefault(profile, (body, lengths))
+            body, lengths = self._client_cml4_asset_cache[profile]
+        return body, {"profile": profile, "lengths": lengths}
+
+    def client_precalibration_model(
+        self, capture_id: str, payload: Dict[str, object]
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Build exact Nikon tables while leaving scan-pixel work to the browser."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        context = self._prepare_capture_context(capture_id)
+        editor = context["editor"]
+        prepared_payload = dict(payload)
+        if prepared_payload.get("density_bounds") is None:
+            bounds = self._prepared_density_bounds()
+            if bounds is None:
+                with self.capture_lock:
+                    stored = self.captures.get(capture_id, {}).get("density_bounds")
+                bounds = (
+                    editor.absolute_density_bounds(self._density_light())
+                    if stored is None
+                    else np.asarray(stored, dtype=np.float32).reshape(3, 2)
+                )
+            prepared_payload["density_bounds"] = bounds.tolist()
+        settings = EditSettings.from_mapping(prepared_payload)
+        if settings.highlight_recovery:
+            raise ValueError("client Pre-cal previews do not support highlight recovery")
+        variant = editor.light_variant(settings.light) if hasattr(editor, "light_variant") else None
+        if variant is not None and variant.source_tables is not None:
+            raise ValueError(
+                "client Pre-cal previews do not support the sunlight conversion or the roll slope match"
+            )
+        if hasattr(editor, "precalibration_model"):
+            model = editor.precalibration_model(settings)
+            selected = model.selected_exposures
+            final_reference = model.final_reference
+            rendered_tables = np.ascontiguousarray(model.rendered_tables, dtype="<u2")
+        else:
+            parameters, _preoutput, tables = editor._build(settings)
+            selected = np.asarray(parameters.final_exposures, dtype=np.float32)
+            final_reference = editor.reference - np.log10(selected / editor.meter_exposures)
+            device16 = np.rint(
+                tables.astype(np.float32) * (65535.0 / editor.native_max)
+            ).astype(np.uint16)
+            rendered_tables = np.ascontiguousarray(editor.gamma[device16], dtype="<u2")
+        return rendered_tables.tobytes(), {
+            "native_bits": int(getattr(editor, "frame_context", editor).native_bits),
+            "selected_exposures": [float(value) for value in selected],
+            "final_reference": [float(value) for value in final_reference],
+            "density_bounds": settings.density_bounds.tolist(),
+            "table_length": int(rendered_tables.shape[1]),
+        }
+
+    def client_precalibration_reference(
+        self,
+        capture_id: str,
+        payload: Dict[str, object],
+        *,
+        quality: str,
+        apply_source_geometry: bool,
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Return exact server tables and display pixels for the browser test."""
+        context = self._prepare_capture_context(capture_id)
+        editor = context["editor"]
+        settings = EditSettings.from_mapping(payload)
+        if settings.highlight_recovery:
+            raise ValueError("client processing does not support highlight recovery")
+        source = editor.sources[quality]
+        if apply_source_geometry:
+            source, _metadata = apply_geometry(
+                source,
+                {**payload.get("geometry", {}), "debug_crop": False},
+                context["autocrop"].bounds,
+                editor.full_source_shape,
+            )
+        model = editor.precalibration_model(settings)
+        rendered = editor.renderer_for(settings).render(
+            editor.light_source(source, settings), model, cms=False
+        )
+        settings.enhancement.require_implemented()
+        if settings.cms:
+            rendered = editor.nikon_renderer.apply_cms(rendered)
+        rgb = ((rendered.astype(np.uint32) + 128) // 257).astype(np.uint8)
+        rgba = np.empty((*rgb.shape[:2], 4), dtype=np.uint8)
+        rgba[..., :3] = rgb
+        rgba[..., 3] = 255
+        tables = np.ascontiguousarray(model.rendered_tables, dtype="<u2").tobytes()
+        return tables + rgba.tobytes(), {
+            "shape": list(rgba.shape),
+            "table_bytes": len(tables),
+        }
+
+    def _warm_editor_preview(self, editor=None, cache=None) -> None:
+        try:
+            editor = editor or self.editor
+            cache = cache or self.editor_preview_cache
+            identity = [[0, 0], [1, 1]]
+            cache.get({
+                "curves": {"red": identity, "green": identity, "blue": identity},
+                "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "cms": bool(editor.cms_supported),
+            }, apply_output=False)
+        except Exception as error:
+            LOGGER.exception("editor preview warm-up failed: %s", error)
+
+
+def serve(
+    capture: Optional[Path],
+    host: str,
+    port: int,
+    token: str,
+    nkscan: str,
+    library: Path,
+    project: Optional[Path] = None,
+    ready: Optional[Callable[[], None]] = None,
+) -> None:
+    state = State(capture, nkscan, library, open_library_project=False)
+    if project is not None:
+        state.open_project(project, select_first=False, as_scan_folder=True)
+    elif capture is None:
+        state.reopen_saved_project(background=True)
+    router = RouteDispatcher(
+        state,
+        static_root=STATIC,
+        token=token,
+        geometry_handler=geometry_metadata,
+        timing_header=server_timing_header,
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "nkcolor-webui/0.1"
+
+        def send_response(self, code, message=None):
+            self._response_status = int(code)
+            return super().send_response(code, message)
+
+        def log_message(self, format, *args):
+            # Performance summaries replace routine per-request console lines.
+            # Keep only HTTP failures in the persistent server output.
+            status = str(args[1]) if len(args) > 1 else ""
+            if status.startswith(("4", "5")):
+                LOGGER.warning("http client=%s %s", self.address_string(), format % args)
+
+        def _authorized(self) -> bool:
+            return authorize_request(
+                token, self.path, self.headers.get("Cookie", "")
+            )
+
+        def send_bytes(self, body: bytes, content_type: str, status: int = 200, headers=None):
+            write_http_response(
+                self,
+                HttpResponse.bytes(
+                    body, content_type, status=status, headers=headers
+                ),
+            )
+
+        def send_json(self, value, status: int = 200):
+            write_http_response(
+                self, HttpResponse.json_response(value, status=status)
+            )
+
+        def body(self) -> Dict[str, object]:
+            length = int(self.headers.get("Content-Length", "0"))
+            self._request_bytes = length
+            return read_json_body(self.rfile, length)
+
+        def do_GET(self):  # noqa: N802
+            request = urlparse(self.path)
+            try:
+                self._do_GET(request)
+            except Exception as error:
+                status = _request_error_status(error)
+                if status == HTTPStatus.BAD_REQUEST:
+                    LOGGER.warning("bad request path=%s error=%s", request.path, error)
+                else:
+                    LOGGER.exception("request failed path=%s", request.path)
+                self.send_json(
+                    ApiError.from_mapping({"error": str(error)}).to_mapping(), status
+                )
+
+        def _send_route_result(self, result) -> None:
+            if result is None:
+                self.send_error(HTTPStatus.NOT_FOUND)
+            elif isinstance(result, HttpStatusResponse):
+                self.send_error(result.status)
+            else:
+                write_http_response(self, result)
+
+        def _do_GET(self, _request):
+            route_request = HttpRequest.from_target("GET", self.path)
+            if not self._authorized():
+                self.send_json(
+                    ApiError.from_mapping(
+                        {"error": "invalid access token"}
+                    ).to_mapping(),
+                    HTTPStatus.FORBIDDEN,
+                )
+                return
+            self._send_route_result(router.dispatch(route_request))
+
+        def do_POST(self):  # noqa: N802
+            if not self._authorized():
+                self.send_json(
+                    ApiError.from_mapping(
+                        {"error": "invalid access token"}
+                    ).to_mapping(),
+                    HTTPStatus.FORBIDDEN,
+                )
+                return
+            request = urlparse(self.path)
+            try:
+                data = self.body()
+                route_request = HttpRequest.from_target("POST", self.path, data)
+                self._send_route_result(router.dispatch(route_request))
+            except Exception as error:
+                status = _request_error_status(error)
+                if status == HTTPStatus.BAD_REQUEST:
+                    LOGGER.warning("bad request path=%s error=%s", request.path, error)
+                else:
+                    LOGGER.exception("request failed path=%s", request.path)
+                state.add_debug_event(
+                    "server.request.error",
+                    {"path": request.path, "error": str(error)},
+                    source="server",
+                )
+                self.send_json(
+                    ApiError.from_mapping({"error": str(error)}).to_mapping(), status
+                )
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    local_name = socket.gethostname().split(".")[0] + ".local"
+    shown_host = local_name if host in ("0.0.0.0", "::") else host
+    suffix = f"?token={token}" if token else ""
+    LOGGER.info("server listening url=http://%s:%s/%s", shown_host, port, suffix)
+    LOGGER.info("live scanner binding=%s", "available" if state.direct.available else "not installed")
+    LOGGER.info("scanner lifecycle: server started pid=%s", os.getpid())
+    # An nkscan process left over from an earlier server keeps the scanner
+    # in use; name any that are still running.
+    threading.Thread(
+        target=log_running_nkscan,
+        args=("server started",),
+        name="nkcolor-nkscan-check",
+        daemon=True,
+    ).start()
+    print(f"nkcolor-webui: http://{shown_host}:{port}/{suffix}")
+    if capture:
+        print(f"capture: {capture}")
+    print(f"live scanner binding: {'available' if state.direct.available else 'not installed'}")
+    if ready is not None:
+        ready()
+    try:
+        server.serve_forever()
+    finally:
+        LOGGER.info("scanner lifecycle: server stopping pid=%s", os.getpid())
+        server.server_close()
+        state.close()
+        log_running_nkscan("server stopped")
+        LOGGER.info("scanner lifecycle: server stopped pid=%s", os.getpid())
+
+
+def build_parser() -> argparse.ArgumentParser:
+    from .launcher import build_parser as launcher_parser
+
+    return launcher_parser()
+
+
+def main(argv=None) -> int:
+    from .launcher import main as launcher_main
+
+    return launcher_main(argv)
