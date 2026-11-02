@@ -33,10 +33,12 @@ from nkcolor.banding import (
 )
 
 
-FORMAT = "nkcolor-banding-v3"
-#: Formats whose calibrations count lines from the start of each scan. They
-#: carry no CCD keys, so they are dropped and the scanner reads uncalibrated.
-_OLD_FORMATS = ("nkcolor-banding-v2",)
+FORMAT = "nkcolor-banding-v4"
+#: Formats whose calibrations no longer fit the scans, so they are dropped and
+#: the scanner reads uncalibrated. v2 counted lines from the start of each scan
+#: and had no CCD keys. v3 measured dense film before nkscan kept each CCD
+#: row's gain under its curve's first point (2026-11-01).
+_OLD_FORMATS = ("nkcolor-banding-v2", "nkcolor-banding-v3")
 #: Evidence written next to a corrected scan.
 RECORD_FILE = "nkcolor-banding-correction.json"
 

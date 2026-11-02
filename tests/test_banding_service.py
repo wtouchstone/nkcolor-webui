@@ -200,3 +200,14 @@ def test_a_calibration_from_before_ccd_records_is_dropped_quietly(tmp_path):
     status = service.status("LS-8000 ED")
     assert status["calibrated"] is False
     assert status["error"] is None
+
+
+def test_a_calibration_from_before_the_dark_row_fix_is_dropped_quietly(tmp_path):
+    path = tmp_path / "banding.json"
+    path.write_text(json.dumps({
+        "format": "nkcolor-banding-v3",
+        "scanners": {"LS-8000 ED": {"dpi": 4000, "calibration": {"version": 3}}},
+    }))
+    status = BandingService(path).status("LS-8000 ED")
+    assert status["calibrated"] is False
+    assert status["error"] is None
