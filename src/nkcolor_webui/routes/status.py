@@ -5,11 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Union
 
-try:
-    import imagecodecs
-except ImportError:  # JPEG XL stays unavailable in source-only installs.
-    imagecodecs = None
-
+from nkcolor_webui.services.export_service import export_format_availability
 from nkcolor_webui.models import (
     DebugEventRequest,
     DebugLogResponse,
@@ -143,13 +139,7 @@ def _status_response(state) -> StatusResponse:
         "work": state.work_queue.snapshot(),
         "project_path": None if state.project is None else str(state.project.root),
         "project_generation": int(state.project_generation),
-        "export_formats": {
-            "tiff": True,
-            "png": True,
-            "jxl": bool(
-                imagecodecs is not None and imagecodecs.JPEGXL.available
-            ),
-        },
+        "export_formats": export_format_availability(),
     }
     return StatusResponse.from_mapping(response)
 

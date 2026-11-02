@@ -617,6 +617,7 @@ def test_export_defaults_match_the_current_export_service():
             "create_album": False,
             "album_name": "",
         },
+        "encoding": {"compression": "deflate"},
     }
 
 
@@ -656,7 +657,31 @@ def test_export_round_trip_preserves_items_uploads_and_future_fields():
             "api_key": "secret",
             "album_name": "Roll 1",
         },
+        "encoding": {"level": 3},
     }
+
+
+def test_export_encoding_fills_defaults_and_keeps_given_settings():
+    model = ExportRequest.from_mapping(
+        {
+            "items": [{"id": "a"}],
+            "format": "avif",
+            "encoding": {"lossless": True, "chroma": "420"},
+        }
+    )
+
+    assert model.bit_depth == 10
+    assert model.encoding.to_mapping() == {
+        "lossless": True,
+        "quality": 80,
+        "effort": 4,
+        "chroma": "420",
+    }
+    jxl = ExportRequest.from_mapping(
+        {"items": [{"id": "a"}], "format": "jxl", "encoding": {"distance": 2}}
+    )
+    assert jxl.encoding.to_mapping() == {"lossless": True, "distance": 2.0, "effort": 7}
+    assert ExportRequest.from_mapping({"items": [{"id": "a"}], "format": "jpeg"}).bit_depth == 8
 
 
 @pytest.mark.parametrize(
@@ -665,8 +690,13 @@ def test_export_round_trip_preserves_items_uploads_and_future_fields():
         ({}, "select at least one image"),
         ({"items": []}, "select at least one image"),
         ({"items": [{}]}, "export item needs an id"),
-        ({"items": [{"id": "a"}], "format": "bmp"}, "TIFF, PNG, or JPEG XL"),
+        ({"items": [{"id": "a"}], "format": "bmp"}, "TIFF, PNG, JPEG XL, JPEG, WebP, or AVIF"),
         ({"items": [{"id": "a"}], "bit_depth": 12}, "must be 8 or 16"),
+        ({"items": [{"id": "a"}], "format": "webp", "bit_depth": 16}, "WebP export bit depth must be 8"),
+        ({"items": [{"id": "a"}], "format": "jpeg", "encoding": {"quality": 0}}, "from 1 to 100"),
+        ({"items": [{"id": "a"}], "format": "jxl", "encoding": {"lossless": 1}}, "must be a boolean"),
+        ({"items": [{"id": "a"}], "format": "jpeg", "encoding": {"chroma": "411"}}, "must be one of"),
+        ({"items": [{"id": "a"}], "encoding": []}, "export encoding must be an object"),
         ({"items": [{"id": "a"}], "name_template": "{{camera}}"}, "unknown filename placeholder"),
         ({"items": [{"id": "a"}], "upload": []}, "upload settings must be an object"),
         (

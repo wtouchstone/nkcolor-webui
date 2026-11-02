@@ -17,14 +17,19 @@ import tifffile
 from nkcolor_webui.exporting import render_export_name
 from nkcolor_webui.immich import ImmichClient
 from nkcolor_webui.models import ExportRequest
+from nkcolor_webui.models.operations import (
+    EXPORT_FORMAT_ERROR,
+    EXPORT_FORMATS,
+    ExportEncoding,
+)
 
 try:
     import imagecodecs
-except ImportError:  # pragma: no cover - exercised by packaged builds without JPEG XL
+except ImportError:  # pragma: no cover - exercised by builds without imagecodecs
     imagecodecs = None
 
 
-EXPORT_EXTENSIONS = {"tiff": ".tiff", "png": ".png", "jxl": ".jxl"}
+EXPORT_EXTENSIONS = {name: value.extension for name, value in EXPORT_FORMATS.items()}
 
 
 class _ExportProfile:
@@ -61,60 +66,147 @@ class _ExportProfile:
         return {name: round(value, 1) for name, value in self._timings_ms.items()}
 
 
+#: The codec each format needs from imagecodecs; None means it is always present.
+_FORMAT_CODECS = {
+    "tiff": None,
+    "png": None,
+    "jxl": "JPEGXL",
+    "jpeg": "JPEG8",
+    "webp": "WEBP",
+    "avif": "AVIF",
+}
+
+
+_TIFF_CODEC_NAMES = {"lzw": "LZW", "zstd": "Zstandard"}
+
+
+def export_format_availability() -> Dict[str, bool]:
+    """Return which export formats this build can write."""
+    return {
+        name: codec is None
+        or bool(imagecodecs is not None and getattr(imagecodecs, codec).available)
+        for name, codec in _FORMAT_CODECS.items()
+    }
+
+
+def _reduce_bits(image: np.ndarray, bits: int) -> np.ndarray:
+    """Round 16-bit samples to a smaller unsigned range in a 16-bit array."""
+    if image.dtype != np.uint16 or bits >= 16:
+        return image
+    top = (1 << bits) - 1
+    return ((image.astype(np.uint32) * top + 32767) // 65535).astype(np.uint16)
+
+
+def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> bytes:
+    """Encode one RGB image in memory with an imagecodecs format."""
+    format_name = encoding.format
+    codec = _FORMAT_CODECS[format_name]
+    if imagecodecs is None or not getattr(imagecodecs, codec).available:
+        raise RuntimeError(
+            f"{EXPORT_FORMATS[format_name].label} support is not available in this build"
+        )
+    if format_name == "jxl":
+        lossless = bool(encoding["lossless"])
+        return imagecodecs.jpegxl_encode(
+            image,
+            effort=int(encoding["effort"]),
+            lossless=lossless,
+            distance=None if lossless else float(encoding["distance"]),
+            bitspersample=8 if image.dtype == np.uint8 else 16,
+            photometric="rgb",
+        )
+    if format_name == "jpeg":
+        return imagecodecs.jpeg8_encode(
+            image,
+            level=int(encoding["quality"]),
+            subsampling=str(encoding["chroma"]),
+            optimize=True,
+        )
+    if format_name == "webp":
+        lossless = bool(encoding["lossless"])
+        return imagecodecs.webp_encode(
+            image,
+            level=100 if lossless else int(encoding["quality"]),
+            lossless=lossless,
+            method=int(encoding["effort"]),
+        )
+    if format_name == "avif":
+        lossless = bool(encoding["lossless"])
+        return imagecodecs.avif_encode(
+            _reduce_bits(image, bit_depth),
+            level=100 if lossless else int(encoding["quality"]),
+            # AVIF counts speed, the reverse of effort.
+            speed=10 - int(encoding["effort"]),
+            bitspersample=bit_depth,
+            pixelformat="yuv444" if lossless else "yuv" + str(encoding["chroma"]),
+        )
+    raise ValueError(EXPORT_FORMAT_ERROR)
+
+
 def _write_export_image_profiled(
-    path: Path, image: np.ndarray, format_name: str
+    path: Path,
+    image: np.ndarray,
+    format_name: str,
+    encoding: Optional[ExportEncoding] = None,
+    bit_depth: Optional[int] = None,
 ) -> Dict[str, float]:
     """Write one RGB image and return internal stage timings."""
+    if format_name not in EXPORT_FORMATS:
+        raise ValueError(EXPORT_FORMAT_ERROR)
+    if encoding is None:
+        encoding = ExportEncoding.from_mapping(format_name, {})
+    if bit_depth is None:
+        bit_depth = 8 if image.dtype == np.uint8 else 16
     timings: Dict[str, float] = {}
     started = perf_counter()
     image = np.ascontiguousarray(image)
     timings["contiguous"] = (perf_counter() - started) * 1000.0
     if format_name == "tiff":
+        compression = str(encoding["compression"])
+        # tifffile writes Deflate itself; it needs imagecodecs for the others.
+        if compression in _TIFF_CODEC_NAMES and imagecodecs is None:
+            raise RuntimeError(
+                f"TIFF {_TIFF_CODEC_NAMES[compression]} compression is not available in this build"
+            )
         started = perf_counter()
         tifffile.imwrite(
             path,
             image,
             photometric="rgb",
-            compression="deflate",
+            compression=None if compression == "none" else compression,
+            predictor=compression != "none",
             metadata=None,
         )
         timings["encode_write"] = (perf_counter() - started) * 1000.0
         return timings
+    started = perf_counter()
     if format_name == "png":
-        started = perf_counter()
         success, encoded = cv2.imencode(
             ".png",
             cv2.cvtColor(image, cv2.COLOR_RGB2BGR),
-            [cv2.IMWRITE_PNG_COMPRESSION, 3],
+            [cv2.IMWRITE_PNG_COMPRESSION, int(encoding["level"])],
         )
         if not success:
             raise RuntimeError("could not encode the PNG export")
-        timings["encode"] = (perf_counter() - started) * 1000.0
-        started = perf_counter()
-        path.write_bytes(encoded.tobytes())
-        timings["disk_write"] = (perf_counter() - started) * 1000.0
-        return timings
-    if format_name == "jxl":
-        if imagecodecs is None or not imagecodecs.JPEGXL.available:
-            raise RuntimeError("JPEG XL support is not available in this build")
-        started = perf_counter()
-        encoded = imagecodecs.jpegxl_encode(
-            image,
-            lossless=True,
-            bitspersample=8 if image.dtype == np.uint8 else 16,
-            photometric="rgb",
-        )
-        timings["encode"] = (perf_counter() - started) * 1000.0
-        started = perf_counter()
-        path.write_bytes(encoded)
-        timings["disk_write"] = (perf_counter() - started) * 1000.0
-        return timings
-    raise ValueError("export format must be TIFF, PNG, or JPEG XL")
+        encoded = encoded.tobytes()
+    else:
+        encoded = _encode(image, encoding, bit_depth)
+    timings["encode"] = (perf_counter() - started) * 1000.0
+    started = perf_counter()
+    path.write_bytes(encoded)
+    timings["disk_write"] = (perf_counter() - started) * 1000.0
+    return timings
 
 
-def write_export_image(path: Path, image: np.ndarray, format_name: str) -> None:
+def write_export_image(
+    path: Path,
+    image: np.ndarray,
+    format_name: str,
+    encoding: Optional[ExportEncoding] = None,
+    bit_depth: Optional[int] = None,
+) -> None:
     """Write one RGB image without changing its sample precision."""
-    _write_export_image_profiled(path, image, format_name)
+    _write_export_image_profiled(path, image, format_name, encoding, bit_depth)
 
 
 class ExportService:
@@ -123,18 +215,18 @@ class ExportService:
     def __init__(
         self,
         *,
-        jpegxl_available: Optional[bool] = None,
-        image_writer: Optional[Callable[[Path, np.ndarray, str], object]] = None,
+        available_formats: Optional[Mapping[str, bool]] = None,
+        image_writer: Optional[Callable[..., object]] = None,
         immich_factory: Optional[Callable[[str, str], object]] = None,
         activity_callback: Optional[Callable[[str, object], None]] = None,
         profile_callback: Optional[Callable[[str, Mapping[str, object]], None]] = None,
         clock: Callable[[], float] = perf_counter,
     ):
-        if jpegxl_available is None:
-            jpegxl_available = bool(
-                imagecodecs is not None and imagecodecs.JPEGXL.available
-            )
-        self._jpegxl_available = bool(jpegxl_available)
+        if available_formats is None:
+            available_formats = export_format_availability()
+        self._available_formats = {
+            name: bool(available_formats.get(name, False)) for name in EXPORT_FORMATS
+        }
         self._image_writer = image_writer or write_export_image
         self._profiled_image_writer = (
             _write_export_image_profiled
@@ -185,7 +277,7 @@ class ExportService:
         stem: str,
         extension: str,
         pixels: np.ndarray,
-        format_name: str,
+        request: ExportRequest,
         reservations: Set[Path],
         profile: _ExportProfile,
     ) -> tuple[Path, Mapping[str, float]]:
@@ -199,10 +291,10 @@ class ExportService:
                 number += 1
             self._reserved_paths.add(candidate)
             reservations.add(candidate)
-            if self._profiled_image_writer is None:
-                timings = self._image_writer(candidate, pixels, format_name)
-            else:
-                timings = self._profiled_image_writer(candidate, pixels, format_name)
+            writer = self._profiled_image_writer or self._image_writer
+            timings = writer(
+                candidate, pixels, request.format, request.encoding, request.bit_depth
+            )
             return candidate, timings if isinstance(timings, Mapping) else {}
 
     def export(
@@ -215,8 +307,10 @@ class ExportService:
         export_id: str = "",
     ) -> Dict[str, object]:
         request = ExportRequest.from_mapping(data)
-        if request.format == "jxl" and not self._jpegxl_available:
-            raise RuntimeError("JPEG XL support is not available in this build")
+        if not self._available_formats[request.format]:
+            raise RuntimeError(
+                f"{EXPORT_FORMATS[request.format].label} support is not available in this build"
+            )
 
         export_id = str(export_id or uuid.uuid4().hex[:12])
         batch_started = self._clock()
@@ -274,9 +368,10 @@ class ExportService:
 
                 progress.export_profile = profile
                 with profile.measure("render_callback"):
+                    # Depths above 8 render at 16 bits; the writer reduces them.
                     pixels, item_metadata, source_image = render_item(
                         requested_item,
-                        request.bit_depth,
+                        8 if request.bit_depth == 8 else 16,
                         progress,
                     )
                 failed_stage = "render-result"
@@ -308,7 +403,7 @@ class ExportService:
                         stem,
                         EXPORT_EXTENSIONS[request.format],
                         pixels,
-                        request.format,
+                        request,
                         reservations,
                         profile,
                     )
@@ -380,6 +475,7 @@ class ExportService:
                     images=total,
                     format=request.format,
                     bit_depth=request.bit_depth,
+                    encoding=request.encoding.to_mapping(),
                     width=int(pixels.shape[1]),
                     height=int(pixels.shape[0]),
                     output_bytes=output_bytes,
@@ -409,6 +505,7 @@ class ExportService:
                 images=total,
                 format=request.format,
                 bit_depth=request.bit_depth,
+                encoding=request.encoding.to_mapping(),
                 destination_setup_ms=round(destination_ms, 1),
                 immich_connect_ms=round(immich_connect_ms, 1),
                 album_ms=round(album_ms, 1),

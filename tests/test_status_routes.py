@@ -326,7 +326,9 @@ def test_retired_legacy_stylesheet_is_not_an_allowed_static_asset(static_root):
 def test_status_route_preserves_the_complete_current_response(static_root, monkeypatch):
     import nkcolor_webui.routes.status as status_routes
 
-    monkeypatch.setattr(status_routes, "imagecodecs", None)
+    import nkcolor_webui.services.export_service as export_service
+
+    monkeypatch.setattr(export_service, "imagecodecs", None)
     response = get(
         request("GET", "/api/status"),
         FakeState(),
@@ -353,7 +355,14 @@ def test_status_route_preserves_the_complete_current_response(static_root, monke
     assert body["render"]["state"] == "idle"
     assert body["work"]["workers"] == 4
     assert body["project_path"] == "/tmp/roll"
-    assert body["export_formats"] == {"tiff": True, "png": True, "jxl": False}
+    assert body["export_formats"] == {
+        "tiff": True,
+        "png": True,
+        "jxl": False,
+        "jpeg": False,
+        "webp": False,
+        "avif": False,
+    }
 
 
 def test_shared_state_and_debug_get_routes(static_root):

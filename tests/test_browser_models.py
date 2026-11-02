@@ -426,6 +426,16 @@ def test_export_request_matches_python_defaults_and_full_payload():
     assert result["ok"] is True
     assert result["value"] == ExportRequest.from_mapping(source).to_mapping()
 
+    for encoded in (
+        {"items": [{"id": "a"}], "format": "avif", "bit_depth": 12, "encoding": {"chroma": "422"}},
+        {"items": [{"id": "a"}], "format": "jxl", "encoding": {"lossless": False, "distance": 0.5}},
+        {"items": [{"id": "a"}], "format": "webp", "encoding": {"effort": 6}},
+        {"items": [{"id": "a"}], "format": "jpeg"},
+    ):
+        result = run_models(f"models.adaptExportRequest({json.dumps(encoded)})")
+        assert result["ok"] is True
+        assert result["value"] == ExportRequest.from_mapping(encoded).to_mapping()
+
 
 def test_debug_event_request_matches_python_defaults_and_unknown_fields():
     result = run_models("models.adaptDebugEventRequest({})")
@@ -454,6 +464,9 @@ def test_debug_event_request_matches_python_defaults_and_unknown_fields():
         ("models.adaptClientPrecalModelRequest({id: 'a', edit: []})", "TypeError"),
         ("models.adaptExportRequest({})", "RangeError"),
         ("models.adaptExportRequest({items: [{id: 'a'}], format: 'bmp'})", "RangeError"),
+        ("models.adaptExportRequest({items: [{id: 'a'}], format: 'jpeg', bit_depth: 16})", "RangeError"),
+        ("models.adaptExportRequest({items: [{id: 'a'}], format: 'png', encoding: {quality: 9}})", "RangeError"),
+        ("models.adaptExportRequest({items: [{id: 'a'}], format: 'jxl', encoding: {effort: 11}})", "RangeError"),
         ("models.adaptExportRequest({items: [{id: 'a'}], upload: {destination: 'immich', server_url: 'photos.test', api_key: 'x'}})", "RangeError"),
         ("models.adaptDebugEventRequest({details: () => 1})", "TypeError"),
     ],

@@ -8,7 +8,13 @@ from types import MappingProxyType
 import numpy as np
 import pytest
 
-from nkcolor_webui.services.export_service import ExportService, write_export_image
+from nkcolor_webui.models import EXPORT_FORMATS, ExportEncoding
+from nkcolor_webui.services import export_service
+from nkcolor_webui.services.export_service import (
+    ExportService,
+    export_format_availability,
+    write_export_image,
+)
 
 
 def _source(tmp_path: Path, name: str = "scan.tiff") -> Path:
@@ -30,7 +36,7 @@ def _renderer(source: Path, *, name="scan.tiff", frame=None, calls=None):
 
 
 def _writer(calls):
-    def write(path, pixels, format_name):
+    def write(path, pixels, format_name, encoding, bit_depth):
         calls.append((path, pixels, format_name))
         path.write_bytes(b"written")
 
@@ -101,8 +107,14 @@ def test_profile_callback_failure_does_not_change_the_export_result(tmp_path):
     assert result["files"][0]["id"] == "frame"
 
 
-@pytest.mark.parametrize("format_name", ["tiff", "png", "jxl"])
-@pytest.mark.parametrize("bit_depth", [8, 16])
+@pytest.mark.parametrize(
+    "format_name, bit_depth",
+    [
+        (name, depth)
+        for name, value in EXPORT_FORMATS.items()
+        for depth in value.bit_depths
+    ],
+)
 def test_all_formats_and_bit_depths_reach_renderer_and_writer(
     tmp_path, format_name, bit_depth
 ):
@@ -110,7 +122,7 @@ def test_all_formats_and_bit_depths_reach_renderer_and_writer(
     render_calls = []
     write_calls = []
     service = ExportService(
-        jpegxl_available=True,
+        available_formats=dict.fromkeys(EXPORT_FORMATS, True),
         image_writer=_writer(write_calls),
     )
 
@@ -125,11 +137,16 @@ def test_all_formats_and_bit_depths_reach_renderer_and_writer(
     )
 
     assert render_calls[0][0] == {"id": "frame", "edit": {"cms": False}}
-    assert render_calls[0][1] == bit_depth
+    assert render_calls[0][1] == (8 if bit_depth == 8 else 16)
     path, pixels, written_format = write_calls[0]
-    assert path.suffix == {"tiff": ".tiff", "png": ".png", "jxl": ".jxl"}[
-        format_name
-    ]
+    assert path.suffix == {
+        "tiff": ".tiff",
+        "png": ".png",
+        "jxl": ".jxl",
+        "jpeg": ".jpg",
+        "webp": ".webp",
+        "avif": ".avif",
+    }[format_name]
     assert pixels.dtype == (np.uint8 if bit_depth == 8 else np.uint16)
     assert written_format == format_name
     assert result["files"][0] == {
@@ -145,8 +162,25 @@ def test_all_formats_and_bit_depths_reach_renderer_and_writer(
 @pytest.mark.parametrize(
     "data, message",
     [
-        ({"items": [{"id": "frame"}], "format": "jpeg"}, "TIFF, PNG, or JPEG XL"),
-        ({"items": [{"id": "frame"}], "bit_depth": 12}, "must be 8 or 16"),
+        ({"items": [{"id": "frame"}], "format": "gif"}, "TIFF, PNG, JPEG XL, JPEG, WebP, or AVIF"),
+        ({"items": [{"id": "frame"}], "bit_depth": 12}, "TIFF export bit depth must be 8 or 16"),
+        ({"items": [{"id": "frame"}], "format": "jpeg", "bit_depth": 16}, "JPEG export bit depth must be 8"),
+        (
+            {"items": [{"id": "frame"}], "format": "avif", "bit_depth": 16},
+            "AVIF export bit depth must be 8, 10, or 12",
+        ),
+        (
+            {"items": [{"id": "frame"}], "format": "jxl", "encoding": {"distance": 30}},
+            "JPEG XL distance must be from 0.1 to 25.0",
+        ),
+        (
+            {"items": [{"id": "frame"}], "format": "png", "encoding": {"quality": 90}},
+            "PNG export has no setting named quality",
+        ),
+        (
+            {"items": [{"id": "frame"}], "encoding": {"compression": "jpeg"}},
+            "TIFF compression must be one of deflate, lzw, zstd, none",
+        ),
         ({"items": []}, "select at least one image"),
         ({}, "select at least one image"),
         (
@@ -171,7 +205,9 @@ def test_request_validation_happens_before_destination_creation(tmp_path, data, 
 
 def test_jpegxl_availability_is_checked_before_destination_creation(tmp_path):
     destination = tmp_path / "unused"
-    service = ExportService(jpegxl_available=False, image_writer=lambda *_args: None)
+    service = ExportService(
+        available_formats={"tiff": True, "png": True}, image_writer=lambda *_args: None
+    )
 
     with pytest.raises(RuntimeError, match="JPEG XL support"):
         service.export(
@@ -490,7 +526,7 @@ def test_export_profile_records_the_failed_stage_and_partial_times(tmp_path):
     source = _source(tmp_path)
     records = []
 
-    def fail_write(_path, _pixels, _format_name):
+    def fail_write(_path, _pixels, _format_name, _encoding, _bit_depth):
         raise RuntimeError("disk stopped")
 
     service = ExportService(
@@ -513,3 +549,80 @@ def test_export_profile_records_the_failed_stage_and_partial_times(tmp_path):
     assert failed["failed_stage"] == "write"
     assert "render_callback" in failed["timings_ms"]
     assert "write_total" in failed["timings_ms"]
+
+
+def _decode(path: Path, format_name: str) -> np.ndarray:
+    import cv2
+    import tifffile
+
+    if format_name == "tiff":
+        return tifffile.imread(path)
+    if format_name == "png":
+        return cv2.cvtColor(cv2.imread(str(path), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGR2RGB)
+    import imagecodecs
+
+    decoder = {"jxl": "jpegxl", "jpeg": "jpeg8", "webp": "webp", "avif": "avif"}[format_name]
+    return getattr(imagecodecs, f"{decoder}_decode")(path.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "format_name, encoding, bit_depth, exact",
+    [
+        ("tiff", {"compression": "none"}, 16, True),
+        ("tiff", {"compression": "lzw"}, 16, True),
+        ("tiff", {"compression": "zstd"}, 8, True),
+        ("png", {"level": 9}, 16, True),
+        ("jxl", {}, 16, True),
+        ("jxl", {"lossless": False, "distance": 0.5, "effort": 3}, 16, False),
+        ("jpeg", {"quality": 95, "chroma": "420"}, 8, False),
+        ("webp", {"lossless": True, "effort": 2}, 8, True),
+        ("webp", {"quality": 95}, 8, False),
+        ("avif", {"lossless": True}, 12, True),
+        ("avif", {"lossless": True}, 10, True),
+        ("avif", {"quality": 90, "chroma": "422"}, 8, False),
+    ],
+)
+def test_real_writer_applies_each_formats_settings(
+    tmp_path, format_name, encoding, bit_depth, exact
+):
+    if not export_format_availability()[format_name]:
+        pytest.skip(f"{format_name} is not available in this build")
+    if encoding.get("compression") in ("lzw", "zstd") and export_service.imagecodecs is None:
+        pytest.skip("TIFF LZW and Zstandard need imagecodecs")
+    ramp = np.linspace(0, 65535, 64 * 48 * 3).reshape(48, 64, 3)
+    image = (ramp / 257).astype(np.uint8) if bit_depth == 8 else ramp.astype(np.uint16)
+    path = tmp_path / f"output.{format_name}"
+
+    write_export_image(
+        path,
+        image,
+        format_name,
+        ExportEncoding.from_mapping(format_name, encoding),
+        bit_depth,
+    )
+
+    decoded = _decode(path, format_name)
+    expected = image
+    if bit_depth in (10, 12):
+        top = (1 << bit_depth) - 1
+        expected = ((image.astype(np.uint32) * top + 32767) // 65535).astype(np.uint16)
+    assert decoded.shape == expected.shape
+    if exact:
+        np.testing.assert_array_equal(decoded, expected)
+    else:
+        scale = 255 if bit_depth == 8 else (1 << bit_depth) - 1
+        error = np.abs(decoded.astype(float) - expected.astype(float)).mean() / scale
+        assert error < 0.02
+
+
+def test_tiff_compression_that_needs_imagecodecs_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(export_service, "imagecodecs", None)
+    image = np.zeros((4, 4, 3), dtype=np.uint16)
+
+    with pytest.raises(RuntimeError, match="TIFF Zstandard compression is not available"):
+        write_export_image(
+            tmp_path / "output.tiff",
+            image,
+            "tiff",
+            ExportEncoding.from_mapping("tiff", {"compression": "zstd"}),
+        )

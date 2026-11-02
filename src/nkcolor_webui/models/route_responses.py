@@ -17,6 +17,7 @@ from ._values import (
     text,
     thaw_json,
 )
+from .operations import EXPORT_BIT_DEPTHS, EXPORT_FORMAT_ERROR, EXPORT_FORMATS
 from .project import ProjectItemApiRecord
 from .requests import EditInput
 from .shared_state import SharedStateEnvelope
@@ -789,10 +790,10 @@ class ExportedFileRecord:
         format_name = text(data["format"], "exported format").lower()
         if width < 1 or height < 1:
             raise ValueError("exported dimensions must be positive")
-        if bit_depth not in (8, 16):
-            raise ValueError("exported bit depth must be 8 or 16")
-        if format_name not in ("tiff", "png", "jxl"):
-            raise ValueError("exported format must be TIFF, PNG, or JPEG XL")
+        if bit_depth not in EXPORT_BIT_DEPTHS:
+            raise ValueError("exported bit depth must be 8, 10, 12, or 16")
+        if format_name not in EXPORT_FORMATS:
+            raise ValueError("exported " + EXPORT_FORMAT_ERROR[len("export "):])
         return cls(
             id=text(data["id"], "exported capture id", empty=False),
             path=text(data["path"], "exported path", empty=False),

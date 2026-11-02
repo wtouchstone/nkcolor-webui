@@ -29,11 +29,6 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 import tifffile
 
-try:
-    import imagecodecs
-except ImportError:  # JPEG XL stays unavailable in source-only development installs.
-    imagecodecs = None
-
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
 from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
 from nkcolor.image import rgb16_to_rgb8
@@ -1606,9 +1601,6 @@ class State:
         self.roll_analysis_service = RollAnalysisService()
         self.chart_mark_service = ChartMarkService()
         self.export_service = ExportService(
-            jpegxl_available=bool(
-                imagecodecs is not None and imagecodecs.JPEGXL.available
-            ),
             activity_callback=self.update_render_activity,
             profile_callback=lambda stage, details: log_status(
                 LOGGER, "NKCOLOR_EXPORT_PROFILE", stage, **details

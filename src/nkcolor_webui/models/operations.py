@@ -469,6 +469,116 @@ def _export_name_template(value: object) -> str:
 
 
 @dataclass(frozen=True)
+class ExportFormat:
+    """One export file type: its name, extension, and bit depths, default first."""
+
+    label: str
+    extension: str
+    bit_depths: Tuple[int, ...]
+
+
+EXPORT_FORMATS: Mapping[str, ExportFormat] = {
+    "tiff": ExportFormat("TIFF", ".tiff", (16, 8)),
+    "png": ExportFormat("PNG", ".png", (16, 8)),
+    "jxl": ExportFormat("JPEG XL", ".jxl", (16, 8)),
+    "jpeg": ExportFormat("JPEG", ".jpg", (8,)),
+    "webp": ExportFormat("WebP", ".webp", (8,)),
+    "avif": ExportFormat("AVIF", ".avif", (10, 12, 8)),
+}
+EXPORT_FORMAT_ERROR = "export format must be TIFF, PNG, JPEG XL, JPEG, WebP, or AVIF"
+EXPORT_BIT_DEPTHS = (8, 10, 12, 16)
+
+_CHROMA = ("444", "422", "420")
+#: Each format's encoder settings: (kind, allowed values or range, default).
+#: Effort is always "higher is slower and smaller", whatever the encoder calls it.
+EXPORT_ENCODING_SETTINGS: Mapping[str, Mapping[str, tuple]] = {
+    "tiff": {"compression": ("choice", ("deflate", "lzw", "zstd", "none"), "deflate")},
+    "png": {"level": ("integer", (0, 9), 3)},
+    "jxl": {
+        "lossless": ("boolean", None, True),
+        "distance": ("number", (0.1, 25.0), 1.0),
+        "effort": ("integer", (1, 10), 7),
+    },
+    "jpeg": {"quality": ("integer", (1, 100), 92), "chroma": ("choice", _CHROMA, "444")},
+    "webp": {
+        "lossless": ("boolean", None, False),
+        "quality": ("integer", (1, 100), 90),
+        "effort": ("integer", (0, 6), 4),
+    },
+    "avif": {
+        "lossless": ("boolean", None, False),
+        "quality": ("integer", (0, 100), 80),
+        "effort": ("integer", (0, 10), 4),
+        "chroma": ("choice", _CHROMA, "444"),
+    },
+}
+
+
+def _bit_depth_text(depths: Tuple[int, ...]) -> str:
+    ordered = [str(depth) for depth in sorted(depths)]
+    if len(ordered) == 1:
+        return ordered[0]
+    if len(ordered) == 2:
+        return f"{ordered[0]} or {ordered[1]}"
+    return ", ".join(ordered[:-1]) + f", or {ordered[-1]}"
+
+
+def export_bit_depth(format_name: str, value: object) -> int:
+    """Validate one export bit depth against what the format can write."""
+    depths = EXPORT_FORMATS[format_name].bit_depths
+    if value is None:
+        return depths[0]
+    bit_depth = integer(value, "export bit depth")
+    if bit_depth not in depths:
+        raise ValueError(
+            f"{EXPORT_FORMATS[format_name].label} export bit depth must be "
+            f"{_bit_depth_text(depths)}"
+        )
+    return bit_depth
+
+
+@dataclass(frozen=True)
+class ExportEncoding:
+    """Validated encoder settings for one export format, with defaults filled in."""
+
+    format: str
+    settings: Mapping[str, object]
+
+    @classmethod
+    def from_mapping(cls, format_name: str, value: object) -> "ExportEncoding":
+        known = EXPORT_ENCODING_SETTINGS[format_name]
+        data = require_mapping({} if value is None else value, "export encoding")
+        label = EXPORT_FORMATS[format_name].label
+        unknown = sorted(set(data) - set(known))
+        if unknown:
+            raise ValueError(f"{label} export has no setting named {unknown[0]}")
+        settings = {}
+        for name, (kind, allowed, default) in known.items():
+            raw = data.get(name, default)
+            title = f"{label} {name}"
+            if kind == "boolean":
+                settings[name] = boolean(raw, title)
+            elif kind == "choice":
+                choice = text(raw, title).lower()
+                if choice not in allowed:
+                    raise ValueError(f"{title} must be one of {', '.join(allowed)}")
+                settings[name] = choice
+            else:
+                number = integer(raw, title) if kind == "integer" else finite_float(raw, title)
+                low, high = allowed
+                if not low <= number <= high:
+                    raise ValueError(f"{title} must be from {low} to {high}")
+                settings[name] = number
+        return cls(format=format_name, settings=freeze_mapping(settings, "export encoding"))
+
+    def __getitem__(self, name: str) -> object:
+        return self.settings[name]
+
+    def to_mapping(self) -> dict:
+        return dict(self.settings)
+
+
+@dataclass(frozen=True)
 class ExportRequest:
     items: Tuple[ExportItemRequest, ...]
     folder: str = ""
@@ -478,17 +588,19 @@ class ExportRequest:
     upload: ExportUploadSettings = field(
         default_factory=lambda: ExportUploadSettings.from_mapping({})
     )
+    encoding: ExportEncoding = field(
+        default_factory=lambda: ExportEncoding.from_mapping("tiff", {})
+    )
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
 
     @classmethod
     def from_mapping(cls, value: object) -> "ExportRequest":
         data = require_mapping(value, "export request")
         format_name = text(data.get("format", "tiff"), "export format").lower()
-        if format_name not in ("tiff", "png", "jxl"):
-            raise ValueError("export format must be TIFF, PNG, or JPEG XL")
-        bit_depth = integer(data.get("bit_depth", 16), "export bit depth")
-        if bit_depth not in (8, 16):
-            raise ValueError("export bit depth must be 8 or 16")
+        if format_name not in EXPORT_FORMATS:
+            raise ValueError(EXPORT_FORMAT_ERROR)
+        bit_depth = export_bit_depth(format_name, data.get("bit_depth"))
+        encoding = ExportEncoding.from_mapping(format_name, data.get("encoding"))
         raw_items = data.get("items", [])
         if not isinstance(raw_items, list) or not raw_items:
             raise ValueError("select at least one image to export")
@@ -503,8 +615,18 @@ class ExportRequest:
                 data.get("name_template", DEFAULT_EXPORT_NAME_TEMPLATE)
             ),
             upload=ExportUploadSettings.from_mapping(data.get("upload", {})),
+            encoding=encoding,
             extra_fields=extras_from(
-                data, ("items", "folder", "format", "bit_depth", "name_template", "upload")
+                data,
+                (
+                    "items",
+                    "folder",
+                    "format",
+                    "bit_depth",
+                    "name_template",
+                    "upload",
+                    "encoding",
+                ),
             ),
         )
 
@@ -519,6 +641,7 @@ class ExportRequest:
                 "bit_depth": self.bit_depth,
                 "name_template": self.name_template,
                 "upload": self.upload.to_mapping(),
+                "encoding": self.encoding.to_mapping(),
             }
         )
         return result

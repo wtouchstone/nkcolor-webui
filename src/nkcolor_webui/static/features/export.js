@@ -5,6 +5,7 @@
     'exportFolder',
     'exportFormat',
     'exportBitDepth',
+    'exportEncoding',
     'exportNameTemplate',
     'uploadDestination',
     'immichSettings',
@@ -18,6 +19,47 @@
     'exportSelectionSummary',
     'exportResults',
   ]);
+
+  // Labels and help for the encoder settings. The formats, ranges, and defaults
+  // come from NkcolorApiModels.EXPORT_FORMATS.
+  const SETTING_LABELS = Object.freeze({
+    compression: 'Compression',
+    level: 'Compression',
+    lossless: 'Lossless',
+    distance: 'Distance',
+    effort: 'Effort',
+    quality: 'Quality',
+    chroma: 'Color detail',
+  });
+  const CHOICE_LABELS = Object.freeze({
+    deflate: 'Deflate',
+    lzw: 'LZW',
+    zstd: 'Zstandard',
+    none: 'None',
+    444: 'Full (4:4:4)',
+    422: 'Half (4:2:2)',
+    420: 'Quarter (4:2:0)',
+  });
+  const CHOICE_HOVER = Object.freeze({
+    zstd: 'Many apps, Photoshop included, cannot open this kind of TIFF.',
+  });
+  const RANGE_STEPS = Object.freeze({distance: 0.1});
+  const LOSSY_SETTINGS = new Set(['distance', 'quality', 'chroma']);
+  const LOSSLESS_REASON = 'Lossless files do not use this setting.';
+  const EFFORT_HELP = 'Higher effort makes smaller files, but takes longer.';
+  const FORMAT_HELP = Object.freeze({
+    png: 'Higher compression makes smaller files, but takes longer. The pixels stay the same.',
+    jxl: `Lower distance keeps more detail. ${EFFORT_HELP}`,
+    webp: EFFORT_HELP,
+    avif: EFFORT_HELP,
+  });
+
+  function encodingDefaults(formats) {
+    return Object.fromEntries(Object.entries(formats).map(([format, spec]) => [
+      format,
+      Object.fromEntries(Object.entries(spec.settings).map(([name, setting]) => [name, setting[2]])),
+    ]));
+  }
 
   function requiredFunction(value, name) {
     if (typeof value !== 'function') throw new TypeError(`export feature needs ${name}`);
@@ -73,6 +115,17 @@
           'a target preparation function',
         );
       }
+      this._RangeControl = requiredFunction(
+        options.components?.RangeControl,
+        'components.RangeControl',
+      );
+      if (!options.formats || typeof options.formats !== 'object') {
+        throw new TypeError('export feature needs the export formats');
+      }
+      this._formats = options.formats;
+      this._encoding = encodingDefaults(this._formats);
+      this._bitDepths = {};
+      this._encodingControls = [];
       this._serializeRequest = requiredFunction(options.serializeRequest, 'a request serializer');
       this._request = requiredFunction(options.request, 'a request function');
       this._document = options.document || root.document;
@@ -90,6 +143,10 @@
       this._destinationChanged = () => this.syncDestination();
       this._albumChanged = () => this.syncDestination();
       this._exportClicked = () => this.export();
+      this._formatChanged = () => this.syncFormat();
+      this._bitDepthChanged = () => {
+        this._bitDepths[this._elements.exportFormat.value] = Number(this._elements.exportBitDepth.value);
+      };
     }
 
     get bound() {
@@ -106,7 +163,10 @@
       this._elements.uploadDestination.addEventListener('change', this._destinationChanged);
       this._elements.immichCreateAlbum.addEventListener('change', this._albumChanged);
       this._elements.exportButton.addEventListener('click', this._exportClicked);
+      this._elements.exportFormat.addEventListener('change', this._formatChanged);
+      this._elements.exportBitDepth.addEventListener('change', this._bitDepthChanged);
       this.syncDestination();
+      this.syncFormat();
       this.refreshSelection();
     }
 
@@ -116,6 +176,9 @@
       this._elements.uploadDestination.removeEventListener('change', this._destinationChanged);
       this._elements.immichCreateAlbum.removeEventListener('change', this._albumChanged);
       this._elements.exportButton.removeEventListener('click', this._exportClicked);
+      this._elements.exportFormat.removeEventListener('change', this._formatChanged);
+      this._elements.exportBitDepth.removeEventListener('change', this._bitDepthChanged);
+      this._clearEncodingControls();
     }
 
     refreshSelection() {
@@ -133,13 +196,133 @@
 
     setFormats(formats) {
       const available = formats && typeof formats === 'object' ? formats : {};
-      const jxl = this._elements.exportFormat.querySelector('option[value="jxl"]');
-      if (!jxl) return;
-      jxl.disabled = !available.jxl;
-      jxl.title = available.jxl ? 'Lossless JPEG XL' : 'JPEG XL is not available in this build.';
-      if (!available.jxl && this._elements.exportFormat.value === 'jxl') {
-        this._elements.exportFormat.value = 'tiff';
+      for (const option of this._elements.exportFormat.querySelectorAll('option')) {
+        // TIFF and PNG need no optional codec.
+        const usable = ['tiff', 'png'].includes(option.value) || Boolean(available[option.value]);
+        option.disabled = !usable;
+        if (usable) option.removeAttribute('title');
+        else option.title = `${this._formats[option.value]?.label || option.value} is not available in this build.`;
       }
+      if (this._elements.exportFormat.selectedOptions[0]?.disabled) {
+        this._elements.exportFormat.value = 'tiff';
+        this.syncFormat();
+      }
+    }
+
+    /** The encoder settings the next export sends for one format. */
+    encodingFor(format) {
+      return clone(this._encoding[format] || {});
+    }
+
+    /** Show the bit depths and encoder settings of the selected format. */
+    syncFormat() {
+      const format = this._elements.exportFormat.value;
+      const spec = this._formats[format];
+      if (!spec) return;
+      const depth = this._elements.exportBitDepth;
+      // Each format keeps its own bit depth, as it keeps its other settings.
+      const kept = this._bitDepths[format];
+      depth.replaceChildren(...spec.bitDepths.map(bits => {
+        const option = this._document.createElement('option');
+        option.value = String(bits);
+        option.textContent = `${bits}-bit`;
+        return option;
+      }));
+      depth.value = String(spec.bitDepths.includes(kept) ? kept : spec.bitDepths[0]);
+      depth.disabled = spec.bitDepths.length < 2;
+      this._buildEncodingControls(format, spec);
+    }
+
+    _clearEncodingControls() {
+      for (const control of this._encodingControls) control.destroy();
+      this._encodingControls = [];
+      this._elements.exportEncoding.replaceChildren();
+    }
+
+    _buildEncodingControls(format, spec) {
+      this._clearEncodingControls();
+      const values = this._encoding[format];
+      const host = this._elements.exportEncoding;
+      const lossyControls = [];
+      const syncLossless = () => {
+        const off = values.lossless === true;
+        for (const {control, element} of lossyControls) {
+          if (control) {
+            control.setDisabled(off, LOSSLESS_REASON);
+          } else {
+            element.disabled = off;
+            if (off) element.title = LOSSLESS_REASON;
+            else element.removeAttribute('title');
+          }
+        }
+      };
+      for (const [name, [kind, allowed, fallback]] of Object.entries(spec.settings)) {
+        const id = `exportEncoding-${format}-${name}`;
+        const text = SETTING_LABELS[name] || name;
+        if (kind === 'boolean') {
+          const label = this._document.createElement('label');
+          label.className = 'toggle';
+          const input = this._document.createElement('input');
+          input.type = 'checkbox';
+          input.id = id;
+          input.checked = Boolean(values[name]);
+          input.addEventListener('change', () => {
+            values[name] = input.checked;
+            syncLossless();
+          });
+          const span = this._document.createElement('span');
+          span.textContent = text;
+          label.append(input, span);
+          host.append(label);
+        } else if (kind === 'choice') {
+          const label = this._document.createElement('label');
+          label.append(text);
+          const select = this._document.createElement('select');
+          select.id = id;
+          for (const value of allowed) {
+            const option = this._document.createElement('option');
+            option.value = value;
+            option.textContent = CHOICE_LABELS[value] || value;
+            if (CHOICE_HOVER[value]) option.title = CHOICE_HOVER[value];
+            select.append(option);
+          }
+          select.value = String(values[name]);
+          select.addEventListener('change', () => {
+            values[name] = select.value;
+          });
+          label.append(select);
+          host.append(label);
+          if (LOSSY_SETTINGS.has(name)) lossyControls.push({element: select});
+        } else {
+          const step = RANGE_STEPS[name] || 1;
+          const digits = step < 1 ? 1 : 0;
+          const {row, input, output} = this._RangeControl.createRow(this._document, {
+            id, label: text, min: allowed[0], max: allowed[1], step, value: values[name],
+          });
+          const control = new this._RangeControl({
+            input,
+            output,
+            read: () => values[name],
+            write: value => {
+              values[name] = Number(Number(value).toFixed(digits));
+            },
+            preview: () => {},
+            commit: () => {},
+            format: value => Number(value).toFixed(digits),
+            reset: fallback,
+          });
+          this._encodingControls.push(control);
+          host.append(row);
+          if (LOSSY_SETTINGS.has(name)) lossyControls.push({control});
+        }
+      }
+      if (FORMAT_HELP[format]) {
+        const help = this._document.createElement('p');
+        help.className = 'field-help';
+        help.textContent = FORMAT_HELP[format];
+        host.append(help);
+      }
+      syncLossless();
     }
 
     prepareTargets(items) {
@@ -180,6 +363,7 @@
           folder: this._elements.exportFolder.value.trim(),
           format: this._elements.exportFormat.value,
           bit_depth: Number(this._elements.exportBitDepth.value),
+          encoding: this.encodingFor(this._elements.exportFormat.value),
           name_template: this._elements.exportNameTemplate.value,
           upload: {
             destination: this._elements.uploadDestination.value,

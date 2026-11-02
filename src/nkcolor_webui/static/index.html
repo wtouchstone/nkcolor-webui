@@ -304,8 +304,9 @@
       <section>
         <h2>Export</h2>
         <label>Folder<span class="folder-field"><input id="exportFolder" type="text" placeholder="Project exports folder"><button id="exportFolderBrowse" type="button" aria-label="Browse export folders" data-glyph="more"></button></span></label>
-        <label>Format<select id="exportFormat"><option value="tiff">TIFF</option><option value="png">PNG</option><option value="jxl">JPEG XL</option></select></label>
+        <label>Format<select id="exportFormat"><option value="tiff">TIFF</option><option value="png">PNG</option><option value="jxl">JPEG XL</option><option value="jpeg">JPEG</option><option value="webp">WebP</option><option value="avif">AVIF</option></select></label>
         <label>Bit depth<select id="exportBitDepth"><option value="16">16-bit</option><option value="8">8-bit</option></select></label>
+        <div id="exportEncoding"></div>
         <label>Name<input id="exportNameTemplate" type="text" value="{{original name}}_edited"></label>
         <p class="field-help">Names can use {{original name}}, {{index}}, and {{frame}}.</p>
         <label>Upload destination<select id="uploadDestination"><option value="none">None</option><option value="immich">Immich</option></select></label>

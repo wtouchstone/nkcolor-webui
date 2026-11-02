@@ -708,16 +708,85 @@
     return result;
   }
 
-  const EXPORT_FIELDS = ['items', 'folder', 'format', 'bit_depth', 'name_template', 'upload'];
+  const EXPORT_FIELDS = ['items', 'folder', 'format', 'bit_depth', 'name_template', 'upload', 'encoding'];
+  // Each format's label, bit depths (default first), and encoder settings as
+  // [kind, allowed values or [min, max], default]. These mirror EXPORT_FORMATS and
+  // EXPORT_ENCODING_SETTINGS in models/operations.py.
+  const CHROMA_SETTING = Object.freeze(['choice', Object.freeze(['444', '422', '420']), '444']);
+  const EXPORT_FORMATS = Object.freeze({
+    tiff: {label: 'TIFF', bitDepths: [16, 8], settings: {
+      compression: ['choice', ['deflate', 'lzw', 'zstd', 'none'], 'deflate'],
+    }},
+    png: {label: 'PNG', bitDepths: [16, 8], settings: {level: ['integer', [0, 9], 3]}},
+    jxl: {label: 'JPEG XL', bitDepths: [16, 8], settings: {
+      lossless: ['boolean', null, true],
+      distance: ['number', [0.1, 25], 1],
+      effort: ['integer', [1, 10], 7],
+    }},
+    jpeg: {label: 'JPEG', bitDepths: [8], settings: {
+      quality: ['integer', [1, 100], 92],
+      chroma: CHROMA_SETTING,
+    }},
+    webp: {label: 'WebP', bitDepths: [8], settings: {
+      lossless: ['boolean', null, false],
+      quality: ['integer', [1, 100], 90],
+      effort: ['integer', [0, 6], 4],
+    }},
+    avif: {label: 'AVIF', bitDepths: [10, 12, 8], settings: {
+      lossless: ['boolean', null, false],
+      quality: ['integer', [0, 100], 80],
+      effort: ['integer', [0, 10], 4],
+      chroma: CHROMA_SETTING,
+    }},
+  });
+
+  function depthText(depths) {
+    const ordered = depths.slice().sort((a, b) => a - b).map(String);
+    if (ordered.length < 3) return ordered.join(' or ');
+    return `${ordered.slice(0, -1).join(', ')}, or ${ordered[ordered.length - 1]}`;
+  }
+
+  function adaptExportEncoding(format, value) {
+    const spec = EXPORT_FORMATS[format];
+    const source = record(value === undefined || value === null ? {} : value, 'export encoding');
+    const unknown = Object.keys(source).filter(name => !Object.prototype.hasOwnProperty.call(spec.settings, name)).sort();
+    if (unknown.length) throw new RangeError(`${spec.label} export has no setting named ${unknown[0]}`);
+    const result = {};
+    for (const [name, [kind, allowed, fallback]] of Object.entries(spec.settings)) {
+      const title = `${spec.label} ${name}`;
+      if (kind === 'boolean') {
+        result[name] = boolean(source[name], fallback, title);
+      } else if (kind === 'choice') {
+        const choice = string(source[name] === undefined ? fallback : source[name], title).toLowerCase();
+        if (!allowed.includes(choice)) throw new RangeError(`${title} must be one of ${allowed.join(', ')}`);
+        result[name] = choice;
+      } else {
+        const amount = kind === 'integer'
+          ? integer(source[name], fallback, title)
+          : number(source[name], fallback, title);
+        if (amount < allowed[0] || amount > allowed[1]) {
+          throw new RangeError(`${title} must be from ${allowed[0]} to ${allowed[1]}`);
+        }
+        result[name] = amount;
+      }
+    }
+    return result;
+  }
 
   function adaptExportRequest(value) {
     const source = record(value, 'export request');
     if (!Array.isArray(source.items) || !source.items.length) throw new RangeError('select at least one image to export');
     if (source.items.length > 200) throw new RangeError('export at most 200 images at one time');
     const format = string(source.format === undefined ? 'tiff' : source.format, 'export format').toLowerCase();
-    if (!['tiff', 'png', 'jxl'].includes(format)) throw new RangeError('export format must be TIFF, PNG, or JPEG XL');
-    const bitDepth = integer(source.bit_depth, 16, 'export bit depth');
-    if (![8, 16].includes(bitDepth)) throw new RangeError('export bit depth must be 8 or 16');
+    if (!Object.prototype.hasOwnProperty.call(EXPORT_FORMATS, format)) {
+      throw new RangeError('export format must be TIFF, PNG, JPEG XL, JPEG, WebP, or AVIF');
+    }
+    const {label, bitDepths} = EXPORT_FORMATS[format];
+    const bitDepth = integer(source.bit_depth, bitDepths[0], 'export bit depth');
+    if (!bitDepths.includes(bitDepth)) {
+      throw new RangeError(`${label} export bit depth must be ${depthText(bitDepths)}`);
+    }
+    const encoding = adaptExportEncoding(format, source.encoding);
     return {
       ...extraFields(source, EXPORT_FIELDS),
       items: source.items.map(adaptExportItemRequest),
@@ -726,6 +795,7 @@
       bit_depth: bitDepth,
       name_template: exportNameTemplate(source.name_template === undefined ? '{{original name}}_edited' : source.name_template),
       upload: adaptExportUploadSettings(source.upload === undefined ? {} : source.upload),
+      encoding,
     };
   }
 
@@ -995,6 +1065,7 @@
     serializeClientPrecalReferenceRequest,
     adaptExportRequest,
     serializeExportRequest,
+    EXPORT_FORMATS,
     adaptDebugEventRequest,
     serializeDebugEventRequest,
     adaptEmptyJsonRequest,

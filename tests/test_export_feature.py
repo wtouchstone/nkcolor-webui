@@ -7,13 +7,12 @@ import pytest
 from browser_harness import CHROME, running_browser
 
 
-MODULE = (
-    Path(__file__).resolve().parents[1]
-    / "src"
-    / "nkcolor_webui"
-    / "static"
-    / "features"
-    / "export.js"
+STATIC = Path(__file__).resolve().parents[1] / "src" / "nkcolor_webui" / "static"
+MODULE = STATIC / "features" / "export.js"
+SUPPORT = (STATIC / "range-control.js", STATIC / "api-models.js")
+FEATURE_PARTS = (
+    "components:{RangeControl:NkcolorRangeControl.RangeControl},"
+    "formats:NkcolorApiModels.EXPORT_FORMATS,"
 )
 
 
@@ -27,8 +26,12 @@ document.body.innerHTML = `
     <option value="tiff">TIFF</option>
     <option value="png">PNG</option>
     <option value="jxl">JPEG XL</option>
+    <option value="jpeg">JPEG</option>
+    <option value="webp">WebP</option>
+    <option value="avif">AVIF</option>
   </select>
   <select id="exportBitDepth"><option value="16">16</option><option value="8">8</option></select>
+  <div id="exportEncoding"></div>
   <input id="exportNameTemplate" value="{{original name}}_edited">
   <select id="uploadDestination"><option value="none">None</option><option value="immich">Immich</option></select>
   <div id="immichSettings" class="hidden"></div>
@@ -45,9 +48,15 @@ document.body.innerHTML = `
 """
 
 
-def install_feature(page, *, selection="{selected:[],active:null}", result="{}"):
+def load_modules(page):
     page.evaluate(EXPORT_MARKUP)
+    for path in SUPPORT:
+        page.evaluate(path.read_text())
     page.evaluate(MODULE.read_text())
+
+
+def install_feature(page, *, selection="{selected:[],active:null}", result="{}"):
+    load_modules(page)
     page.evaluate(
         f"""
         globalThis.__exportSelection={selection};
@@ -56,6 +65,7 @@ def install_feature(page, *, selection="{selected:[],active:null}", result="{}")
         globalThis.__exportResult={result};
         globalThis.__exportFeature=new NkcolorExportFeature.ExportFeature({{
           lookup:id=>document.getElementById(id),
+          {FEATURE_PARTS}
           getSelection:()=>globalThis.__exportSelection,
           prepareTargets:items=>{{
             globalThis.__prepared.push(items.map(item=>item.id));
@@ -169,6 +179,7 @@ def test_export_feature_preserves_payload_results_and_immich_output_in_a_browser
                         "folder": "/roll/exports",
                         "format": "tiff",
                         "bit_depth": 16,
+                        "encoding": {"compression": "deflate"},
                         "name_template": "{{original name}}_edited",
                         "upload": {
                             "destination": "immich",
@@ -253,7 +264,7 @@ def test_export_feature_applies_format_support_and_removes_its_listeners():
             },
             "enabled": {
                 "jxlDisabled": False,
-                "jxlTitle": "Lossless JPEG XL",
+                "jxlTitle": "",
             },
             "afterDestroy": True,
         }
@@ -261,8 +272,7 @@ def test_export_feature_applies_format_support_and_removes_its_listeners():
 
 def test_target_state_preparation_preserves_order_copies_and_exact_payload():
     with running_browser() as page:
-        page.evaluate(EXPORT_MARKUP)
-        page.evaluate(MODULE.read_text())
+        load_modules(page)
         result = page.evaluate(
             """
             (async()=>{
@@ -277,6 +287,7 @@ def test_target_state_preparation_preserves_order_copies_and_exact_payload():
               let saves=0;const reads=[];
               const feature=new NkcolorExportFeature.ExportFeature({
                 lookup:id=>document.getElementById(id),getSelection:()=>({selected:items,active:null}),
+                components:{RangeControl:NkcolorRangeControl.RangeControl},formats:NkcolorApiModels.EXPORT_FORMATS,
                 targetState:{
                   saveCurrent:()=>{saves++},
                   readEdit:item=>{reads.push(item.id);return edits[item.id]},
@@ -316,3 +327,82 @@ def test_target_state_preparation_preserves_order_copies_and_exact_payload():
         assert result["targets"][1]["edit"]["output"]["brightness"] == 0.1
         assert result["unchanged"] is True
         assert result["digest"] == "652fd1cdde4874ffd925d7a3209af1d143f73c3bb03c2464e97e5698ee8768e3"
+
+
+def test_export_feature_shows_each_formats_settings_and_sends_them_in_a_browser():
+    with running_browser() as page:
+        install_feature(page, selection="{selected:[],active:{id:'active'}}")
+        state = page.evaluate(
+            """(async()=>{
+              const format=document.getElementById('exportFormat');
+              const depth=document.getElementById('exportBitDepth');
+              const host=document.getElementById('exportEncoding');
+              const choose=value=>{format.value=value;format.dispatchEvent(new Event('change'))};
+              const shown=()=>({
+                depths:[...depth.options].map(option=>option.value),
+                depth:depth.value,
+                depthDisabled:depth.disabled,
+                labels:[...host.querySelectorAll('.slider-label, .toggle span, label:not(.toggle):not(.slider-label)')]
+                  .map(label=>label.firstChild.textContent.trim()),
+              });
+              const views={};
+              for(const name of ['tiff','png','jxl','jpeg','webp','avif']){choose(name);views[name]=shown()}
+
+              choose('jxl');
+              const lossless=document.getElementById('exportEncoding-jxl-lossless');
+              const distance=document.getElementById('exportEncoding-jxl-distanceValue');
+              const lockedWhileLossless=distance.disabled;
+              lossless.checked=false;lossless.dispatchEvent(new Event('change'));
+              distance.value='2.5';distance.dispatchEvent(new Event('change'));
+              const effort=document.getElementById('exportEncoding-jxl-effortValue');
+              effort.value='9';effort.dispatchEvent(new Event('change'));
+              await __exportFeature.export();
+              const jxl=__exportCalls.at(-1).payload;
+
+              choose('avif');
+              depth.value='12';depth.dispatchEvent(new Event('change'));
+              document.getElementById('exportEncoding-avif-chroma').value='420';
+              document.getElementById('exportEncoding-avif-chroma').dispatchEvent(new Event('change'));
+              await __exportFeature.export();
+              const avif=__exportCalls.at(-1).payload;
+
+              choose('jxl');
+              depth.value='8';depth.dispatchEvent(new Event('change'));
+              const kept=__exportFeature.encodingFor('jxl');
+              choose('avif');
+              const avifDepth=depth.value;
+              choose('jxl');
+              return {views,lockedWhileLossless,unlocked:distance.disabled,
+                jxl:[jxl.format,jxl.bit_depth,jxl.encoding],
+                avif:[avif.format,avif.bit_depth,avif.encoding],
+                kept,keptDepth:depth.value,avifDepth};
+            })()"""
+        )
+        assert state["views"] == {
+            "tiff": {"depths": ["16", "8"], "depth": "16", "depthDisabled": False, "labels": ["Compression"]},
+            "png": {"depths": ["16", "8"], "depth": "16", "depthDisabled": False, "labels": ["Compression"]},
+            "jxl": {
+                "depths": ["16", "8"], "depth": "16", "depthDisabled": False,
+                "labels": ["Lossless", "Distance", "Effort"],
+            },
+            "jpeg": {"depths": ["8"], "depth": "8", "depthDisabled": True, "labels": ["Quality", "Color detail"]},
+            "webp": {
+                "depths": ["8"], "depth": "8", "depthDisabled": True,
+                "labels": ["Lossless", "Quality", "Effort"],
+            },
+            "avif": {
+                "depths": ["10", "12", "8"], "depth": "10", "depthDisabled": False,
+                "labels": ["Lossless", "Quality", "Effort", "Color detail"],
+            },
+        }
+        assert state["lockedWhileLossless"] is True
+        assert state["unlocked"] is False
+        assert state["jxl"] == ["jxl", 16, {"lossless": False, "distance": 2.5, "effort": 9}]
+        assert state["avif"] == [
+            "avif",
+            12,
+            {"lossless": False, "quality": 80, "effort": 4, "chroma": "420"},
+        ]
+        assert state["kept"] == {"lossless": False, "distance": 2.5, "effort": 9}
+        assert state["keptDepth"] == "8"
+        assert state["avifDepth"] == "12"
