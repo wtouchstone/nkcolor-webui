@@ -1,7 +1,8 @@
 """A frame's rotation reaches its scan, through the real server and page.
 
 User report (2026-10-28): a rotation given to a frame after the thumbnails
-was not carried over when the real scan came in. These tests run the real
+was not carried over when the real scan came in. User report (2026-11-01):
+a rotation given after Scan was pressed was lost the same way. These tests run the real
 web UI server and page with a stand-in nkscan that writes small scans.
 """
 
@@ -33,6 +34,12 @@ if "--version" in args:
 if not args or args[0] != "scan":
     sys.exit(0)
 base = Path(args[args.index("--basename") + 1])
+import os, time
+gate = os.environ.get("NKSCAN_TEST_GATE")
+if gate:
+    Path(gate + ".waiting").write_text("1")
+    while not Path(gate).exists():
+        time.sleep(0.05)
 count = len(args[args.index("--frames") + 1].split(",")) if "--frames" in args else 1
 for n in range(1, count + 1):
     scan = np.full((60, 90, 3), 20000, dtype=np.uint16)
@@ -149,3 +156,35 @@ def test_an_editor_rotation_of_a_preview_reaches_the_scan(app):
 
     assert shown == [[2, 2], [3, 3]], stored
     assert stored == [[2, 2], [3, 3]]
+
+
+def test_a_rotation_made_while_the_scan_runs_reaches_the_scan(app, tmp_path, monkeypatch):
+    page, port = app
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("NKSCAN_TEST_GATE", str(gate))
+    page.evaluate("scanFeature.scan(scanFrames.filter(f=>f.queued)).catch(e=>window.SCAN_ERROR=String(e));true")
+    deadline = time.monotonic() + 60
+    while not Path(str(gate) + ".waiting").exists():
+        assert time.monotonic() < deadline, "nkscan never started"
+        time.sleep(0.1)
+    # Scan was pressed with both frames at the default 3. Turn frame 1 now.
+    page.evaluate("rotateScanFrame(scanFrames[0],1);true")
+    time.sleep(1.5)
+    gate.write_text("go")
+    _until(page, "libraryItems.filter(e=>!e.preview&&String(e.name).startsWith('Scan')).length>=2 || !!window.SCAN_ERROR", 90)
+    assert page.evaluate("window.SCAN_ERROR||null") is None
+    time.sleep(3)
+    shown = page.evaluate(
+        "libraryItems.filter(e=>!e.preview&&String(e.name).startsWith('Scan')).sort((a,b)=>a.frame-b.frame)"
+        ".map(e=>[e.frame_rotation,savedEditState.read('capture:'+e.id)?.geometry?.quarter_turns])"
+    )
+    server = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ui-state").read())
+    edits = (server["state"] or {}).get("frame_edits", {})
+    stored = [
+        [item.get("frame_rotation"), edits.get("capture:" + item["id"], {}).get("geometry", {}).get("quarter_turns")]
+        for item in sorted(server["library"], key=lambda value: value.get("frame") or 0)
+        if not item.get("preview")
+    ]
+
+    assert shown == [[0, 0], [3, 3]], stored
+    assert stored == [[0, 0], [3, 3]]

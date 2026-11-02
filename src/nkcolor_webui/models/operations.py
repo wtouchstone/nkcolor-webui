@@ -243,6 +243,30 @@ class SaveScanPresetRequest:
 
 
 @dataclass(frozen=True)
+class FrameOrientationRequest:
+    """Turn one scan frame: its pending edit, its preview, its scan, its card."""
+
+    frame: int
+    quarter_turns: int
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "FrameOrientationRequest":
+        data = require_mapping(value, "frame orientation")
+        if "frame" not in data or "quarter_turns" not in data:
+            raise ValueError("frame orientation needs frame and quarter_turns")
+        frame = integer(data["frame"], "frame orientation frame")
+        if frame < 1:
+            raise ValueError("frame orientation frame must be at least 1")
+        return cls(
+            frame=frame,
+            quarter_turns=integer(data["quarter_turns"], "frame orientation quarter turns") % 4,
+        )
+
+    def to_mapping(self) -> dict:
+        return {"frame": self.frame, "quarter_turns": self.quarter_turns}
+
+
+@dataclass(frozen=True)
 class ClientPrecalSourceRequest:
     id: str
     geometry: GeometryState = field(default_factory=lambda: GeometryState.from_mapping({}))

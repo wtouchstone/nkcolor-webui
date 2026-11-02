@@ -490,6 +490,101 @@ def test_new_scanner_result_saves_its_orientation_as_an_image_edit(tmp_path):
     state.close()
 
 
+def _scan_state(tmp_path):
+    data = tmp_path / "app-data"
+    roll = tmp_path / "roll"
+    data.mkdir()
+    roll.mkdir()
+    state = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    state.project = Project(roll, data_root=data / "project-cache")
+    return state, roll
+
+
+def _frame_edits(state):
+    return state.shared_ui_state()["state"]["frame_edits"]
+
+
+def test_a_turn_made_after_scan_was_pressed_reaches_the_scan(tmp_path):
+    # User report 2026-11-01: a frame turned after Scan was pressed scanned
+    # in the old orientation. The request said 3; the frame is now at 1.
+    state, roll = _scan_state(tmp_path)
+    image = roll / "frame-01.tiff"
+    _write_packed(image)
+    state.set_frame_orientation(1, 1)
+
+    capture_id = state.register_capture(
+        image, image=image, frame=0, frame_rotation=3, scanner_result=True
+    )
+
+    assert _frame_edits(state)[f"capture:{capture_id}"]["geometry"]["quarter_turns"] == 1
+    assert state.library_items()[0]["frame_rotation"] == 1
+    saved = json.loads(
+        (state.project.metadata_for(image) / "nkcolor" / "edits.json").read_text()
+    )
+    assert saved["edit"]["geometry"]["quarter_turns"] == 1
+    state.close()
+
+
+def test_a_turn_after_the_scan_landed_reaches_the_scan(tmp_path):
+    # The page may turn the frame before it has heard of the new scan.
+    state, roll = _scan_state(tmp_path)
+    image = roll / "frame-01.tiff"
+    _write_packed(image)
+    capture_id = state.register_capture(
+        image, image=image, frame=0, frame_rotation=3, scanner_result=True
+    )
+
+    state.set_frame_orientation(1, 2)
+
+    edits = _frame_edits(state)
+    assert edits[f"capture:{capture_id}"]["geometry"]["quarter_turns"] == 2
+    assert edits["pending-frame:1"]["geometry"]["quarter_turns"] == 2
+    assert state.library_items()[0]["frame_rotation"] == 2
+    assert state.frame_orientation(1, 0) == 2
+    state.close()
+
+
+def test_a_scan_takes_its_preview_edit_and_the_frame_orientation(tmp_path):
+    state, roll = _scan_state(tmp_path)
+    preview = tmp_path / "preview.tiff"
+    image = roll / "frame-01.tiff"
+    _write_packed(preview)
+    _write_packed(image)
+    preview_id = state.register_capture(preview, image=preview, frame=0, preview=True)
+    saved = state.shared_state_service.snapshot().to_mapping()["state"]
+    saved.setdefault("frame_edits", {})[f"capture:{preview_id}"] = {
+        "geometry": {"quarter_turns": 3, "crop": [0.1, 0.1, 0.9, 0.9], "crop_modified": True},
+        "output": {"brightness": 0.31},
+    }
+    state.shared_state_service.replace(saved, author="test", sanitize=False)
+    state.set_frame_orientation(1, 1)
+
+    capture_id = state.register_capture(
+        image, image=image, frame=0, frame_rotation=3, scanner_result=True
+    )
+
+    geometry = _frame_edits(state)[f"capture:{capture_id}"]["geometry"]
+    assert geometry["quarter_turns"] == 1
+    assert geometry["crop"] == [0.1, 0.1, 0.9, 0.9]
+    assert geometry["crop_modified"] is True
+    assert _frame_edits(state)[f"capture:{capture_id}"]["output"]["brightness"] == 0.31
+    state.close()
+
+
+def test_a_frame_without_a_turn_keeps_the_requested_orientation(tmp_path):
+    state, roll = _scan_state(tmp_path)
+    image = roll / "frame-01.tiff"
+    _write_packed(image)
+    assert state.frame_orientation(1, 3) == 3
+
+    capture_id = state.register_capture(
+        image, image=image, frame=0, frame_rotation=3, scanner_result=True
+    )
+
+    assert _frame_edits(state)[f"capture:{capture_id}"]["geometry"]["quarter_turns"] == 3
+    state.close()
+
+
 def test_raw_preview_keeps_the_scanner_tone_direction():
     source = np.zeros((64, 96, 3), dtype=np.uint16)
     source[:, :32] = 4000

@@ -891,6 +891,9 @@ class ScanService:
             quality="display",
         )
         image_shape = editor.full_source_shape
+        quarter_turns = scanner_quarter_turns(
+            self._job.frame_orientation(source_frame, quarter_turns)
+        )
         shown = rotate_scanner_image(shown, quarter_turns)
         thumbnail = capture / "thumbnail.jpg"
         thumbnail.write_bytes(self._encode_jpeg(shown, quality=88))
@@ -1216,9 +1219,14 @@ class ScanJob:
         on_eject=None,
         work_queue: Optional[PriorityWorkQueue] = None,
         banding: Optional[BandingService] = None,
+        frame_orientation=None,
     ):
         self.cli = cli
         self.banding = banding
+        # The frame's orientation as it is now, by frame number. A turn made
+        # after the scan was queued must reach the scan, so the request's
+        # value is only the fallback.
+        self.frame_orientation = frame_orientation or (lambda _frame, fallback: fallback)
         self.library = Path(library)
         self.on_capture = on_capture
         self.on_eject = on_eject
@@ -1756,7 +1764,10 @@ class ScanJob:
             selected_items = list(options.get("frame_items", []))
             frame_item = selected_items[number - 1] if number <= len(selected_items) else {}
             adjustment = int(frame_item.get("adjustment", 0))
-            quarter_turns = scanner_quarter_turns(frame_item.get("quarter_turns"))
+            requested_turns = scanner_quarter_turns(frame_item.get("quarter_turns"))
+            quarter_turns = scanner_quarter_turns(
+                self.frame_orientation(source_frame, requested_turns)
+            )
             replacement = frame_item.get("_replacement")
             project = Project(project_root, data_root=self.library / "project-cache")
             visible, replace_image, kept = publication_target(
@@ -1866,6 +1877,9 @@ class ScanJob:
                 phase_started = begin("writing thumbnail")
                 app_metadata = project.metadata_for(visible) / "nkcolor"
                 app_metadata.mkdir(parents=True, exist_ok=True)
+                quarter_turns = scanner_quarter_turns(
+                    self.frame_orientation(source_frame, quarter_turns)
+                )
                 image = rotate_scanner_image(image, quarter_turns)
                 scale = min(1.0, 480.0 / max(image.shape[:2]))
                 if scale < 1.0:

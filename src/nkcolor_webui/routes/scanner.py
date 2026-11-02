@@ -7,6 +7,8 @@ from typing import Optional, Union
 from nkcolor_webui.models import (
     BandingStatusResponse,
     EmptyRequest,
+    FrameOrientationRequest,
+    SharedStateEnvelope,
     SaveScanPresetRequest,
     ScanJobState,
     ScanPresetItem,
@@ -189,6 +191,12 @@ def post(request: HttpRequest, state) -> RouteResponse:
             state.scan_service.queue_banding_diagnostics(data)
         ).to_mapping()
         return HttpResponse.json_response(value, status=202)
+    if request.path == "/api/scanner/frames/orientation":
+        request_model = FrameOrientationRequest.from_mapping(data)
+        state.set_frame_orientation(request_model.frame, request_model.quarter_turns)
+        return HttpResponse.json_response(
+            SharedStateEnvelope.from_mapping(state.shared_ui_state()).to_mapping()
+        )
     if request.path == "/api/scanner/calibrate":
         ScanSettings.from_mapping(data)
         state.remember_scanner_settings(data.get("ui_scanner"))

@@ -157,6 +157,7 @@ from .services.chart_mark_service import ChartMarkService
 from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
 from .services.export_service import ExportService, write_export_image
+from .models.scan import DEFAULT_SCAN_QUARTER_TURNS
 from .services.project_service import ProjectService, StaleProjectError
 from .services.scan_service import (
     ScanJob,
@@ -276,6 +277,9 @@ def read_frame_rotation(capture: Path) -> Optional[int]:
     placement = read_frame_placement(capture)
     return None if placement is None else placement.quarter_turns
 
+
+#: Serializes every write of a scan frame's orientation (see set_frame_orientation).
+_ORIENTATION_LOCK = threading.RLock()
 
 STATIC = Path(__file__).with_name("static")
 LOGGER = logging.getLogger("nkcolor.webui")
@@ -1599,6 +1603,7 @@ class State:
             lambda: self.clear_scanner_ephemera(media_ejected=True),
             self.work_queue,
             banding=self.banding_service,
+            frame_orientation=self.frame_orientation,
         )
         self.scan_service = ScanService(
             job,
@@ -1791,6 +1796,7 @@ class State:
         self.editor_service.remove_context(capture_id)
         self.persisted_image_signatures.pop(capture_id, None)
         obsolete_preview = None
+        preview_id = None
         with self.capture_lock:
             if frame is not None:
                 preview_id = self.scan_service.pop_preview(frame)
@@ -1832,14 +1838,17 @@ class State:
             self.editor_service.invalidate_density_bounds()
             if hasattr(self, "thumbnail_service"):
                 self.thumbnail_service.clear()
+            previous_scan_id = None
             if preview and frame is not None:
                 self.scan_service.associate_preview(frame, capture_id)
             elif scanner_result and frame is not None:
-                self.scan_service.associate_scan(frame, capture_id)
+                previous_scan_id = self.scan_service.associate_scan(frame, capture_id)
             generation = self.project_generation
         self._discard_preview_files(obsolete_preview)
-        if scanner_result:
-            self._remember_scanner_rotation(capture_id, frame_rotation)
+        if (scanner_result or preview) and frame is not None:
+            self._adopt_frame_edit(
+                capture_id, frame + 1, (preview_id, previous_scan_id), frame_rotation
+            )
         if prepared_editor is not None:
             try:
                 self._prepare_capture_context(
@@ -1866,22 +1875,130 @@ class State:
             )
         return capture_id
 
-    def _remember_scanner_rotation(self, capture_id: str, quarter_turns: int) -> None:
-        """Store acquisition orientation as the new scan's per-image edit."""
+    # A scan frame's orientation has one owner: its saved edit in the shared
+    # state. Before a scan that edit is ``pending-frame:<n>`` or the frame's
+    # preview; after it, the scan's own ``capture:<id>``. Only the server
+    # writes it (set_frame_orientation), and every reader takes the value at
+    # the moment it needs it. 2026-11-01: a turn made after Scan was pressed
+    # was lost, because the scan kept the value from its request, wrote it
+    # over the frame's edit, and baked it into the thumbnail.
+
+    def _frame_edit_keys(self, frame_number: int) -> List[str]:
+        """Return every saved-edit key that belongs to one scan frame."""
+        frame_index = int(frame_number) - 1
+        keys = []
+        scan_service = getattr(self, "scan_service", None)
+        if scan_service is not None:
+            for capture_id in (
+                scan_service.preview_capture_id(frame_index),
+                scan_service.scan_capture_id(frame_index),
+            ):
+                if capture_id:
+                    keys.append(f"capture:{capture_id}")
+        keys.append(f"pending-frame:{int(frame_number)}")
+        return keys
+
+    def frame_orientation(self, frame_number: int, fallback=None) -> int:
+        """Return a scan frame's orientation as it is now."""
         saved = self.shared_state_service.snapshot().to_mapping()["state"]
-        frame_edits = saved.setdefault("frame_edits", {})
-        key = f"capture:{capture_id}"
-        edit = json.loads(json.dumps(frame_edits.get(key, {})))
-        geometry = dict(edit.get("geometry", {}))
-        geometry["quarter_turns"] = scanner_quarter_turns(quarter_turns)
-        edit["geometry"] = geometry
-        frame_edits[key] = edit
+        frame_edits = saved.get("frame_edits", {})
+        if isinstance(frame_edits, dict):
+            for key in self._frame_edit_keys(frame_number):
+                edit = frame_edits.get(key)
+                geometry = edit.get("geometry") if isinstance(edit, dict) else None
+                if isinstance(geometry, dict) and geometry.get("quarter_turns") is not None:
+                    return scanner_quarter_turns(geometry["quarter_turns"])
+        return scanner_quarter_turns(fallback)
+
+    def _write_frame_edits(self, saved: Dict[str, object]) -> None:
         saved["schema"] = SHARED_STATE_SCHEMA
         snapshot = self.shared_state_service.replace(
             saved, author="server", sanitize=False
         )
         if self.project is not None:
             self._persist_ui_state(snapshot.to_mapping()["state"], snapshot.revision)
+
+    def set_frame_orientation(self, frame_number: int, quarter_turns: int) -> int:
+        """Turn one scan frame: its pending edit, its preview, its scan and its card.
+
+        A scan in progress reads the value when it lands, so a turn made after
+        Scan was pressed reaches the scanned image.
+        """
+        turns = scanner_quarter_turns(quarter_turns)
+        frame_number = int(frame_number)
+        with _ORIENTATION_LOCK:
+            saved = self.shared_state_service.snapshot().to_mapping()["state"]
+            frame_edits = saved.setdefault("frame_edits", {})
+            keys = self._frame_edit_keys(frame_number)
+            for key in keys:
+                edit = json.loads(json.dumps(frame_edits.get(key, {})))
+                edit["geometry"] = {**dict(edit.get("geometry", {})), "quarter_turns": turns}
+                frame_edits[key] = edit
+            drafts = saved.get("geometry_drafts")
+            if isinstance(drafts, dict):
+                for key in keys:
+                    if isinstance(drafts.get(key), dict):
+                        drafts[key] = {**drafts[key], "quarter_turns": turns}
+            for frame in saved.get("scan_frames", []) or []:
+                if isinstance(frame, dict) and frame.get("frame") == frame_number:
+                    frame["quarterTurns"] = turns
+            self._write_frame_edits(saved)
+        capture_ids = [key.split(":", 1)[1] for key in keys if key.startswith("capture:")]
+        with self.capture_lock:
+            for capture_id in capture_ids:
+                item = self.captures.get(capture_id)
+                if item is not None:
+                    item["frame_rotation"] = turns
+        return turns
+
+    def _adopt_frame_edit(
+        self,
+        capture_id: str,
+        frame_number: int,
+        replaced_ids,
+        fallback,
+    ) -> int:
+        """Give a new capture its frame's saved edit, turned as the frame is now.
+
+        ``replaced_ids`` are the frame's preview and earlier scan that this
+        capture replaces, taken before they were let go. The frame's edit is
+        the first of those that has one, or its pending edit. An edit the
+        capture already has keeps everything but the orientation.
+        """
+        with _ORIENTATION_LOCK:
+            saved = self.shared_state_service.snapshot().to_mapping()["state"]
+            frame_edits = saved.setdefault("frame_edits", {})
+            sources = [
+                f"capture:{replaced}"
+                for replaced in replaced_ids
+                if replaced and replaced != capture_id
+            ]
+            sources.append(f"pending-frame:{int(frame_number)}")
+            turns = None
+            for key in sources:
+                geometry = (frame_edits.get(key) or {}).get("geometry") or {}
+                if geometry.get("quarter_turns") is not None:
+                    turns = scanner_quarter_turns(geometry["quarter_turns"])
+                    break
+            if turns is None:
+                turns = scanner_quarter_turns(fallback)
+            target = f"capture:{capture_id}"
+            edit = frame_edits.get(target)
+            if not isinstance(edit, dict):
+                source = next(
+                    (frame_edits[key] for key in sources if isinstance(frame_edits.get(key), dict)),
+                    {},
+                )
+                edit = source
+            edit = json.loads(json.dumps(edit))
+            edit["geometry"] = {**dict(edit.get("geometry", {})), "quarter_turns": turns}
+            frame_edits[target] = edit
+            self._write_frame_edits(saved)
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is not None:
+                item["frame_rotation"] = turns
+        return turns
 
     def _scan_destination(self, requested: str = "") -> Path:
         if requested.strip():
@@ -3897,7 +4014,11 @@ class State:
                 "cms": bool(self.editor.cms_supported),
             }, apply_output=False)
             decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
-            decoded = cv2.rotate(decoded, cv2.ROTATE_90_CLOCKWISE)
+            # The frame's own orientation; the scanner default without one.
+            rotation = item.get("frame_rotation")
+            decoded = np.ascontiguousarray(rotate_scanner_image(
+                decoded, DEFAULT_SCAN_QUARTER_TURNS if rotation is None else rotation
+            ))
             scale = min(1.0, 480.0 / max(decoded.shape[:2]))
             if scale < 1.0:
                 decoded = cv2.resize(decoded, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

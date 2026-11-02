@@ -49,7 +49,7 @@ def test_discovery_uses_the_positioning_adapter_once_and_rejects_duplicates(brow
               clearScanCapture:()=>{}},
             edits:{serializeFrameEdits:()=>{events.push('serialize-edits');return JSON.parse(JSON.stringify(frameEdits))},
               replaceAll:value=>{frameEdits=value;events.push(['replace-edits',JSON.parse(JSON.stringify(value))])},
-              keyFor:()=>'',copy:()=>{}},requests:{deleteCapture:async()=>({})},
+              keyFor:()=>''},requests:{deleteCapture:async()=>({})},
             services:{now:()=>1234,setProject:()=>{},publishProject:()=>{},
               setMediaLoaded:value=>events.push(['media',value]),
               clearFramingStrip:()=>events.push('clear-strip'),
@@ -121,8 +121,7 @@ def test_job_preserves_item_identity_and_orders_capture_side_effects(browser):
           const coordinator=new NkcolorScanWorkspace.ScanWorkspaceCoordinator({
             runtime:{read:()=>runtime,write:patch=>{events.push(['write',JSON.parse(JSON.stringify(patch))]);
               Object.assign(runtime,patch)}},elements,positioning,
-            edits:{serializeFrameEdits:()=>({}),replaceAll:()=>{},keyFor:item=>`frame:${item.frame}`,
-              copy:(source,update)=>events.push(['copy-edit',source,update.capture_id])},
+            edits:{serializeFrameEdits:()=>({}),replaceAll:()=>{},keyFor:item=>`frame:${item.frame}`},
             requests:{deleteCapture:async()=>({})},
             services:{now:()=>1,setProject:(path,library)=>events.push(['project',path,library.length]),
               publishProject:()=>{},setMediaLoaded:()=>{},clearFramingStrip:()=>{},loadFramingStrip:()=>{},
@@ -153,7 +152,8 @@ def test_job_preserves_item_identity_and_orders_capture_side_effects(browser):
     assert result["beforeMicrotask"] == [
         ["preview-update", 2, "processing"],
         ["resolve-frame", 1],
-        ["copy-edit", "capture:preview-a", "scan-a"],
+        # 2026-11-01: the server gives a new scan its frame's edit, turned as
+        # the frame is when the scan lands; the page copies nothing.
         ["attach-capture", 1, "scan-a"],
         ["capture-item", 1],
         "schedule-microtask",
@@ -212,7 +212,7 @@ def test_terminal_scan_job_does_not_recreate_frames_after_strip_is_cleared(brows
                 const item={frame:update.frame};frames.push(item);return item},
               applyScanCapture:()=>events.push('attach'),captureLibraryItem:()=>({}),
               resolveScannedCapture:()=>null,clearScanCapture:()=>{}},
-            edits:{serializeFrameEdits:()=>({}),replaceAll:()=>{},keyFor:()=>'',copy:()=>events.push('copy')},
+            edits:{serializeFrameEdits:()=>({}),replaceAll:()=>{},keyFor:()=>''},
             requests:{deleteCapture:async()=>({})},
             services:{now:()=>1,setProject:()=>{},publishProject:()=>{},setMediaLoaded:()=>{},
               clearFramingStrip:()=>{},loadFramingStrip:()=>{},
@@ -258,7 +258,7 @@ def test_delete_submitted_and_clear_actions_preserve_order(browser):
               resolveScannedCapture:item=>item.frame===1?runtime.libraryItems[0]:null,
               clearScanCapture:(frame,id)=>{events.push(['clear-capture',frame.frame,id]);
                 if(frame.scan_capture_id===id)delete frame.scan_capture_id}},
-            edits:{serializeFrameEdits:()=>({}),replaceAll:()=>{},keyFor:()=>'',copy:()=>{}},
+            edits:{serializeFrameEdits:()=>({}),replaceAll:()=>{},keyFor:()=>''},
             requests:{deleteCapture:async item=>{events.push(['delete-request',item.id]);
                 if(fail)throw new Error('delete failed');return{library:[{id:'kept'}],recoverable_from:'Trash'}}},
             services:{now:()=>1,setProject:()=>{},publishProject:()=>events.push('publish-project'),

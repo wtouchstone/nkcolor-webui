@@ -42,7 +42,6 @@
         'serializeFrameEdits',
         'replaceAll',
         'keyFor',
-        'copy',
       ]);
       this.requests = requiredGroup(options.requests, 'requests', ['deleteCapture']);
       this.services = requiredGroup(options.services, 'services', [
@@ -130,13 +129,8 @@
         item.eta_seconds = update.eta_seconds;
         if (!update.capture_id) continue;
         const previewWasOpen = item.preview_capture_id === current.activeCaptureId;
-        const sourceEdit = item.preview_capture_id
-          ? `capture:${item.preview_capture_id}`
-          : this.edits.keyFor(item);
-        // The scan keeps the orientation it was requested with. A preview's
-        // or a pending frame's saved edit can be older than that request, so
-        // the copy reads the orientation from the job update.
-        this.edits.copy(sourceEdit, update);
+        // The server gave the scan its frame's edit, turned as the frame was
+        // when the scan landed (set_frame_orientation in app.py owns it).
         this.positioning.applyScanCapture(item, update);
         if (!libraryItems.some(entry => entry.id === update.capture_id)) {
           libraryItems.push(this.positioning.captureLibraryItem(item, update));

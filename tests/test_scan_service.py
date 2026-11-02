@@ -100,6 +100,9 @@ def test_locked_finish_frame_source_is_unchanged():
     2026-10-31: a scan whose CCD record does not fit the banding calibration
     is saved uncorrected with a warning (user request: one calibration for
     every roll, keyed on the CCD).
+    2026-11-01: the scan reads its frame's orientation when it lands, not
+    from its request (user report: a turn made after Scan was pressed was
+    lost).
     """
     source = (
         _normalized_source(ScanJob._finish_frame)
@@ -108,7 +111,7 @@ def test_locked_finish_frame_source_is_unchanged():
     ).encode()
 
     assert hashlib.sha256(source).hexdigest() == (
-        "290ede4fa75c3fa429ddbd9721e344539ef8b708986e18555ae222d785a7979f"
+        "d4674a23dd350e56ef051b19bbecf93fcb9b184bbaab7c20dadef810469172ab"
     )
 
 
@@ -935,3 +938,55 @@ def test_holder_strip_is_measured_on_the_frames_placed_by_scanner_address():
     pale = display_negative(thumbnail, display_gamma=2.4)[5:15, 8:22]
     # Measured on the whole strip, the film sits in the pale top of the range
     assert shown.min() < 20 < pale.min()
+
+
+def test_a_scan_reads_its_frame_orientation_when_it_lands(tmp_path, monkeypatch):
+    # User report 2026-11-01: a turn made after Scan was pressed was lost,
+    # because the scan kept the orientation from its request.
+    asked = []
+    recorded = {}
+
+    class Stop(Exception):
+        pass
+
+    def placement(_capture, frame, _adjustment, _rect, quarter_turns):
+        recorded["frame"] = frame
+        recorded["quarter_turns"] = quarter_turns
+        raise Stop()
+
+    monkeypatch.setattr(scan_module, "package_nkscan_frame", lambda *_a, **_k: object())
+    monkeypatch.setattr(scan_module, "write_frame_placement", placement)
+
+    class Cli:
+        def version(self):
+            return "nkscan test"
+
+    def orientation(frame, fallback):
+        asked.append((frame, fallback))
+        return 1
+
+    job = ScanJob(Cli(), tmp_path / "library", frame_orientation=orientation)
+    job.state = {"state": "processing", "items": [{"frame": 4, "slot": 1}], "log": []}
+    project = tmp_path / "roll"
+    project.mkdir()
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    try:
+        with pytest.raises(Stop):
+            job._finish_frame_serial(
+                project, project / "metadata", staging, 1, "off", "LS-8000 ED",
+                {"dpi": 4000, "frame_items": [{"frame": 4, "quarter_turns": 3}]},
+            )
+    finally:
+        job.close()
+
+    assert asked == [(4, 3)]
+    assert recorded == {"frame": 4, "quarter_turns": 1}
+
+
+def test_a_scan_job_without_an_orientation_owner_keeps_the_request():
+    job = ScanJob(_Cli(), Path(tempfile.mkdtemp()))
+    try:
+        assert job.frame_orientation(2, 3) == 3
+    finally:
+        job.close()

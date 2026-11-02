@@ -8,7 +8,7 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-10-30: +1 for the frame chart override, +1 for the chart picture,
     # +2 for hand-marked test charts (marks and the large frame image),
     # +1 for the test chart chain (analysis, then neutralize).
-    assert len(route_keys()) == len(ROUTES) == 66
+    assert len(route_keys()) == len(ROUTES) == 67
 
 
 def test_dispatch_table_assigns_each_path_once():

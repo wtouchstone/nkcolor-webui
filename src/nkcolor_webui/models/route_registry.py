@@ -337,6 +337,13 @@ ROUTES = (
         "POST", "/api/scanner/calibrate", "ScanSettings", "ScannerCalibrateResponse", "json"
     ),
     RouteBoundary(
+        "POST",
+        "/api/scanner/frames/orientation",
+        "FrameOrientationRequest",
+        "SharedStateEnvelope",
+        "json",
+    ),
+    RouteBoundary(
         "POST", "/api/scanner/banding", "ScanSettings", "BandingStatusResponse", "json"
     ),
     RouteBoundary(

@@ -197,7 +197,7 @@ def test_frame_sources_share_one_card_and_offer_context_actions():
     assert "scan_capture_id" in javascript
     assert "button.disabled = action === 'delete' ? !actual : !physical" in frame_library
     merge = javascript.split("function mergeFrameSources()", 1)[1].split(
-        "function copyFrameEdit", 1
+        "function updateActiveThumbnail", 1
     )[0]
     assert "for(const source of libraryItems)" not in merge
     assert "if (item?.id) return `capture:${item.id}`" in saved_edits
@@ -1137,7 +1137,8 @@ def test_scanner_thumbnail_stage_controls_the_saved_orientation():
     assert "quarter_turns:frameQuarterTurns(item)" in javascript
     assert "rotate_scanner_image(image, quarter_turns)" in scanner_service
     assert "rotate_scanner_image(shown, quarter_turns)" in scanner_service
-    assert "cv2.ROTATE_90_CLOCKWISE" in application
+    assert "cv2.ROTATE_90_CLOCKWISE" not in application
+    assert "DEFAULT_SCAN_QUARTER_TURNS if rotation is None else rotation" in application
 
 
 def test_scan_frame_offset_uses_millimetres_and_medium_drag_speed():

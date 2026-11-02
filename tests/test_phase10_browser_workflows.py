@@ -265,6 +265,9 @@ def test_preview_to_scan_replacement_runs_through_scan_notification_and_edit_sel
             const frame={index:0,frame:1,offset:7,preview_capture_id:'preview-a',preview_offset:7,
               queued:false,state:'preview'};
             scanFrames=[frame];
+            // 2026-11-01: the server gives the scan its preview's edit when it
+            // lands (_adopt_frame_edit); the shared state brings it here.
+            savedEditState.write('capture:scan-a',JSON.parse(JSON.stringify(saved)));
                 scanFeature.syncJob({state:'scanning',kind:'scan',items:[{frame:1,kind:'scan',
                   state:'complete',capture_id:'scan-a',offset:7,quarter_turns:0}]});
                 const copiedBeforeSelection=savedEditState.read('capture:scan-a');
