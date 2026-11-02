@@ -70,7 +70,7 @@ body.density-popup-body{height:100vh;min-height:0;padding:16px;overflow:hidden;b
 .test-chart-head h2{flex:1;min-width:0;margin:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .test-chart-tools{display:flex;gap:6px}
 .test-chart-tools button.active{color:var(--gold);border-color:var(--gold);background:#392d18}
-.test-chart-viewer{position:relative;flex:1;overflow:hidden;background:#070707;cursor:grab}
+.test-chart-viewer{position:relative;flex:1;overflow:hidden;background:#000;cursor:grab}
 .test-chart-viewer.drawing{cursor:crosshair}
 .test-chart-stage{position:relative}
 .test-chart-frame{position:absolute}

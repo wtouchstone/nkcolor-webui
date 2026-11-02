@@ -308,6 +308,26 @@ def encode_png(rgb8: np.ndarray, compression: int = 3) -> bytes:
     )
 
 
+#: A request slower than this is logged with its path and time.
+SLOW_REQUEST_MS = 500.0
+
+
+def log_slow_request(method: str, path: str, started: float, status) -> Optional[str]:
+    """Log one request that took longer than ``SLOW_REQUEST_MS``.
+
+    Routine requests write nothing. A slow one names its path, so a log from
+    the user's computer shows which step is slow (2026-11-01: the test chart
+    window was slow on Windows and fast on the Mac).
+    """
+    elapsed = (time.perf_counter() - started) * 1000.0
+    if elapsed < SLOW_REQUEST_MS:
+        return None
+    return log_status(
+        LOGGER, "NKCOLOR_SLOW_REQUEST", "done", method=method, path=path,
+        status=status, elapsed_ms=round(elapsed, 1),
+    )
+
+
 def server_timing_header(metadata: Dict[str, object]) -> str:
     timings = metadata.get("timings_ms", {})
     if isinstance(timings, dict) and timings:
@@ -4391,6 +4411,7 @@ def serve(
 
         def do_GET(self):  # noqa: N802
             request = urlparse(self.path)
+            started = time.perf_counter()
             try:
                 self._do_GET(request)
             except Exception as error:
@@ -4402,6 +4423,8 @@ def serve(
                 self.send_json(
                     ApiError.from_mapping({"error": str(error)}).to_mapping(), status
                 )
+            finally:
+                log_slow_request("GET", request.path, started, getattr(self, "_response_status", None))
 
         def _send_route_result(self, result) -> None:
             if result is None:
@@ -4424,6 +4447,16 @@ def serve(
             self._send_route_result(router.dispatch(route_request))
 
         def do_POST(self):  # noqa: N802
+            started = time.perf_counter()
+            try:
+                self._do_POST()
+            finally:
+                log_slow_request(
+                    "POST", urlparse(self.path).path, started,
+                    getattr(self, "_response_status", None),
+                )
+
+        def _do_POST(self):
             if not self._authorized():
                 self.send_json(
                     ApiError.from_mapping(

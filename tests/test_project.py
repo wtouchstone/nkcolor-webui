@@ -1289,3 +1289,19 @@ def test_export_logs_correlated_render_and_writer_stage_times(tmp_path, caplog):
         assert Path(result["files"][0]["path"]).is_file()
     finally:
         state.close()
+
+
+def test_only_a_slow_request_is_logged(monkeypatch, caplog):
+    import nkcolor_webui.app as application
+
+    now = [100.0]
+    monkeypatch.setattr(application.time, "perf_counter", lambda: now[0])
+    with caplog.at_level("INFO", logger="nkcolor.webui"):
+        now[0] = 100.2
+        assert application.log_slow_request("GET", "/api/fast", 100.0, 200) is None
+        now[0] = 101.5
+        line = application.log_slow_request("GET", "/api/precalibration/test-chart/image.jpg", 100.0, 200)
+    assert "NKCOLOR_SLOW_REQUEST" in line
+    assert '"path":"/api/precalibration/test-chart/image.jpg"' in line
+    assert '"elapsed_ms":1500.0' in line
+    assert "/api/fast" not in caplog.text

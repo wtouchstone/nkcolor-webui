@@ -220,8 +220,9 @@ def test_backgrounds_and_invalid_zoom_preset(browser):
         "middle": ["middle", "#808080"],
         # 2026-10-09: neutral greys with no blue cast.
         "dark": ["dark", "#2c2c2c"],
-        "black": ["black", "#070707"],
-        "invalid": ["black", "#070707"],
+        # Pure black (user report, 2026-11-01: black was a near-black).
+        "black": ["black", "#000"],
+        "invalid": ["black", "#000"],
     }
     assert result["error"] == "ImageViewport zoom preset must be Fit, 100%, 200%, or 400%"
 

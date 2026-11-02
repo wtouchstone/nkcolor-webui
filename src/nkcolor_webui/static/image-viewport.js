@@ -6,7 +6,7 @@
     middle: '#808080',
     // Neutral greys with no blue cast (user direction, 2026-10-09).
     dark: '#2c2c2c',
-    black: '#070707',
+    black: '#000',
   });
 
   const clampZoom = value => Math.max(0.01, Math.min(8, Number(value) || 0.01));
