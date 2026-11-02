@@ -98,11 +98,6 @@
         this._status.className = 'scan-frame-state';
         this._status.dataset.frameRole = 'status';
         this._mediaHost.append(this._status);
-        this._mediaHost.onclick = event => {
-          if (!this.disposed && this.item.imageInteractive) {
-            this._action('activate', null, event);
-          }
-        };
         this.element.append(this._mediaHost);
         this._createScanControls();
       } else {

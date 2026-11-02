@@ -152,7 +152,6 @@ def _phase9_snapshots(browser):
           };
           snapCard('scan-queued-framing', scanAdapter, {
             key: 'scan:1', frame: 1, queued: true, offset: 4, interactive: true,
-            imageInteractive: true,
             image: {kind: 'canvas', version: 'framing-v1', alt: 'Frame 1 framing thumbnail'},
             status: 'Queued',
           });

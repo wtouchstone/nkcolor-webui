@@ -201,9 +201,7 @@
       if (this._disposed) return;
       const model = this._model(item);
       const frame = model.frame;
-      if (name === 'activate' && item.captureItem) {
-        this._notify('activate', {frame, model, capture: item.captureItem, event});
-      } else if (name === 'context') {
+      if (name === 'context') {
         this._notify('context', {frame, model, event});
       } else if (name === 'preview') {
         this._notify('preview', {frame, model, event});
