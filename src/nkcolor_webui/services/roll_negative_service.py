@@ -210,7 +210,8 @@ class RollNegativeService:
             factors=dict(calibration.factors) if mode == "roll" else None,
             grey_line=path,
             # With the test chart correction every frame shares the roll's
-            # black point and Nikon's per-frame balance is off (2026-10-30).
+            # black point (2026-10-30). Nikon's per-frame balance still runs
+            # (2026-11-02).
             roll_balance=path is not None,
         )
 
