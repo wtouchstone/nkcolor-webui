@@ -54,14 +54,15 @@
   }
 
   // The Scan panel's banding controls. Calibration scans one frame in normal
-  // and Super Fine mode; a scan with the box checked is corrected when it is
-  // written to disk. Diagnostics scans the same pair and saves everything
-  // needed to study the banding; it leaves the calibration alone.
+  // and Super Fine mode. Diagnostics scans the same pair and saves everything
+  // needed to study the banding; it leaves the calibration alone. Scans are
+  // no longer corrected when they are written: banding correction is in the
+  // Edit tab (2026-11-03). The old scan switch is optional for older pages.
   class BandingFeature {
     constructor(options = {}) {
       const elements = options.elements || {};
       const services = options.services || {};
-      this.toggle = requireElement(elements.toggle, 'toggle');
+      this.toggle = elements.toggle ? requireElement(elements.toggle, 'toggle') : null;
       this.calibrateButton = requireElement(elements.calibrate, 'calibrate button');
       this.statusElement = requireElement(elements.status, 'status');
       // The diagnostics button is optional, so a page without it still works.
@@ -98,8 +99,10 @@
 
     _draw() {
       const usable = Boolean(this.model) && this.multiLine;
-      this.toggle.disabled = !usable || !this.value.calibrated;
-      this.toggle.title = usable && !this.value.calibrated ? NOT_CALIBRATED : '';
+      if (this.toggle) {
+        this.toggle.disabled = !usable || !this.value.calibrated;
+        this.toggle.title = usable && !this.value.calibrated ? NOT_CALIBRATED : '';
+      }
       this.calibrateButton.disabled = !usable || this.busy;
       this.calibrateButton.textContent = this.busyKind === JOB_KIND ? BUSY_LABEL : LABEL;
       if (this.diagnoseButton) {

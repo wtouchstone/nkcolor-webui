@@ -404,7 +404,8 @@
     acceptEditedGeometry(geometry) {
       this._runtime.cropGeometry = geometry;
       this.features.pixels.invalidateCrop();
-      this.features.viewport.relayout();
+      // A crop or geometry edit may change the image's size on screen.
+      this.features.viewport.relayout({resize: true});
       this.features.pixels.queueHistograms();
       this.services.updateActiveThumbnail();
       return this.features.frameLists.render({sections: ['edit']});

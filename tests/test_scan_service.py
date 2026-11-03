@@ -103,6 +103,9 @@ def test_locked_finish_frame_source_is_unchanged():
     2026-11-01: the scan reads its frame's orientation when it lands, not
     from its request (user report: a turn made after Scan was pressed was
     lost).
+    2026-11-03: the saved scan is no longer banding-corrected; every
+    multi-line scan is queued for a banding record after it is saved (user
+    request: banding correction in the Edit tab; record how much we correct).
     """
     source = (
         _normalized_source(ScanJob._finish_frame)
@@ -111,7 +114,7 @@ def test_locked_finish_frame_source_is_unchanged():
     ).encode()
 
     assert hashlib.sha256(source).hexdigest() == (
-        "d4674a23dd350e56ef051b19bbecf93fcb9b184bbaab7c20dadef810469172ab"
+        "9df028aa58036cd45955786207823c31751e81f6fd5d1fa8f505b44a00d30c4f"
     )
 
 

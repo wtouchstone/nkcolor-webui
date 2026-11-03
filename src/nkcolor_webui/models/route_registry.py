@@ -169,6 +169,13 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST",
+        "/api/edit/banding",
+        "BandingCorrectionRequest",
+        "BandingCorrectionResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
         "/api/precalibration/grey-line",
         "GreyLineRequest",
         "RollAnalysisStatusResponse",

@@ -44,6 +44,7 @@ from nkcolor_webui.models import FramePlacementRecord, ScanFrameRequest, ScanJob
 from nkcolor_webui.project import Project
 from nkcolor_webui.services import banding_diagnostics_service as diagnostics
 from nkcolor_webui.services.banding_service import BandingService
+from nkcolor_webui.services.banding_record_service import BandingRecordService
 from nkcolor_webui.scanner import NkscanCli, build_scan_command, frame_table_base_density
 from nkcolor_webui.status_logging import log_status
 from nkcolor_webui.nikon_evidence import exact_nikon_warning, nikon_evidence
@@ -1228,9 +1229,11 @@ class ScanJob:
         work_queue: Optional[PriorityWorkQueue] = None,
         banding: Optional[BandingService] = None,
         frame_orientation=None,
+        banding_records: Optional[BandingRecordService] = None,
     ):
         self.cli = cli
         self.banding = banding
+        self.banding_records = banding_records
         # The frame's orientation as it is now, by frame number. A turn made
         # after the scan was queued must reach the scan, so the request's
         # value is only the fallback.
@@ -1546,13 +1549,6 @@ class ScanJob:
                     f"nkscan dust removal has no verified profile for {scanner_model}. "
                     "The infrared scan will be kept without changing the RGB scan."
                 )
-            options["_banding_correction"] = False
-            if bool(options.get("banding_correction", False)):
-                notice = self._banding_notice(options, scanner_model)
-                if notice is None:
-                    options["_banding_correction"] = True
-                elif notice:
-                    notices.append(notice)
             options = prepare_scan_options(options)
             command = build_scan_command(self.cli.executable, staging / "scan", options)
             command_text = subprocess.list2cmdline(command)
@@ -1607,32 +1603,6 @@ class ScanJob:
         else:
             self._run(*run_args)
         return self.status()
-
-    def _banding_notice(
-        self, options: Mapping[str, object], scanner_model: Optional[str]
-    ) -> Optional[str]:
-        """Return why a scan skips banding correction, or None to correct it.
-
-        An empty text means the scan needs no correction and says nothing.
-        Wording approved by the user (2026-10-27).
-        """
-        if bool(options.get("superfine", False)):
-            # Super Fine reads one CCD line at a time, so it has no banding.
-            return ""
-        saved = None if self.banding is None else self.banding.calibration_for(scanner_model)
-        if saved is None:
-            return (
-                f"Banding correction is on, but {scanner_model or 'this scanner'} "
-                "has no banding calibration. The scan is saved without it."
-            )
-        calibrated_dpi, _calibration = saved
-        dpi = int(options.get("dpi") or 0)
-        if dpi != calibrated_dpi:
-            return (
-                f"Banding was calibrated at {calibrated_dpi} dpi. This scan is at "
-                f"{dpi} dpi, so it is saved without banding correction."
-            )
-        return None
 
     def _append(self, line: str) -> None:
         line = line.rstrip()
@@ -1736,7 +1706,6 @@ class ScanJob:
         total_started = time.perf_counter()
         timings: Dict[str, float] = {}
         phase_progress = {
-            "correcting banding": 0.03,
             "nkscan dust removal": 0.05,
             "packaging evidence": 0.10,
             "saving scan": 0.25,
@@ -1817,26 +1786,8 @@ class ScanJob:
                     "scanner_profile": "automatic",
                 }, indent=2) + "\n")
 
-            banding_on = bool(options.get("_banding_correction", False)) and self.banding is not None
-            if banding_on and not self.banding.fits(staging / f"scan_{number}.tiff", scanner_model):
-                # Wording pending user approval (2026-10-31).
-                self._append(
-                    f"NKCOLOR_WARNING frame={number} Banding correction is on, but this "
-                    "scan's CCD layout does not match the banding calibration. The scan "
-                    "is saved without it."
-                )
-                banding_on = False
-            if banding_on:
-                phase_started = begin("correcting banding")
-                record = self.banding.correct_file(
-                    staging / f"scan_{number}.tiff",
-                    scanner_model,
-                    int(options.get("dpi") or 0),
-                )
-                (staging / f"scan_{number}_banding.json").write_text(
-                    json.dumps(record, indent=2) + "\n"
-                )
-                finish("correcting banding", phase_started)
+            # Banding is corrected in the Edit tab now, from each scan's own
+            # pixels; the saved scan stays as read (user, 2026-11-03).
 
             phase_started = begin("packaging evidence")
             bundle = package_nkscan_frame(
@@ -1872,6 +1823,14 @@ class ScanJob:
             shutil.rmtree(work_parent, ignore_errors=True)
             work_parent = None
             finish("saving scan", phase_started)
+            if self.banding_records is not None:
+                # Record how much banding this scan needs (user, 2026-11-03).
+                self.banding_records.submit(target, staging / f"scan_{number}.tiff", {
+                    "scanner_model": scanner_model,
+                    "dpi": int(options.get("dpi") or 0),
+                    "frame": source_frame,
+                    "film": str(options.get("film") or ""),
+                })
 
             thumbnail = None
             prepared_editor = None

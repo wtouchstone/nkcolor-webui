@@ -576,7 +576,9 @@ def test_rotation_controls_and_source_replacement_keep_the_view_stable():
     assert "['[', ']'].includes(event.key)" in geometry
     assert "loadFullPreview(false,true)" in javascript
     viewport = STATIC.joinpath("image-viewport.js").read_text()
-    assert "this.zoomScale * old.width / this.viewFrame.width" in viewport
+    # A replacement picture keeps the on-screen size (2026-11-03: one size
+    # lock in layout, behaviour tested in test_edit_viewport_feature.py).
+    assert "this.zoomScale = clampZoom(this._sizeLock.frameWidth / framePixelsWidth)" in viewport
     assert "previewWasOpen = item.preview_capture_id === current.activeCaptureId" in scan_workspace
     assert "selectReplacement:selectLibraryItem" in javascript
     assert "this.services.selectReplacement(replacement, false)" in scan_workspace

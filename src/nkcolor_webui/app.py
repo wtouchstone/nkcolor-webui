@@ -45,6 +45,8 @@ from nkcolor.nikon.pipeline import (
 from nkcolor.packed_reader import PackedTiffReader
 from nkcolor.packed_tiff import is_packed_tiff
 from nkcolor import test_chart
+from nkcolor import banding_frame
+from nkcolor.banding import CcdGeometry
 
 from .autocrop import CropRecord, expanded_rotation_geometry, inset_bounds, rotate_bounds
 from .file_editor import FileEditSession
@@ -148,6 +150,7 @@ from .routes import (
 from .scanner import DirectNkscan, NkscanCli, frame_table_base_density, log_running_nkscan
 from .services.editor_service import EditorService
 from .services.banding_service import BandingService
+from .services.banding_record_service import BandingRecordService
 from .services.chart_mark_service import ChartMarkService
 from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
@@ -209,8 +212,12 @@ DEFAULT_PREFERENCES = {
     ],
     "quickActions": list(QUICK_ACTIONS),
     # Edit settings that every newly scanned image starts with.
-    "defaults": {"highlightRecovery": False},
+    "defaults": {"highlightRecovery": False, "bandingCorrection": True},
 }
+
+
+#: Source revision of a session whose pixels have per-frame banding correction.
+BANDING_REVISION = f"banding:{banding_frame.FORMAT}"
 
 
 def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -> None:
@@ -224,6 +231,9 @@ def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -
     defaults = preferences.get("defaults") if isinstance(preferences, Mapping) else None
     defaults = defaults if isinstance(defaults, Mapping) else {}
     edit.setdefault("highlight_recovery", defaults.get("highlightRecovery") is True)
+    # On unless the user turned the default off; a single-line scan has
+    # nothing to correct and the server skips it (2026-11-03).
+    edit.setdefault("banding_correction", defaults.get("bandingCorrection") is not False)
 
 
 def _bounded_int(value, default: int, low: int, high: int) -> int:
@@ -448,7 +458,10 @@ def sanitize_shared_state(value):
         },
         "modules": modules,
         "quickActions": quick_actions,
-        "defaults": {"highlightRecovery": defaults.get("highlightRecovery") is True},
+        "defaults": {
+            "highlightRecovery": defaults.get("highlightRecovery") is True,
+            "bandingCorrection": defaults.get("bandingCorrection") is not False,
+        },
     }
     if schema < 6:
         result["scanner"].update({
@@ -1622,7 +1635,13 @@ class State:
             render_slots=background_workers,
         )
         self.editor_service = EditorService()
+        # Banding correction switched in the Edit tab and not yet in the saved
+        # edit state, by capture id.
+        self._banding_overrides: Dict[str, bool] = {}
+        # Whether each capture was read multi-line, by (capture id, path).
+        self._banding_applicable: Dict[tuple, bool] = {}
         self.banding_service = BandingService(self.library / "banding-calibration.json")
+        self.banding_records = BandingRecordService(self.library / "banding-records")
         self.roll_negative_service = RollNegativeService()
         self.roll_analysis_service = RollAnalysisService()
         self.chart_mark_service = ChartMarkService()
@@ -1642,6 +1661,7 @@ class State:
             self.work_queue,
             banding=self.banding_service,
             frame_orientation=self.frame_orientation,
+            banding_records=self.banding_records,
         )
         self.scan_service = ScanService(
             job,
@@ -1895,6 +1915,7 @@ class State:
                     capture_id,
                     generation,
                     prepared_editor=prepared_editor,
+                    banding=False,
                 )
             except Exception:
                 LOGGER.exception(
@@ -3126,7 +3147,7 @@ class State:
             with self.capture_lock:
                 if capture_id not in self.captures:
                     continue
-            context = self._prepare_capture_context(capture_id)
+            context = self._prepare_capture_context(capture_id, banding=False)
             editor = context["editor"]
             autocrop = context["autocrop"]
             crop_bounds = recovery_raw_bounds(
@@ -3386,10 +3407,19 @@ class State:
             capture_path = Path(item["path"])
             stage_started = time.perf_counter()
             if item.get("nikon_available"):
+                requested_edit = requested_item.get("edit", {})
+                banding = (
+                    self._banding_transform(item, capture_path)
+                    if isinstance(requested_edit, dict)
+                    and requested_edit.get("banding_correction") is True
+                    else None
+                )
                 editor = NikonEditSession(
                     capture_path,
                     cache_root=self._packed_cache_root(capture_path),
                     roll_conversion=self._roll_conversion_for_item(item),
+                    raw_transform=banding,
+                    source_revision=BANDING_REVISION if banding is not None else "raw",
                 )
                 profile.add("editor_open", (time.perf_counter() - stage_started) * 1000.0)
                 scan = editor.bundle.manifest["scan"]
@@ -3620,11 +3650,107 @@ class State:
                     payload["_capture_revision"] = file_sha256(manifest)
         return payload
 
+    def _banding_enabled(self, capture_id: str) -> bool:
+        """Whether the image's edit has banding correction on (Edit tab, 2026-11-03)."""
+        override = self._banding_overrides.get(capture_id)
+        if override is not None:
+            return override
+        state = self.shared_state_service.snapshot().state
+        frame_edits = state.get("frame_edits", {})
+        edit = frame_edits.get(f"capture:{capture_id}", {}) if isinstance(frame_edits, Mapping) else {}
+        return isinstance(edit, Mapping) and edit.get("banding_correction") is True
+
+    def _banding_applies(self, capture_id: str) -> bool:
+        """Whether the capture is a Nikon scan read multi-line, by nkscan's CCD record."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                return False
+            capture = Path(item["path"])
+        key = (capture_id, str(capture))
+        known = self._banding_applicable.get(key)
+        if known is not None:
+            return known
+        try:
+            bundle = CaptureBundle.load(
+                capture, verify=False, cache_root=self._packed_cache_root(capture)
+            )
+            hashes = bundle.manifest.get("sha256", {})
+            record = next((name for name in hashes if str(name).endswith("nkscan-ccd.txt")), None)
+            applies = record is not None and (
+                CcdGeometry.parse(bundle.path(record).read_text()).ccd_rows >= 2
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            applies = False
+        self._banding_applicable[key] = applies
+        return applies
+
+    def _banding_transform(self, item: Mapping[str, object], capture: Path):
+        """The per-frame banding correction for one capture.
+
+        None for a scan read with one CCD row or without nkscan's CCD record.
+
+        The measurement is cached beside the image's other app data and is
+        tied to the scan's hash.
+        """
+        bundle = CaptureBundle.load(capture, verify=False, cache_root=self._packed_cache_root(capture))
+        hashes = bundle.manifest.get("sha256", {})
+        record = next((name for name in hashes if str(name).endswith("nkscan-ccd.txt")), None)
+        if record is None:
+            # Without nkscan's CCD record the scan is not known to be multi-line
+            return None
+        try:
+            if CcdGeometry.parse(bundle.path(record).read_text()).ccd_rows < 2:
+                return None
+        except (OSError, ValueError):
+            return None
+        scan_hash = str(hashes.get(bundle.manifest["scan"]["file"], ""))
+        cache = Path(item["metadata"]) / "nkcolor" / "banding-frame.json"
+
+        def transform(rgb: np.ndarray) -> np.ndarray:
+            measured = None
+            try:
+                saved = json.loads(cache.read_text())
+                if saved.get("scan_sha256") == scan_hash:
+                    measured = banding_frame.FrameBanding.from_mapping(saved["measurement"])
+                    if tuple(measured.shape) != tuple(rgb.shape[:2]):
+                        measured = None
+            except (OSError, ValueError, KeyError, TypeError):
+                measured = None
+            if measured is None:
+                measured = banding_frame.measure(rgb)
+                try:
+                    cache.parent.mkdir(parents=True, exist_ok=True)
+                    cache.write_text(json.dumps({
+                        "scan_sha256": scan_hash,
+                        "measurement": measured.to_mapping(),
+                    }))
+                except OSError as error:
+                    LOGGER.warning("banding measurement cache not written: %s", error)
+            return banding_frame.apply(rgb, measured)
+
+        return transform
+
+    def set_banding_correction(self, capture_id: str, enabled: bool) -> Dict[str, object]:
+        """Switch banding correction for one image and reopen it if it is open."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden"):
+                raise ValueError("unknown scan")
+            self._banding_overrides[capture_id] = bool(enabled)
+            active = capture_id == self.active_capture_id
+        if active:
+            self.open_capture(capture_id)
+        return {"capture_id": capture_id, "banding_correction": bool(enabled)}
+
     def _restore_prepared_renders(
         self,
         item: Dict[str, object],
         context: Dict[str, object],
     ) -> None:
+        if context.get("banding"):
+            # Prepared renders are of the stored, uncorrected pixels
+            return
         payload = self._editor_payload_for_item(item)
         source = Path(item["image"])
         cache = context["editor_preview_cache"]
@@ -3644,12 +3770,23 @@ class State:
         *,
         prepared_editor=None,
         operation_id: str = "",
+        banding: Optional[bool] = None,
     ) -> Dict[str, object]:
+        """Return the image's editing context, building it if needed.
+
+        ``banding`` None follows the image's edit; False asks for the stored
+        pixels (background preparation, which fills the shared prepared store).
+        A corrected context is cached under its own key.
+        """
         if generation is None:
             generation = self.project_generation
         if generation != self.project_generation:
             raise StaleProjectError("the project changed before image preparation")
-        cached = self.editor_service.get_context(capture_id)
+        wants_banding = (
+            self._banding_enabled(capture_id) if banding is None else bool(banding)
+        ) and self._banding_applies(capture_id)
+        context_key = f"{capture_id}#banding" if wants_banding else capture_id
+        cached = self.editor_service.get_context(context_key)
         if cached is not None:
             if operation_id:
                 log_status(
@@ -3658,7 +3795,7 @@ class State:
                 )
             return cached
         with self._prepare_lock(capture_id):
-            cached = self.editor_service.get_context(capture_id)
+            cached = self.editor_service.get_context(context_key)
             if cached is not None:
                 if operation_id:
                     log_status(
@@ -3688,7 +3825,17 @@ class State:
                     operation_id=operation_id, capture_id=capture_id,
                     image=image.name, nikon=bool(item.get("nikon_available")),
                 )
-            prepared = prepared_store.load(prepared_key, image)
+            transform = None
+            if wants_banding and item.get("nikon_available"):
+                transform = self._banding_transform(item, capture)
+            if transform is not None:
+                # The prepared previews and the scan-publication session hold
+                # the stored pixels; a corrected session builds its own and
+                # never writes them to the shared prepared store.
+                prepared = None
+                prepared_editor = None
+            else:
+                prepared = prepared_store.load(prepared_key, image)
             cache_layer = (
                 "scan-publication"
                 if prepared_editor is not None
@@ -3723,6 +3870,8 @@ class State:
                     bundle=bundle,
                     frame_context=frame_context,
                     roll_conversion=self._roll_conversion_for_item(item),
+                    raw_transform=transform,
+                    source_revision=BANDING_REVISION if transform is not None else "raw",
                 )
                 scan = editor.bundle.manifest["scan"]
                 scan_hash = str(editor.bundle.manifest["sha256"][scan["file"]])
@@ -3750,7 +3899,7 @@ class State:
             density_bounds = editor.density_bounds_for_crop(density_crop, self._density_light())
             if prepared is not None:
                 prepared_store.update_density_bounds(prepared_key, image, density_bounds)
-            if prepared is None:
+            if prepared is None and transform is None:
                 prepared = prepared_store.save(
                     prepared_key,
                     image,
@@ -3765,6 +3914,7 @@ class State:
                 editor.infrared_sources = dict(prepared.infrared_sources)
             editor.release_full_source()
             context = {
+                "banding": transform is not None,
                 "editor": editor,
                 "autocrop": autocrop,
                 "render_cache": RenderCache(editor, autocrop.bounds),
@@ -3794,7 +3944,7 @@ class State:
                 current["scan_hash"] = scan_hash
             self._prepared_density_bounds()
             self._restore_prepared_renders(item, context)
-            self.editor_service.put_context(capture_id, context)
+            self.editor_service.put_context(context_key, context)
             if operation_id:
                 log_status(
                     LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
@@ -3811,7 +3961,8 @@ class State:
     ) -> None:
         if generation is None:
             generation = self.project_generation
-        context = self._prepare_capture_context(capture_id, generation)
+        # Preparation fills the shared store with the stored pixels.
+        context = self._prepare_capture_context(capture_id, generation, banding=False)
         final_bounds = self._prepared_density_bounds() is not None
         with self.capture_lock:
             if generation != self.project_generation:
@@ -3917,7 +4068,7 @@ class State:
         self, capture_id: str, generation: Optional[int] = None
     ) -> None:
         try:
-            self._prepare_capture_context(capture_id, generation)
+            self._prepare_capture_context(capture_id, generation, banding=False)
         except StaleProjectError:
             return
         except Exception as error:
@@ -3937,7 +4088,7 @@ class State:
     ) -> None:
         """Prepare source, crop, and density data without rendering a thumbnail."""
         try:
-            self._prepare_capture_context(capture_id, generation)
+            self._prepare_capture_context(capture_id, generation, banding=False)
         except StaleProjectError:
             return
         except Exception as error:
@@ -4108,7 +4259,7 @@ class State:
         if density_bounds is None or not item.get("prepared"):
             if not allow_unprepared:
                 return self.capture_thumbnail(capture_id)
-            self._prepare_capture_context(capture_id)
+            self._prepare_capture_context(capture_id, banding=False)
             density_bounds = self.project_density_bounds()
         payload["density_bounds"] = density_bounds.tolist()
         if not item.get("nikon_available"):
@@ -4134,7 +4285,8 @@ class State:
         cache_key = f"{capture_id}:{cache_digest}"
 
         def render_thumbnail() -> bytes:
-            context = self._prepare_capture_context(capture_id, generation)
+            # Thumbnails show the stored pixels for now
+            context = self._prepare_capture_context(capture_id, generation, banding=False)
             editor = context["editor"]
             detected = context["autocrop"].bounds
             quality = "display" if item.get("nikon_available") else "draft"

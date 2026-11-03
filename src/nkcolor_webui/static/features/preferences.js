@@ -25,7 +25,7 @@
     ]),
     quickActions: Object.freeze(['rotate-ccw', 'rotate-cw', 'auto-black']),
     // Edit settings that every newly scanned image starts with.
-    defaults: Object.freeze({highlightRecovery: false}),
+    defaults: Object.freeze({highlightRecovery: false, bandingCorrection: true}),
   });
 
   const DEFAULT_MODULES = Object.freeze([
@@ -109,7 +109,10 @@
     const merged = mergeDefaults(defaults, value || {});
     merged.editPreviewPixels = normalizedLimit(merged.editPreviewPixels, 1800, 280, 2400);
     merged.openZoom = OPEN_ZOOM_VALUES.includes(merged.openZoom) ? merged.openZoom : 'buffer';
-    merged.defaults = {highlightRecovery: merged.defaults?.highlightRecovery === true};
+    merged.defaults = {
+      highlightRecovery: merged.defaults?.highlightRecovery === true,
+      bandingCorrection: merged.defaults?.bandingCorrection !== false,
+    };
     merged.hotkeys = normalizedHotkeys(merged.hotkeys, options.hotkeys || HOTKEY_CATALOG);
     delete merged.memoryLimitMb;
     merged.modules = uniqueAllowed(merged.modules, new Set(catalogIds(modules)));
@@ -397,6 +400,9 @@
       if (elements.defaultHighlightRecovery) {
         elements.defaultHighlightRecovery.checked = this._preferences.defaults.highlightRecovery;
       }
+      if (elements.defaultBandingCorrection) {
+        elements.defaultBandingCorrection.checked = this._preferences.defaults.bandingCorrection;
+      }
       this._renderHotkeys();
 
       const labels = new Map(this._modules);
@@ -530,6 +536,9 @@
           highlightRecovery: this._elements.defaultHighlightRecovery
             ? this._elements.defaultHighlightRecovery.checked
             : this._preferences.defaults.highlightRecovery,
+          bandingCorrection: this._elements.defaultBandingCorrection
+            ? this._elements.defaultBandingCorrection.checked
+            : this._preferences.defaults.bandingCorrection,
         },
         hotkeys: this._readHotkeys(),
         modules: this._selected(this._elements.moduleList),

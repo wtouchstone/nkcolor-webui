@@ -68,6 +68,7 @@ def browser():
               const cms=document.createElement('input');cms.type='checkbox';cms.checked=true;
               const cmsControl=document.createElement('label');
               const highlightRecovery=document.createElement('input');highlightRecovery.type='checkbox';
+              const bandingCorrection=document.createElement('input');bandingCorrection.type='checkbox';
               const infraredDust=document.createElement('select');
               for(const name of ['off','normal','fine']){const option=document.createElement('option');option.value=name;infraredDust.append(option)}
               infraredDust.disabled=true;
@@ -93,7 +94,7 @@ def browser():
               sidebar.append(nikonColorBalance,inversionBalanceControls);
               sidebar.append(overviewCanvas,shadowClipping,highlightClipping,histogramModeToggle,
                 toneChannel,tonePlot,lchChannel,lchPlot,brightness,brightnessValue,wheel,
-                gradeHue,gradeStrength,exactModeStatus,cmsControl,highlightRecovery,
+                gradeHue,gradeStrength,exactModeStatus,cmsControl,highlightRecovery,bandingCorrection,
                 infraredDustControl,infraredDustHelp,enhancementRoc,enhancementRocValue,
                 enhancementGem,enhancementGemValue,enhancementDeeEnabled,enhancementDeeControls,
                 enhancementDeeShadow,enhancementDeeShadowValue,enhancementDeeHighlight,
@@ -130,7 +131,7 @@ def browser():
                   sliders:[{input:brightness,output:brightnessValue,
                     read:()=>state.output.brightness*100,write:value=>{state.output.brightness=value/100}}],
                   gradingWheels:[wheel],gradeNumbers:[gradeHue,gradeStrength],exactModeStatus,
-                  cms,cmsControl,highlightRecovery,infraredDust,infraredDustControl,
+                  cms,cmsControl,highlightRecovery,bandingCorrection,infraredDust,infraredDustControl,
                   infraredDustHelp,enhancementRoc,enhancementRocValue,enhancementGem,
                   enhancementGemValue,enhancementDeeEnabled,enhancementDeeControls,
                   enhancementDeeShadow,enhancementDeeShadowValue,
@@ -139,7 +140,8 @@ def browser():
                   nikonColorBalance,inversionBalanceControls,inversionBalanceRed,
                   inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue},
                 state,
-                inversion:{requestNikonBalance:async()=>{nikonBalanceRequests.push(1);return {red:.2,blue:.05}}},
+                inversion:{requestNikonBalance:async()=>{nikonBalanceRequests.push(1);return {red:.2,blue:.05}},
+                  setBanding:options.setBanding},
                 components:{
                   CurveEditor:NkcolorCurveEditor.CurveEditor,
                   HistogramView:NkcolorHistogramView.HistogramView,
@@ -180,7 +182,7 @@ def browser():
                 highlightClipping,histogramModeToggle,tonePlot,toneHistogram,toneAxisHandles,
                 toneMidpoint,tonePixelProbe,autoBlack,autoWhite,autoBoth,lchPlot,
                 brightness,brightnessValue,wheel,gradeHue,gradeStrength,exactModeStatus,
-                cms,cmsControl,highlightRecovery,infraredDust,infraredDustControl,
+                cms,cmsControl,highlightRecovery,bandingCorrection,infraredDust,infraredDustControl,
                 infraredDustHelp,enhancementRoc,enhancementGem,enhancementDeeEnabled,
                 enhancementDeeControls,enhancementDeeShadow,enhancementDeeHighlight,
                 enhancementDeeThreshold,resetAll,nikonColorBalance,inversionBalanceControls,
@@ -723,6 +725,54 @@ def test_active_slider_blocks_control_sync_until_pointer_release(browser):
     assert [event[:2] for event in result["events"]].count(
         ["lifecycle", "settled"]
     ) == 1
+
+
+def test_banding_toggle_reopens_the_image_before_the_new_render(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          let release;const asked=[];
+          const fixture=makeEditColorFeature({lifecycle:true,
+            setBanding:enabled=>{asked.push(enabled);fixture.events.push(['server',enabled]);
+              return new Promise(resolve=>{release=resolve})}});
+          fixture.feature.bind();fixture.events.length=0;
+          fixture.bandingCorrection.checked=true;
+          fixture.bandingCorrection.dispatchEvent(new Event('change',{bubbles:true}));
+          const waiting={events:[...fixture.events],disabled:fixture.bandingCorrection.disabled,
+            state:fixture.state.banding_correction};
+          release(true);await new Promise(resolve=>setTimeout(resolve,0));
+          const done={events:[...fixture.events],disabled:fixture.bandingCorrection.disabled};
+          fixture.state.banding_correction=false;fixture.feature.sync();
+          const synced=fixture.bandingCorrection.checked;
+          fixture.feature.dispose();
+          return {asked,waiting,done,synced};
+        })()
+        """
+    )
+
+    assert result == {
+        "asked": [True],
+        "waiting": {
+            "events": [
+                ["lifecycle", "commit-batch", "banding-correction"],
+                ["lifecycle", "schedule", "banding-correction"],
+                ["server", True],
+            ],
+            "disabled": True,
+            "state": True,
+        },
+        "done": {
+            "events": [
+                ["lifecycle", "commit-batch", "banding-correction"],
+                ["lifecycle", "schedule", "banding-correction"],
+                ["server", True],
+                ["lifecycle", "rebuild", "banding-correction"],
+                ["lifecycle", "settled", "banding-correction"],
+            ],
+            "disabled": False,
+        },
+        "synced": False,
+    }
 
 
 def test_cms_and_highlight_controls_preserve_state_order_and_availability(browser):

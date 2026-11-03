@@ -11,7 +11,7 @@
       "clientProcessing": true
     },
     "preferences": {
-      "defaults": {"highlightRecovery": false},
+      "defaults": {"highlightRecovery": false, "bandingCorrection": true},
       "editPreviewPixels": 1200,
       "hotkeys": {},
       "modules": ["histogram", "curves"],

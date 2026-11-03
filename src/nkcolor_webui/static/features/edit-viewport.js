@@ -76,6 +76,8 @@
       this.bound = false;
       this.disposed = false;
       this._shownIdentity = undefined;
+      // Zoom mode for the next image that is shown for the first time.
+      this._openZoomMode = null;
       this._originalHeld = false;
       this._gestureStartZoom = 1;
       this._listeners = [];
@@ -185,33 +187,33 @@
       const identity = this.services.imageIdentity();
       if (identity === this._shownIdentity) return false;
       this._shownIdentity = identity;
+      // The opening zoom belongs to the first showing of an image. Opening the
+      // same image again (after a rebuild, a state sync) keeps the user's zoom.
+      if (this._openZoomMode) this._viewport.zoomMode = this._openZoomMode;
       return true;
     }
 
-    layout() {
+    /**
+     * Lay out the current picture. The view stays where the user left it
+     * (ImageViewport keeps it); only a newly shown image is centred.
+     * ``resize`` marks a crop or geometry change, which may change the
+     * image's size on screen.
+     */
+    layout(options = {}) {
       if (this.disposed) return this.snapshot();
       const source = this._currentSource();
       if (!source || !this.elements.viewer.clientWidth || !this.elements.viewer.clientHeight) {
         return this.snapshot();
       }
       this._viewport.cropEditing = Boolean(this.services.cropEditing());
-      // Same image: lay out in place and leave the scroll position alone
-      return this._viewport.setSource(source, {center: this._claimImage()});
+      return this._viewport.setSource(source, {
+        center: this._claimImage(),
+        resize: Boolean(options.resize),
+      });
     }
 
-    relayout() {
-      if (this.disposed) return this.snapshot();
-      if (!this._viewport.source) return this.layout();
-      const anchorX = this._viewport.lastViewport.width
-        ? this._viewport.lastViewport.width / 2
-        : this.elements.viewer.clientWidth / 2;
-      const anchorY = this._viewport.lastViewport.height
-        ? this._viewport.lastViewport.height / 2
-        : this.elements.viewer.clientHeight / 2;
-      const center = this._viewport.normalizedCenter(anchorX, anchorY);
-      const snapshot = this.layout();
-      this._viewport.restoreCenter(center);
-      return snapshot;
+    relayout(options = {}) {
+      return this.layout(options);
     }
 
     center() {
@@ -238,6 +240,17 @@
       }
       this._viewport.zoomMode = value;
       this._updateZoomControls();
+      return value;
+    }
+
+    // The zoom mode an image opens with. It applies when an image is shown
+    // for the first time, never to the image already on screen.
+    setOpenZoomMode(value) {
+      if (this.disposed) return this._openZoomMode;
+      if (!['fit', 'fit-buffer'].includes(value)) {
+        throw new RangeError('EditViewportFeature open zoom mode is invalid.');
+      }
+      this._openZoomMode = value;
       return value;
     }
 
@@ -305,6 +318,7 @@
       if (this.disposed) return false;
       this._shownIdentity = undefined;
       this._viewport.endPan();
+      this._viewport.forgetView();
       this._viewport.source = null;
       this._viewport.zoomMode = 'fit';
       this._viewport.zoomScale = 1;

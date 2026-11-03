@@ -352,6 +352,7 @@
           elements.highlightRecovery,
           'highlight recovery input',
         ),
+        bandingCorrection: optionalElement(elements.bandingCorrection, 'banding correction input'),
         nikonColorBalance: optionalElement(elements.nikonColorBalance, 'Nikon color balance input'),
         inversionBalanceControls: optionalElement(
           elements.inversionBalanceControls,
@@ -520,6 +521,12 @@
         inversion.requestNikonBalance,
         'inversion.requestNikonBalance',
         async () => ({red: 0, blue: 0}),
+      );
+      // Switches the server's banding correction for the open image.
+      this._setBanding = optionalFunction(
+        inversion.setBanding,
+        'inversion.setBanding',
+        async () => false,
       );
       const exact = options.exact || {};
       this._exactAvailable = optionalFunction(exact.available, 'exact.available', () => true);
@@ -781,7 +788,29 @@
     }
 
     _bindOutputControls() {
-      const {cms, highlightRecovery, resetAll} = this._elements;
+      const {cms, highlightRecovery, bandingCorrection, resetAll} = this._elements;
+      // Banding correction runs on the server's copy of the scan pixels, so the
+      // server reopens the image before the new render (2026-11-03).
+      if (bandingCorrection) this._listen(bandingCorrection, 'change', async () => {
+        const enabled = bandingCorrection.checked;
+        this.state.banding_correction = enabled;
+        const detail = {kind: 'banding-correction', state: this.state};
+        if (!this._ownsLifecycle) {
+          this._commitCallback(detail);
+          return;
+        }
+        this._lifecycle.commitBatch(detail);
+        this._lifecycle.scheduleState(detail);
+        bandingCorrection.disabled = true;
+        try {
+          await this._setBanding(enabled);
+        } finally {
+          bandingCorrection.disabled = false;
+        }
+        if (this._disposed || this.state.banding_correction !== enabled) return;
+        this._lifecycle.markNikonRebuild(detail);
+        this._lifecycle.loadSettledPreview(detail);
+      });
       if (cms) this._listen(cms, 'change', () => {
         if (cms.disabled) return;
         this.state.cms = cms.checked;
@@ -1837,6 +1866,9 @@
       }
       if (this._elements.highlightRecovery) {
         this._elements.highlightRecovery.checked = Boolean(this.state.highlight_recovery);
+      }
+      if (this._elements.bandingCorrection) {
+        this._elements.bandingCorrection.checked = Boolean(this.state.banding_correction);
       }
       this._syncEnhancementControls();
       this._syncInversionBalance();

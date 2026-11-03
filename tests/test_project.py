@@ -138,7 +138,7 @@ def test_client_precalibration_endpoints_send_reduced_16_bit_pixels_and_exact_ta
         "editor": FakeEditor(),
         "autocrop": SimpleNamespace(bounds=(0.0, 0.0, 1.0, 1.0)),
     }
-    state._prepare_capture_context = lambda _capture_id: context
+    state._prepare_capture_context = lambda _capture_id, **_options: context
     state._prepared_density_bounds = lambda: np.asarray(
         ((-0.2, 1.2), (-0.3, 1.3), (-0.4, 1.4)), dtype=np.float32
     )
@@ -202,7 +202,7 @@ def test_client_precalibration_model_does_not_force_unprepared_project_work(tmp_
         "nikon_available": True,
         "density_bounds": bounds,
     }
-    state._prepare_capture_context = lambda _capture_id: {"editor": FakeEditor()}
+    state._prepare_capture_context = lambda _capture_id, **_options: {"editor": FakeEditor()}
     state._prepared_density_bounds = lambda: None
     state.project_density_bounds = lambda: (_ for _ in ()).throw(
         AssertionError("client preview forced the complete project to prepare")
@@ -859,7 +859,7 @@ def test_background_preparation_publishes_each_thumbnail_before_the_last_image(t
     release_last = threading.Event()
     last_started = threading.Event()
 
-    def delayed_prepare(capture_id, generation=None):
+    def delayed_prepare(capture_id, generation=None, **_options):
         if state.captures[capture_id]["name"] == "second.tiff":
             last_started.set()
             release_last.wait(timeout=5)
@@ -1041,7 +1041,7 @@ def test_project_replacement_rejects_an_old_open_capture_commit(tmp_path):
     release = threading.Event()
     failures = []
 
-    def blocked_prepare(capture_id, generation=None):
+    def blocked_prepare(capture_id, generation=None, **_options):
         started.set()
         release.wait(timeout=5)
         return original(capture_id, generation)
@@ -1082,7 +1082,7 @@ def test_background_prepare_failure_does_not_leave_a_stuck_preparing_item(tmp_pa
     _write_packed(roll / "broken-after-discovery.tiff", (1.0, 0.55, 0.35))
     state = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
 
-    def fail_prepare(_capture_id, _generation=None):
+    def fail_prepare(_capture_id, _generation=None, **_options):
         raise RuntimeError("test preparation failure")
 
     state._prepare_capture_context = fail_prepare

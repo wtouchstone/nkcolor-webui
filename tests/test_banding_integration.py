@@ -7,9 +7,10 @@ import pytest
 import tifffile
 
 import nkcolor_webui.services.scan_service as scan_module
-from nkcolor.banding import CcdGeometry, apply_banding_correction
 from nkcolor_webui.app import RawPreviewCache, _source_key
 from nkcolor_webui.file_editor import FileEditSession
+from nkcolor.banding_frame import FrameBanding
+from nkcolor_webui.services.banding_record_service import BandingRecordService
 from nkcolor_webui.services.banding_service import BandingService
 from nkcolor_webui.services.scan_service import ScanJob, ScanService
 
@@ -199,28 +200,16 @@ def test_calibrate_banding_needs_a_frame_and_a_scanner(tmp_path):
         job.close()
 
 
-def test_a_scan_skips_banding_correction_only_for_a_stated_reason(tmp_path):
-    job = ScanJob(_Cli(), tmp_path, banding=_calibrated_service(tmp_path))
-    try:
-        assert job._banding_notice({"dpi": 4000}, "LS-8000 ED") is None
-        assert job._banding_notice({"dpi": 4000, "superfine": True}, "LS-8000 ED") == ""
-        assert "calibrated at 4000 dpi" in job._banding_notice({"dpi": 2000}, "LS-8000 ED")
-        assert "has no banding calibration" in job._banding_notice(
-            {"dpi": 4000}, "LS-9000 ED"
-        )
-    finally:
-        job.close()
-
-
-def test_a_scan_with_banding_correction_is_corrected_before_it_is_packaged(
+def test_a_scan_is_packaged_as_read_even_with_banding_correction_asked(
     tmp_path, monkeypatch
 ):
+    """2026-11-03: banding is corrected in the Edit tab, never in the saved scan."""
     banding = _calibrated_service(tmp_path)
     multi, _single, _clean = banding_pair(height=300, width=200)
     staging = tmp_path / "staging"
     staging.mkdir()
     tifffile.imwrite(staging / "scan_1.tiff", multi, photometric="rgb")
-    record = write_ccd_record(staging / "scan_1.tiff", multi.shape[0])
+    write_ccd_record(staging / "scan_1.tiff", multi.shape[0])
     seen = {}
 
     class Stop(Exception):
@@ -228,7 +217,7 @@ def test_a_scan_with_banding_correction_is_corrected_before_it_is_packaged(
 
     def package(source, destination, **_options):
         seen["pixels"] = tifffile.imread(source / "scan_1.tiff")
-        seen["record"] = json.loads((source / "scan_1_banding.json").read_text())
+        seen["record"] = (source / "scan_1_banding.json").exists()
         raise Stop()
 
     monkeypatch.setattr(scan_module, "package_nkscan_frame", package)
@@ -236,26 +225,46 @@ def test_a_scan_with_banding_correction_is_corrected_before_it_is_packaged(
     job.state = {"state": "processing", "items": [{"frame": 1, "slot": 1}], "log": []}
     project = tmp_path / "roll"
     project.mkdir()
-    options = {
-        "_banding_correction": True,
-        "dpi": 4000,
-        "frame_items": [{"frame": 1}],
-    }
     try:
         with pytest.raises(Stop):
             job._finish_frame_serial(
-                project, project / "metadata", staging, 1, "off", "LS-8000 ED", options
+                project, project / "metadata", staging, 1, "off", "LS-8000 ED",
+                {"banding_correction": True, "dpi": 4000, "frame_items": [{"frame": 1}]},
             )
     finally:
         job.close()
 
-    _dpi, calibration = banding.calibration_for("LS-8000 ED")
-    geometry = CcdGeometry.read(record)
-    np.testing.assert_array_equal(
-        seen["pixels"], apply_banding_correction(multi, calibration, geometry)
-    )
-    assert seen["record"]["scanner_model"] == "LS-8000 ED"
-    assert any("phase=correcting banding" in line for line in job.state["log"])
+    np.testing.assert_array_equal(seen["pixels"], multi)
+    assert seen["record"] is False
+    assert not any("phase=correcting banding" in line for line in job.state["log"])
+
+
+def test_every_multi_line_scan_gets_a_record_of_its_banding(tmp_path):
+    """User, 2026-11-03: record how much we correct on every multi-line scan."""
+    multi, _single, _clean = banding_pair(height=300, width=200)
+    scan = tmp_path / "Roll (001).tiff"
+    tifffile.imwrite(scan, multi, photometric="rgb")
+    staged = tmp_path / "staging" / "scan_1.tiff"
+    staged.parent.mkdir()
+    write_ccd_record(staged, multi.shape[0])
+    single = tmp_path / "staging" / "scan_2.tiff"
+    write_ccd_record(single, multi.shape[0], ccd_rows=1)
+    records = BandingRecordService(tmp_path / "records")
+    try:
+        assert records.submit(scan, single, {"dpi": 4000}) is None
+        written = records.submit(scan, staged, {"scanner_model": "LS-8000 ED", "dpi": 4000}).result(timeout=60)
+    finally:
+        records.shutdown()
+
+    record = json.loads(written.read_text())
+    assert record["format"] == "nkcolor-banding-record-v1"
+    assert record["scan"] == "Roll (001).tiff"
+    assert record["scanner_model"] == "LS-8000 ED"
+    assert record["ccd"]["ccd_rows"] == 3
+    measured = FrameBanding.from_mapping(record["measurement"])
+    assert measured.shape == multi.shape[:2]
+    assert "levels" in record["summary"]
+    assert list((tmp_path / "records").glob("*.json")) == [written]
 
 
 def test_a_scan_without_banding_correction_is_packaged_unchanged(tmp_path, monkeypatch):
@@ -290,45 +299,3 @@ def test_a_scan_without_banding_correction_is_packaged_unchanged(tmp_path, monke
 
     np.testing.assert_array_equal(seen["pixels"], multi)
     assert seen["record"] is False
-
-
-def test_a_scan_whose_ccd_layout_differs_is_packaged_unchanged_with_a_warning(
-    tmp_path, monkeypatch
-):
-    banding = _calibrated_service(tmp_path)
-    multi, _single, _clean = banding_pair(height=300, width=200)
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    tifffile.imwrite(staging / "scan_1.tiff", multi, photometric="rgb")
-    # This session read no row curves, but the calibration was made with them.
-    write_ccd_record(staging / "scan_1.tiff", multi.shape[0], row_curves="none")
-    seen = {}
-
-    class Stop(Exception):
-        pass
-
-    def package(source, destination, **_options):
-        seen["pixels"] = tifffile.imread(source / "scan_1.tiff")
-        seen["record"] = (source / "scan_1_banding.json").exists()
-        raise Stop()
-
-    monkeypatch.setattr(scan_module, "package_nkscan_frame", package)
-    job = ScanJob(_Cli(), tmp_path / "library", banding=banding)
-    job.state = {"state": "processing", "items": [{"frame": 1, "slot": 1}], "log": []}
-    project = tmp_path / "roll"
-    project.mkdir()
-    try:
-        with pytest.raises(Stop):
-            job._finish_frame_serial(
-                project, project / "metadata", staging, 1, "off", "LS-8000 ED",
-                {"_banding_correction": True, "dpi": 4000, "frame_items": [{"frame": 1}]},
-            )
-    finally:
-        job.close()
-
-    np.testing.assert_array_equal(seen["pixels"], multi)
-    assert seen["record"] is False
-    assert any(
-        line.startswith("NKCOLOR_WARNING frame=1 Banding correction is on")
-        for line in job.state["log"]
-    )

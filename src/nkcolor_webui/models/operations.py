@@ -112,6 +112,46 @@ class RollFrameChartRequest:
 
 
 @dataclass(frozen=True)
+class BandingCorrectionRequest:
+    """Switch per-frame banding correction for one image (Edit tab, 2026-11-03)."""
+
+    capture_id: str
+    enabled: bool
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "BandingCorrectionRequest":
+        data = require_mapping(value, "banding correction request")
+        capture_id = data.get("capture_id")
+        if not isinstance(capture_id, str) or not capture_id:
+            raise ValueError("banding correction request needs a capture_id")
+        if not isinstance(data.get("enabled"), bool):
+            raise ValueError("banding correction request needs enabled: true or false")
+        return cls(capture_id=capture_id, enabled=data["enabled"])
+
+    def to_mapping(self) -> dict:
+        return {"capture_id": self.capture_id, "enabled": self.enabled}
+
+
+@dataclass(frozen=True)
+class BandingCorrectionResponse:
+    """The image's banding correction after a switch."""
+
+    capture_id: str
+    banding_correction: bool
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "BandingCorrectionResponse":
+        data = require_mapping(value, "banding correction response")
+        return cls(
+            capture_id=str(data["capture_id"]),
+            banding_correction=bool(data["banding_correction"]),
+        )
+
+    def to_mapping(self) -> dict:
+        return {"capture_id": self.capture_id, "banding_correction": self.banding_correction}
+
+
+@dataclass(frozen=True)
 class GreyLineRequest:
     """Switch the roll's test chart grey line on or off (user direction, 2026-10-30)."""
 

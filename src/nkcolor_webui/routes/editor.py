@@ -23,6 +23,8 @@ from nkcolor_webui.models import (
     TestChartMarksRequest,
     RollFrameChartRequest,
     RollFrameLightRequest,
+    BandingCorrectionRequest,
+    BandingCorrectionResponse,
     GreyLineRequest,
     RollNegativeModeRequest,
     RollNegativeStatusResponse,
@@ -209,6 +211,16 @@ def post(
             state.set_roll_frame_light(model.capture_id, model.light)
         ).to_mapping()
         return HttpResponse.json_response(value)
+
+    if request.path == "/api/edit/banding":
+        model = BandingCorrectionRequest.from_mapping(data)
+        value = state.work_queue.run(
+            f"Banding correction {model.capture_id}",
+            WorkPriority.IMMEDIATE,
+            lambda _context: state.set_banding_correction(model.capture_id, model.enabled),
+            category="image",
+        )
+        return HttpResponse.json_response(BandingCorrectionResponse.from_mapping(value).to_mapping())
 
     if request.path == "/api/precalibration/grey-line":
         model = GreyLineRequest.from_mapping(data)

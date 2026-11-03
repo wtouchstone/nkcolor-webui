@@ -413,3 +413,53 @@ def test_no_render_of_the_same_image_moves_the_view(browser):
         assert result[key]["frame"] == pytest.approx(result["before"]["frame"])
         assert (result[key]["x"], result[key]["y"]) == (result["before"]["x"], result["before"]["y"])
     assert (result["other"]["x"], result["other"]["y"]) != (result["before"]["x"], result["before"]["y"])
+
+
+def test_nothing_but_the_user_crop_and_zoom_moves_the_view(browser):
+    """User rule, 2026-11-03: nothing moves the viewport except the user, crop and zoom.
+
+    Root cause of the repeated report: the view lived only in the viewer's
+    scroll offsets, in screen pixels of whatever picture was shown, and a new
+    picture of the same image re-read those offsets on its own size; opening
+    the same image again also reset the zoom to the opening mode.
+    """
+    result = browser.evaluate(
+        """
+        (()=>{
+          const size={width:1000,height:600};
+          const f=makeEditViewportFeature(size);
+          f.feature.setOpenZoomMode('fit-buffer');
+          f.feature.layout();
+          const opened=f.feature.zoomMode;
+          f.feature.setZoom(2, 600, 400);
+          f.viewer.scrollLeft+=53;f.viewer.scrollTop-=31;
+          const view=()=>({width:f.feature.snapshot().frame.width,
+            center:f.feature.normalizedCenter(),mode:f.feature.zoomMode});
+          const before=view();
+          size.width=250;size.height=150;
+          f.feature.layout();
+          const smallerPicture=view();
+          size.width=1000;size.height=600;
+          f.feature.layout();
+          const fullPicture=view();
+          f.feature.setOpenZoomMode('fit');
+          f.feature.layout();
+          const openedAgain=view();
+          f.model.image='capture:b';
+          f.feature.layout();
+          const otherImage=view();
+          f.feature.dispose();
+          return {opened,before,smallerPicture,fullPicture,openedAgain,otherImage};
+        })()
+        """
+    )
+
+    assert result["opened"] == "fit-buffer"
+    assert result["before"]["mode"] == "custom"
+    for key in ("smallerPicture", "fullPicture", "openedAgain"):
+        assert result[key]["mode"] == "custom", key
+        assert result[key]["width"] == pytest.approx(result["before"]["width"]), key
+        assert result[key]["center"]["x"] == pytest.approx(result["before"]["center"]["x"], abs=0.002), key
+        assert result[key]["center"]["y"] == pytest.approx(result["before"]["center"]["y"], abs=0.002), key
+    assert result["otherImage"]["mode"] == "fit"
+    assert result["otherImage"]["center"] == pytest.approx({"x": 0.5, "y": 0.5}, abs=0.01)

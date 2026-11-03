@@ -165,10 +165,11 @@
       this.savedEdits.setActive(context.activeItem);
       this.runtime.write({sourceQuarterTurns: context.quarterTurns});
       // A newly opened image starts from the saved window setting. The user
-      // keeps their own zoom while they stay on the same image.
+      // keeps their own zoom while they stay on the same image: the viewport
+      // applies this mode only when it first shows a different image.
       const openZoomMode = this.readPreferences().openZoom === 'fit' ? 'fit' : 'fit-buffer';
-      if (typeof this.features.viewport.setZoomMode === 'function') {
-        this.features.viewport.setZoomMode(openZoomMode);
+      if (typeof this.features.viewport.setOpenZoomMode === 'function') {
+        this.features.viewport.setOpenZoomMode(openZoomMode);
       }
       this.savedEdits.restore(
         this.savedEdits.read(this.savedEdits.activeKey),
