@@ -44,7 +44,6 @@
       "saveThumbnail": false,
       "scanFolder": "<scan-folder>",
       "superfine": false,
-      "bandingCorrection": false,
       "whiteBalance": "default"
     },
     "schema": 11

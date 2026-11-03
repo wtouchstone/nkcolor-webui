@@ -554,29 +554,32 @@ class RollAnalysisService:
                 "curves": curves, "density_bounds": bounds.tolist(),
             })
 
+        # Each frame is opened once and kept for every pass; its full scan is
+        # released at once. Each pass renders only the saved sample, which
+        # gives the same values as the sample of a full display render
+        # (2026-11-03: was five opens and four full renders per frame).
         prepared = []
         for path, _reference, rows in frames:
             # The curves act after the light conversion, on the editor's
             # density axis (the roll film base once it is measured), so
             # measure there
             editor = open_editor(path)
-            converted = editor.light_source(np.asarray(rows, dtype=np.uint16), settings(IDENTITY))
+            editor.release_full_source()
+            rows = np.asarray(rows, dtype=np.uint16)
+            converted = editor.light_source(rows, settings(IDENTITY))
             _tables, reference = editor.density_view(light)
             keep = readable(converted)
-            prepared.append((path, keep, -np.log10(converted[keep] / roll_grey.FS16) - reference))
+            prepared.append((editor, rows, keep, -np.log10(converted[keep] / roll_grey.FS16) - reference))
         if not prepared:
             raise ValueError("the roll has no daylight images to neutralize")
         curves = IDENTITY
         scale = None
         for _pass in range(roll_grey.PASSES):
             weights = []
-            for path, keep, _density in prepared:
-                rendered, _metadata = open_editor(path).render_post_cms(
-                    settings(curves), quality="display"
-                )
-                rows = picture_sample(rendered)
-                weights.append(roll_grey.neutral_weights(rows / roll_grey.FS16)[keep])
-            scale = roll_grey.grey_scale([density for _p, _k, density in prepared], weights=weights)
+            for editor, rows, keep, _density in prepared:
+                rendered = editor.render_pixels(rows, settings(curves))
+                weights.append(roll_grey.neutral_weights_codes(rendered)[keep])
+            scale = roll_grey.grey_scale([density for *_rest, density in prepared], weights=weights)
             curves = roll_grey.neutralizing_curves(scale, bounds[:, 0], bounds[:, 1])
         result = scale.to_mapping()
         result["bounds"] = bounds.tolist()

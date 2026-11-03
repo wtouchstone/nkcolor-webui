@@ -351,12 +351,6 @@ ROUTES = (
         "json",
     ),
     RouteBoundary(
-        "POST", "/api/scanner/banding", "ScanSettings", "BandingStatusResponse", "json"
-    ),
-    RouteBoundary(
-        "POST", "/api/scanner/banding/calibrate", "ScanSettings", "ScanJobState", "json"
-    ),
-    RouteBoundary(
         "POST", "/api/scanner/banding/diagnostics", "ScanSettings", "ScanJobState", "json"
     ),
 )

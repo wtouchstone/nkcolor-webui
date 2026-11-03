@@ -36,7 +36,6 @@
     'overscan',
     'samples',
     'superfine',
-    'bandingCorrection',
     'irDustRemoval',
     'dustQuality',
     'whiteBalance',
@@ -432,8 +431,6 @@
         overscan: this._overscanRawUnits(),
         samples: Number(this._control('samples').value),
         superfine: this._control('superfine').checked,
-        // The banding feature owns this control. A page without it never corrects.
-        banding_correction: Boolean(this._controls.bandingCorrection?.checked),
         ir_dust_removal: this._control('irDustRemoval').value,
         dust_quality: this._control('dustQuality').value,
         white_balance: this._control('whiteBalance').value,

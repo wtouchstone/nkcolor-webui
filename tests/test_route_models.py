@@ -79,7 +79,6 @@ def test_scan_settings_defaults_match_current_scan_request_defaults():
         "overscan": 0,
         "samples": 1,
         "superfine": False,
-        "banding_correction": False,
         "ir_dust_removal": "during_scan",
         "dust_quality": "normal",
         "white_balance": "default",

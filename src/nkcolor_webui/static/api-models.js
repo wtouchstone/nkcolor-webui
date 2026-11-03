@@ -870,7 +870,7 @@
     return adaptFolderCreateRequest(value);
   }
 
-  const SCAN_SETTINGS_FIELDS = ['ui_scanner', 'device', 'scanner_model', 'scan_folder', 'name_prefix', 'name_digits', 'name_suffix', 'starting_index', 'overwrite_existing', 'film', 'format', 'frame_items', 'frame_table_items', 'dpi', 'preview_dpi', 'overscan', 'samples', 'superfine', 'banding_correction', 'ir_dust_removal', 'dust_quality', 'white_balance', 'lock_ae', 'meter', 'nikon_meter', 'focus_mode', 'focus', 'focus_position', 'force_autofocus', 'exposures', 'nikon_pipeline', 'thumbnail', 'no_eject', 'cms', 'frame', 'frame_number', 'frame_rect', 'frame_adjustment', 'quarter_turns'];
+  const SCAN_SETTINGS_FIELDS = ['ui_scanner', 'device', 'scanner_model', 'scan_folder', 'name_prefix', 'name_digits', 'name_suffix', 'starting_index', 'overwrite_existing', 'film', 'format', 'frame_items', 'frame_table_items', 'dpi', 'preview_dpi', 'overscan', 'samples', 'superfine', 'ir_dust_removal', 'dust_quality', 'white_balance', 'lock_ae', 'meter', 'nikon_meter', 'focus_mode', 'focus', 'focus_position', 'force_autofocus', 'exposures', 'nikon_pipeline', 'thumbnail', 'no_eject', 'cms', 'frame', 'frame_number', 'frame_rect', 'frame_adjustment', 'quarter_turns'];
   const SCAN_FILMS = ['positive', 'negative', 'kodachrome', 'mono'];
   const SCAN_FORMATS = ['', '135', 'half', 'IX240', '16', '645', '66', '67', '68', '69'];
 
@@ -985,7 +985,6 @@
       overscan: scanBoundedInteger(source.overscan, 0, 'scan overscan', 0, 0xFFFFFFFF),
       samples: scanBoundedInteger(source.samples, 1, 'scan samples', 1, 16),
       superfine: scanBoolean(source.superfine, false, 'scan superfine'),
-      banding_correction: scanBoolean(source.banding_correction, false, 'scan banding correction'),
       ir_dust_removal: scanChoice(source.ir_dust_removal, 'during_scan', 'IR dust removal', ['during_scan', 'after_scan', 'none']),
       dust_quality: scanChoice(source.dust_quality, 'normal', 'dust quality', ['normal', 'fine']),
       white_balance: scanChoice(source.white_balance, 'default', 'white-balance mode', ['default', 'unlocked', 'locked']),

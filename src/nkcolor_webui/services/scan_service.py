@@ -43,7 +43,6 @@ from nkcolor_webui.image_primitives import encode_jpeg, thumbnail_film_pixels
 from nkcolor_webui.models import FramePlacementRecord, ScanFrameRequest, ScanJobState
 from nkcolor_webui.project import Project
 from nkcolor_webui.services import banding_diagnostics_service as diagnostics
-from nkcolor_webui.services.banding_service import BandingService
 from nkcolor_webui.services.banding_record_service import BandingRecordService
 from nkcolor_webui.scanner import NkscanCli, build_scan_command, frame_table_base_density
 from nkcolor_webui.status_logging import log_status
@@ -280,10 +279,8 @@ class ScanService:
         encode_jpeg: Callable,
         on_ephemera_reset: Optional[Callable[[ScannerEphemeraReset], None]] = None,
         publish_capture: Optional[Callable] = None,
-        banding: Optional[BandingService] = None,
     ):
         self._job = job
-        self._banding = banding
         self._direct = direct
         self._cli = cli
         self._display_negative = display_negative
@@ -464,11 +461,6 @@ class ScanService:
         self._job.enqueue_operation("focus", [{"frame": source_frame}], focus)
         return self._job.status()
 
-    def banding_status(self, scanner_model: Optional[str]) -> Dict[str, object]:
-        if self._banding is None:
-            return {"calibrated": False, "dpi": None, "created_utc": None, "error": None}
-        return self._banding.status(scanner_model)
-
     def _banding_pair_request(
         self, options: Dict[str, object], action: str
     ) -> tuple[str, int, int, Dict[str, object], Dict[str, object]]:
@@ -524,74 +516,15 @@ class ScanService:
         pair_options = prepare_scan_options(pair_options)
         return scanner_model, source_frame, dpi, frame_item, pair_options
 
-    def queue_banding_calibration(self, options: Dict[str, object]) -> Dict[str, object]:
-        """Queue a matched multi-line and Super Fine scan of one frame.
-
-        The frame is found, focused and metered once. nkscan then scans it in
-        the normal multi-line mode and in Super Fine with the same window and
-        exposure. The pair gives the banding correction for this scanner.
-        """
-        if self._banding is None:
-            raise RuntimeError("banding calibration is not configured")
-        scanner_model, source_frame, dpi, _frame_item, pair_options = (
-            self._banding_pair_request(options, "calibrate banding")
-        )
-
-        def calibrate() -> None:
-            self._job.begin_aux("banding-calibration", source_frame, "starting banding calibration")
-            root = Path(tempfile.mkdtemp(prefix="nkcolor-banding-"))
-            try:
-                with self.operation():
-                    self._direct.close()
-                    command = build_scan_command(self._cli.executable, root / "scan", pair_options)
-                    self._run_banding_pair(command, root)
-                multi_line = root / "scan_1.tiff"
-                super_fine = root / "scan_superfine_1.tiff"
-                for path in (multi_line, super_fine):
-                    if not path.is_file():
-                        raise RuntimeError(f"nkscan did not write {path.name}")
-                self._job.phase_aux("measuring banding")
-                calibration = self._banding.calibrate_from_pair(
-                    scanner_model, dpi, source_frame, multi_line, super_fine
-                )
-                self.set_media_loaded(True)
-                log_status(
-                    LOGGER, "NKCOLOR_BANDING", "calibrated",
-                    scanner=scanner_model, dpi=dpi, frame=source_frame,
-                    period=calibration.period, ccd_rows=calibration.ccd_rows,
-                    row_curves=calibration.row_curves,
-                    places=len(calibration.address_knots),
-                    registration=list(calibration.registration),
-                )
-                self._job.finish_aux(
-                    f"Banding calibrated on frame {source_frame} at {dpi} dpi: "
-                    f"{calibration.period}-line repeat.",
-                    {"frame": source_frame, "banding": self._banding.status(scanner_model)},
-                )
-            except Exception as error:
-                log_status(
-                    LOGGER, "NKCOLOR_BANDING", "failed", level=logging.ERROR,
-                    scanner=scanner_model, error=str(error),
-                )
-                self._job.fail_aux(error)
-            finally:
-                shutil.rmtree(root, ignore_errors=True)
-
-        self._job.enqueue_operation(
-            "banding-calibration", [{"frame": source_frame}], calibrate
-        )
-        return self._job.status()
-
     def queue_banding_diagnostics(self, options: Dict[str, object]) -> Dict[str, object]:
         """Queue one matched pair scan and write everything banding needs.
 
-        The scan is the same matched pair that calibration uses. The pair,
-        the multi-line scan with the saved correction, the measurements,
-        plots and a manifest go into a new folder under
-        ``diagnostics_folder``. The saved calibration does not change.
+        nkscan scans one frame in the normal multi-line mode and in Super Fine
+        with the same window and exposure. The pair, the multi-line scan with
+        the per-frame correction (:mod:`nkcolor.banding_frame`), the
+        measurements, plots and a manifest go into a new folder under
+        ``diagnostics_folder``.
         """
-        if self._banding is None:
-            raise RuntimeError("banding calibration is not configured")
         project = str(options.get("diagnostics_folder", "") or "").strip()
         if not project:
             raise ValueError("open a folder before you capture banding diagnostics")
@@ -606,7 +539,9 @@ class ScanService:
             )
             started = datetime.now(timezone.utc)
             manifest: Dict[str, object] = {
-                "format": "nkcolor-banding-diagnostics-manifest-v1",
+                # v2 (2026-11-03): the correction is the per-frame one; no
+                # saved calibration file.
+                "format": "nkcolor-banding-diagnostics-manifest-v2",
                 "started_utc": started.isoformat(),
                 "scanner_model": scanner_model,
                 "device": device,
@@ -625,7 +560,6 @@ class ScanService:
                 manifest["folder"] = str(folder)
                 manifest.update(_diagnostics_build())
                 manifest["nkscan_version"] = self._cli.version()
-                manifest["saved_calibration_file"] = self._banding.saved_file_text()
                 with self.operation():
                     manifest["capabilities"] = self._diagnostics_capabilities(device)
                     self._direct.close()
@@ -640,7 +574,7 @@ class ScanService:
                 self.set_media_loaded(True)
                 self._job.phase_aux("measuring banding")
                 manifest.update(
-                    diagnostics.analyze_folder(folder, self._banding, scanner_model, dpi)
+                    diagnostics.analyze_folder(folder)
                 )
                 manifest["finished_utc"] = datetime.now(timezone.utc).isoformat()
                 self._write_diagnostics_manifest(folder, manifest)
@@ -693,7 +627,7 @@ class ScanService:
         diagnostics.zip_without_scans(folder)
 
     def _run_banding_pair(
-        self, command: List[str], root: Path, purpose: str = "banding calibration"
+        self, command: List[str], root: Path, purpose: str = "banding diagnostics"
     ) -> None:
         """Run the pair scan and report its two passes as progress."""
         (root / "command.json").write_text(json.dumps(command, indent=2) + "\n")
@@ -1227,12 +1161,10 @@ class ScanJob:
         on_capture=None,
         on_eject=None,
         work_queue: Optional[PriorityWorkQueue] = None,
-        banding: Optional[BandingService] = None,
         frame_orientation=None,
         banding_records: Optional[BandingRecordService] = None,
     ):
         self.cli = cli
-        self.banding = banding
         self.banding_records = banding_records
         # The frame's orientation as it is now, by frame number. A turn made
         # after the scan was queued must reach the scan, so the request's

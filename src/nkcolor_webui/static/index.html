@@ -276,8 +276,7 @@
         <label>Overscan margin (mm)<input id="overscan" type="number" min="0" max="2" step="0.1" value="0"></label>
         <label>Samples<input id="samples" type="number" min="1" max="16" value="1"></label>
         <label class="toggle"><input id="superfine" type="checkbox"><span>Superfine single-line mode</span></label>
-        <div class="row"><button id="calibrateBanding" type="button" disabled>Calibrate banding</button><button id="bandingDiagnostics" type="button" disabled>Banding diagnostics</button></div>
-        <p id="bandingStatus" class="field-help"></p>
+        <div class="row"><button id="bandingDiagnostics" type="button" disabled>Banding diagnostics</button></div>
         <label><span>IR Dust Removal <span class="info-icon" tabindex="0" aria-label="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy." title="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy.">ⓘ</span></span><select id="irDustRemoval"><option value="during_scan">During scan (nkscan)</option><option value="after_scan">After scan (capture separate IR layer)</option><option value="none">None</option></select></label>
         <div id="dustSettings" class="dust-driver-settings">
           <label>Quality<select id="dustQuality"><option value="normal">Normal</option><option value="fine">Fine</option></select></label>

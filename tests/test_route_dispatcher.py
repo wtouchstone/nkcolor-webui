@@ -8,8 +8,9 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-10-30: +1 for the frame chart override, +1 for the chart picture,
     # +2 for hand-marked test charts (marks and the large frame image),
     # +1 for the test chart chain (analysis, then neutralize).
-    # 2026-11-03: +1 for the Edit tab's banding correction switch.
-    assert len(route_keys()) == len(ROUTES) == 68
+    # 2026-11-03: +1 for the Edit tab's banding correction switch; -2 for
+    # the removed banding status and Calibrate banding routes.
+    assert len(route_keys()) == len(ROUTES) == 66
 
 
 def test_dispatch_table_assigns_each_path_once():

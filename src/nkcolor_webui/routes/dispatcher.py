@@ -40,8 +40,6 @@ GET_HANDLERS: Mapping[str, Callable] = MappingProxyType({
 POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/render": editor.post,
     "/api/scanner/frames/orientation": scanner.post,
-    "/api/scanner/banding": scanner.post,
-    "/api/scanner/banding/calibrate": scanner.post,
     "/api/scanner/banding/diagnostics": scanner.post,
     "/api/precalibration/roll-negative/measure": editor.post,
     "/api/precalibration/roll-analysis/collect": editor.post,

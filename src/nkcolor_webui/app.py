@@ -149,7 +149,6 @@ from .routes import (
 )
 from .scanner import DirectNkscan, NkscanCli, frame_table_base_density, log_running_nkscan
 from .services.editor_service import EditorService
-from .services.banding_service import BandingService
 from .services.banding_record_service import BandingRecordService
 from .services.chart_mark_service import ChartMarkService
 from .services.roll_analysis_service import RollAnalysisService
@@ -253,7 +252,6 @@ DEFAULT_SCANNER_STATE = {
     "previewDpi": "500",
     "samples": "1",
     "superfine": False,
-    "bandingCorrection": False,
     "irDustRemoval": "during_scan",
     "dustQuality": "normal",
     "whiteBalance": "default",
@@ -1640,7 +1638,6 @@ class State:
         self._banding_overrides: Dict[str, bool] = {}
         # Whether each capture was read multi-line, by (capture id, path).
         self._banding_applicable: Dict[tuple, bool] = {}
-        self.banding_service = BandingService(self.library / "banding-calibration.json")
         self.banding_records = BandingRecordService(self.library / "banding-records")
         self.roll_negative_service = RollNegativeService()
         self.roll_analysis_service = RollAnalysisService()
@@ -1659,7 +1656,6 @@ class State:
             self.register_capture,
             lambda: self.clear_scanner_ephemera(media_ejected=True),
             self.work_queue,
-            banding=self.banding_service,
             frame_orientation=self.frame_orientation,
             banding_records=self.banding_records,
         )
@@ -1671,7 +1667,6 @@ class State:
             encode_jpeg=encode_jpeg,
             on_ephemera_reset=self._apply_scanner_ephemera_reset,
             publish_capture=self.register_capture,
-            banding=self.banding_service,
         )
         self.presets = PresetStore(self.library / "presets")
         self.scan_presets = ScanPresetStore(self.library / "scan-presets")

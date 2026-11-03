@@ -303,40 +303,6 @@ class PrecalPresetListResponse:
 
 
 @dataclass(frozen=True)
-class BandingStatusResponse:
-    """The saved banding calibration of the selected scanner model."""
-
-    calibrated: bool
-    dpi: Optional[int]
-    created_utc: Optional[str]
-    error: Optional[str]
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "BandingStatusResponse":
-        data = require_mapping(value, "banding status")
-        required = ("calibrated", "dpi", "created_utc", "error")
-        if any(name not in data for name in required):
-            raise ValueError("banding status is missing a required field")
-        dpi = data["dpi"]
-        created = data["created_utc"]
-        error = data["error"]
-        return cls(
-            calibrated=boolean(data["calibrated"], "banding calibrated"),
-            dpi=None if dpi is None else integer(dpi, "banding dpi"),
-            created_utc=None if created is None else text(created, "banding calibration time"),
-            error=None if error is None else text(error, "banding error"),
-        )
-
-    def to_mapping(self) -> dict:
-        return {
-            "calibrated": self.calibrated,
-            "dpi": self.dpi,
-            "created_utc": self.created_utc,
-            "error": self.error,
-        }
-
-
-@dataclass(frozen=True)
 class RollNegativeStatusResponse:
     available: bool
     mode: str

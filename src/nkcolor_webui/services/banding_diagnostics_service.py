@@ -1,8 +1,10 @@
 """Write a banding diagnostics folder from one matched pair scan.
 
-The folder holds the two raw scans, the multi-line scan with the saved
-correction, the measurements of :mod:`nkcolor.banding_diagnostics`, plots, and
-a manifest. It never changes the saved calibration.
+The folder holds the two raw scans, the multi-line scan with the per-frame
+correction (:mod:`nkcolor.banding_frame`, the correction the Edit tab uses),
+the measurements of :mod:`nkcolor.banding_diagnostics`, plots, and a
+manifest. The saved calibration it used before 2026-11-03 is archived in the
+workspace at ``archive/banding-calibration/``.
 """
 
 from __future__ import annotations
@@ -17,9 +19,12 @@ import zipfile
 import cv2
 import numpy as np
 
+import tifffile
+
+from nkcolor import banding_frame
 from nkcolor.banding_diagnostics import analyze_banding_pair, summary_text
 
-from nkcolor_webui.services.banding_service import BandingService, read_geometry, read_rgb
+from nkcolor_webui.services.banding_service import read_geometry, read_rgb
 
 
 #: Folder inside the open project that holds every diagnostics capture.
@@ -67,12 +72,36 @@ def _write_png(path: Path, image: np.ndarray) -> None:
     path.write_bytes(encoded.tobytes())
 
 
-def analyze_folder(
-    folder: Path,
-    banding: BandingService,
-    scanner_model: str,
-    dpi: int,
-) -> Dict[str, object]:
+def _write_frame_corrected(source: Path, target: Path) -> banding_frame.FrameBanding:
+    """Copy ``source`` to ``target`` with the per-frame correction applied.
+
+    The copy keeps every TIFF tag. Only the red, green and blue samples
+    change.
+    """
+    measured = banding_frame.measure(read_rgb(source))
+    shutil.copyfile(source, target)
+    try:
+        image = tifffile.memmap(target, mode="r+")
+    except (OSError, ValueError):
+        image = None
+    if image is not None:
+        try:
+            banding_frame.apply(image, measured, out=image)
+            image.flush()
+        finally:
+            mapping = getattr(image, "_mmap", None)
+            if mapping is not None:
+                mapping.close()
+        return measured
+    with tifffile.TiffFile(target) as handle:
+        page = handle.pages[0]
+        pixels = page.asarray()
+        options = {"photometric": page.photometric}
+    tifffile.imwrite(target, banding_frame.apply(pixels, measured), **options)
+    return measured
+
+
+def analyze_folder(folder: Path) -> Dict[str, object]:
     """Write the corrected scan, the analysis, the summary and the plots.
 
     Return what the manifest records about the correction and the fits.
@@ -81,24 +110,17 @@ def analyze_folder(
     multi_path = folder / MULTI_LINE_FILE
     single_path = folder / SUPER_FINE_FILE
     corrected_path = folder / CORRECTED_FILE
-    record: Dict[str, object] = {"corrected": False, "corrected_reason": None}
-
-    saved = banding.calibration_for(scanner_model)
-    calibration = None
-    if saved is None:
-        record["corrected_reason"] = f"no banding calibration for {scanner_model}"
+    record: Dict[str, object] = {
+        "corrected": False, "corrected_reason": None, "correction": banding_frame.FORMAT,
+    }
+    try:
+        measured = _write_frame_corrected(multi_path, corrected_path)
+    except (TypeError, ValueError) as error:
+        corrected_path.unlink(missing_ok=True)
+        record["corrected_reason"] = str(error)
     else:
-        shutil.copyfile(multi_path, corrected_path)
-        try:
-            banding.correct_file(
-                corrected_path, scanner_model, dpi, ccd_record_of=multi_path
-            )
-        except ValueError as error:
-            corrected_path.unlink(missing_ok=True)
-            record["corrected_reason"] = str(error)
-        else:
-            record["corrected"] = True
-            calibration = saved[1]
+        record["corrected"] = True
+        record["frame_banding"] = measured.to_mapping()
 
     try:
         geometry = read_geometry(multi_path)
@@ -106,16 +128,16 @@ def analyze_folder(
         geometry = None
     multi = read_rgb(multi_path)
     single = read_rgb(single_path)
-    corrected = read_rgb(corrected_path) if calibration is not None else None
+    corrected = read_rgb(corrected_path) if record["corrected"] else None
     analysis, plots = analyze_banding_pair(
-        multi, single, calibration, corrected=corrected, geometry=geometry
+        multi, single, frame_corrected=corrected, geometry=geometry
     )
     del multi, single, corrected
     analysis["correction"] = dict(record)
     (folder / ANALYSIS_FILE).write_text(_json_text(analysis), encoding="utf-8")
     summary = summary_text(analysis)
     if not record["corrected"]:
-        summary = f"No saved correction applied: {record['corrected_reason']}\n\n" + summary
+        summary = f"No per-frame correction applied: {record['corrected_reason']}\n\n" + summary
     (folder / SUMMARY_FILE).write_text(summary, encoding="utf-8")
     for name, image in plots.items():
         _write_png(folder / f"{name}.png", image)

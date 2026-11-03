@@ -10,13 +10,12 @@ import pytest
 import tifffile
 
 import nkcolor_webui.services.scan_service as scan_module
-from nkcolor.banding import CcdGeometry, apply_banding_correction
+from nkcolor import banding, banding_frame
 from nkcolor_webui.services import banding_diagnostics_service as diagnostics
-from nkcolor_webui.services.banding_service import BandingService
 from nkcolor_webui.services.scan_service import ScanJob, ScanService
 
 from banding_fixtures import banding_pair
-from test_banding_integration import _Cli, _Direct, _Process, _calibrated_service
+from test_banding_integration import _Cli, _Direct, _Process
 
 
 EXPECTED_FILES = {
@@ -49,7 +48,17 @@ REQUEST = {
 }
 
 
-def _run(tmp_path, monkeypatch, banding, multi, single, request=None, code=0):
+def _service(tmp_path, library):
+    job = ScanJob(_Cli(), library)
+    service = ScanService(
+        job, _Direct(), _Cli(),
+        display_negative=lambda image, **_options: image,
+        encode_jpeg=lambda image, **_options: b"",
+    )
+    return job, service
+
+
+def _run(tmp_path, monkeypatch, multi, single, request=None, code=0):
     commands = []
 
     class Process(_Process):
@@ -62,13 +71,7 @@ def _run(tmp_path, monkeypatch, banding, multi, single, request=None, code=0):
 
     project = tmp_path / "roll"
     project.mkdir(exist_ok=True)
-    job = ScanJob(_Cli(), tmp_path / "library", banding=banding)
-    service = ScanService(
-        job, _Direct(), _Cli(),
-        display_negative=lambda image, **_options: image,
-        encode_jpeg=lambda image, **_options: b"",
-        banding=banding,
-    )
+    job, service = _service(tmp_path, tmp_path / "library")
     # Only the job's nkscan run is replaced. Later checks may start processes.
     with monkeypatch.context() as patch:
         patch.setattr(scan_module.subprocess, "Popen", popen)
@@ -83,14 +86,12 @@ def _run(tmp_path, monkeypatch, banding, multi, single, request=None, code=0):
     return queued, final, commands, project
 
 
-def test_diagnostics_scans_the_calibration_pair_and_writes_every_promised_file(
+def test_diagnostics_scans_the_matched_pair_and_writes_every_promised_file(
     tmp_path, monkeypatch
 ):
-    banding = _calibrated_service(tmp_path)
-    saved_before = (tmp_path / "banding.json").read_text()
     multi, single, _clean = banding_pair()
 
-    queued, final, commands, project = _run(tmp_path, monkeypatch, banding, multi, single)
+    queued, final, commands, project = _run(tmp_path, monkeypatch, multi, single)
 
     assert queued["state"] in ("queued", "scanning", "processing", "complete")
     assert final["state"] == "complete", final
@@ -101,7 +102,7 @@ def test_diagnostics_scans_the_calibration_pair_and_writes_every_promised_file(
     assert final["log"][-1] == f"Banding diagnostics saved in {folder}"
     assert {path.name for path in folder.iterdir()} == EXPECTED_FILES
 
-    # The same matched pair that calibration scans.
+    # One frame, normal multi-line mode and Super Fine, same window.
     command = commands[0]
     assert "--superfine-pair" in command and "--superfine" not in command
     assert "--clean" not in command and "--ir" not in command
@@ -110,22 +111,19 @@ def test_diagnostics_scans_the_calibration_pair_and_writes_every_promised_file(
     assert "3:100:0:300:200" in command
     assert command[command.index("--basename") + 1] == str(folder / "scan")
 
-    # The raw pair stays as nkscan wrote it, and the correction is the saved one.
+    # The raw pair stays as nkscan wrote it. The correction is the per-frame
+    # correction the Edit tab uses (2026-11-03).
     np.testing.assert_array_equal(tifffile.imread(folder / "scan_1.tiff"), multi)
     np.testing.assert_array_equal(tifffile.imread(folder / "scan_superfine_1.tiff"), single)
-    _dpi, calibration = banding.calibration_for("LS-8000 ED")
-    geometry = CcdGeometry.read(folder / "scan_1_ccd.txt")
     np.testing.assert_array_equal(
-        tifffile.imread(folder / "corrected.tiff"),
-        apply_banding_correction(multi, calibration, geometry),
+        tifffile.imread(folder / "corrected.tiff"), banding_frame.correct(multi)
     )
-    # Diagnostics never changes the saved calibration.
-    assert (tmp_path / "banding.json").read_text() == saved_before
 
     analysis = json.loads((folder / "analysis.json").read_text())
-    assert analysis["comparisons"] == ["multi_line", "saved_corrected", "fresh_corrected"]
-    assert analysis["registration"] == list(calibration.registration)
-    assert analysis["correction"] == {"corrected": True, "corrected_reason": None}
+    assert analysis["comparisons"] == ["multi_line", "frame_corrected", "fresh_corrected"]
+    assert analysis["registration"] == list(banding._registration(multi, single))
+    assert analysis["correction"]["corrected"] is True
+    assert analysis["correction"]["correction"] == banding_frame.FORMAT
     assert "Profile along rows" in (folder / "summary.txt").read_text()
 
     manifest = json.loads((folder / "manifest.json").read_text())
@@ -135,9 +133,10 @@ def test_diagnostics_scans_the_calibration_pair_and_writes_every_promised_file(
     assert manifest["nkscan_version"] == "nkscan test"
     assert manifest["nkscan_command"] == command
     assert "NKSCAN_PROGRESS" in manifest["nkscan_log"]
-    assert manifest["saved_calibration_file"] == saved_before
+    assert "saved_calibration_file" not in manifest
     assert manifest["scan_options"]["superfine_pair"] is True
     assert manifest["corrected"] is True
+    assert banding_frame.FrameBanding.from_mapping(manifest["frame_banding"]).shape == multi.shape[:2]
     assert manifest["fresh_calibration"]["ccd_rows"] == 3
     assert manifest["fresh_calibration"]["lines_per_row"] == 2
     assert manifest["app_build"] and manifest["platform"]
@@ -153,49 +152,26 @@ def test_diagnostics_scans_the_calibration_pair_and_writes_every_promised_file(
     assert names == {name for name in EXPECTED_FILES if not name.endswith(".tiff")}
 
 
-def test_diagnostics_without_a_calibration_says_why_nothing_was_corrected(
-    tmp_path, monkeypatch
-):
-    banding = BandingService(tmp_path / "banding.json")
-    multi, single, _clean = banding_pair()
+def test_diagnostics_says_why_a_scan_was_not_corrected(tmp_path, monkeypatch):
+    multi, single, _clean = banding_pair(width=60)
 
-    _queued, final, _commands, _project = _run(tmp_path, monkeypatch, banding, multi, single)
+    _queued, final, _commands, _project = _run(tmp_path, monkeypatch, multi, single)
 
     assert final["state"] == "complete", final
     folder = Path(final["result"]["folder"])
     assert not (folder / "corrected.tiff").exists()
     manifest = json.loads((folder / "manifest.json").read_text())
     assert manifest["corrected"] is False
-    assert manifest["corrected_reason"] == "no banding calibration for LS-8000 ED"
-    assert manifest["saved_calibration_file"] is None
+    assert manifest["corrected_reason"] == "the scan is too narrow for a banding measurement"
     analysis = json.loads((folder / "analysis.json").read_text())
-    assert analysis["comparisons"] == ["multi_line", "fresh_corrected"]
-    assert (folder / "summary.txt").read_text().startswith("No saved correction applied")
-    assert not (tmp_path / "banding.json").exists()
-
-
-def test_diagnostics_at_another_resolution_keeps_the_scan_uncorrected(tmp_path, monkeypatch):
-    banding = _calibrated_service(tmp_path)
-    multi, single, _clean = banding_pair()
-
-    _queued, final, _commands, _project = _run(
-        tmp_path, monkeypatch, banding, multi, single, request={"dpi": 2000}
-    )
-
-    folder = Path(final["result"]["folder"])
-    manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["corrected"] is False
-    assert "calibrated at 4000 dpi" in manifest["corrected_reason"]
-    assert not (folder / "corrected.tiff").exists()
+    assert "frame_corrected" not in analysis["comparisons"]
+    assert (folder / "summary.txt").read_text().startswith("No per-frame correction applied")
 
 
 def test_a_failed_pair_scan_keeps_the_log_and_names_the_folder(tmp_path, monkeypatch):
-    banding = _calibrated_service(tmp_path)
     multi, single, _clean = banding_pair()
 
-    _queued, final, _commands, project = _run(
-        tmp_path, monkeypatch, banding, multi, single, code=3
-    )
+    _queued, final, _commands, project = _run(tmp_path, monkeypatch, multi, single, code=3)
 
     assert final["state"] == "failed"
     [folder] = [
@@ -209,14 +185,7 @@ def test_a_failed_pair_scan_keeps_the_log_and_names_the_folder(tmp_path, monkeyp
 
 
 def test_diagnostics_checks_its_request_before_it_queues(tmp_path):
-    banding = BandingService(tmp_path / "banding.json")
-    job = ScanJob(_Cli(), tmp_path, banding=banding)
-    service = ScanService(
-        job, _Direct(), _Cli(),
-        display_negative=lambda image, **_options: image,
-        encode_jpeg=lambda image, **_options: b"",
-        banding=banding,
-    )
+    job, service = _service(tmp_path, tmp_path)
     try:
         with pytest.raises(ValueError, match="open a folder"):
             service.queue_banding_diagnostics({**REQUEST})

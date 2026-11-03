@@ -32,7 +32,6 @@ SCAN_PRESET_SETTING_KEYS = (
     "previewDpi",
     "samples",
     "superfine",
-    "bandingCorrection",
     "irDustRemoval",
     "dustQuality",
     "whiteBalance",

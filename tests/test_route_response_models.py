@@ -3,7 +3,6 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from nkcolor_webui.models.route_responses import (
-    BandingStatusResponse,
     BuilderViewResponse,
     ExportResponse,
     GeometryResult,
@@ -18,20 +17,6 @@ from nkcolor_webui.models.route_responses import (
     ScannerEjectResponse,
     ScannerPreviewResponse,
 )
-
-
-def test_banding_status_round_trip_and_validation():
-    value = {
-        "calibrated": True,
-        "dpi": 4000,
-        "created_utc": "2026-10-27T12:00:00+00:00",
-        "error": None,
-    }
-    assert BandingStatusResponse.from_mapping(value).to_mapping() == value
-    with pytest.raises(ValueError, match="missing a required field"):
-        BandingStatusResponse.from_mapping({"calibrated": True})
-    with pytest.raises(TypeError):
-        BandingStatusResponse.from_mapping({**value, "calibrated": 1})
 
 
 def test_scan_name_suggestion_response_round_trip():

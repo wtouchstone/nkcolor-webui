@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Optional, Union
 
 from nkcolor_webui.models import (
-    BandingStatusResponse,
     EmptyRequest,
     FrameOrientationRequest,
     SharedStateEnvelope,
@@ -167,21 +166,6 @@ def post(request: HttpRequest, state) -> RouteResponse:
         return HttpResponse.json_response(
             ScannerEjectResponse.from_mapping(value).to_mapping()
         )
-    if request.path == "/api/scanner/banding":
-        # The status reads the saved file only. It must not open the scanner.
-        ScanSettings.from_mapping(data)
-        value = BandingStatusResponse.from_mapping(
-            state.scan_service.banding_status(str(data.get("scanner_model", "")))
-        ).to_mapping()
-        return HttpResponse.json_response(value)
-    if request.path == "/api/scanner/banding/calibrate":
-        ScanSettings.from_mapping(data)
-        data = state.scanner_options(data)
-        state.remember_scanner_settings(data.get("ui_scanner"))
-        value = ScanJobState.from_mapping(
-            state.scan_service.queue_banding_calibration(data)
-        ).to_mapping()
-        return HttpResponse.json_response(value, status=202)
     if request.path == "/api/scanner/banding/diagnostics":
         ScanSettings.from_mapping(data)
         data = state.scanner_options(data)

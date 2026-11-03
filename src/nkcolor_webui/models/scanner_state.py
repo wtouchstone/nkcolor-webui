@@ -48,7 +48,6 @@ _SCAN_FIELDS = (
     "overscan",
     "samples",
     "superfine",
-    "banding_correction",
     "ir_dust_removal",
     "dust_quality",
     "dust_driver",
@@ -166,7 +165,6 @@ class ScanSettings:
     overscan: int = 0
     samples: int = 1
     superfine: bool = False
-    banding_correction: bool = False
     ir_dust_removal: str = "during_scan"
     dust_quality: str = "normal"
     white_balance: str = "default"
@@ -240,9 +238,6 @@ class ScanSettings:
             ),
             samples=_bounded_integer(data.get("samples", 1), "scan samples", 1, 16),
             superfine=boolean(data.get("superfine", False), "scan superfine"),
-            banding_correction=boolean(
-                data.get("banding_correction", False), "scan banding correction"
-            ),
             ir_dust_removal=_choice(
                 data.get("ir_dust_removal", default_ir_mode),
                 "IR dust-removal mode",
@@ -313,7 +308,6 @@ class ScanSettings:
                 "overscan": self.overscan,
                 "samples": self.samples,
                 "superfine": self.superfine,
-                "banding_correction": self.banding_correction,
                 "ir_dust_removal": self.ir_dust_removal,
                 "dust_quality": self.dust_quality,
                 "white_balance": self.white_balance,
