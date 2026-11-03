@@ -50,11 +50,13 @@ def main() -> int:
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--source", type=Path)
     args = parser.parse_args()
-    paths = sorted(args.roll.glob("*.tiff"))
+    # Absolute paths, as the server passes them.
+    paths = sorted(args.roll.resolve().glob("*.tiff"))
     cache = Path(tempfile.mkdtemp(prefix="nkcolor-roll-bench-"))
 
     def open_editor(path):
-        return NikonEditSession(Path(path), cache_root=cache)
+        # As the server's roll analysis opener.
+        return NikonEditSession(Path(path), cache_root=cache, preview_qualities=())
 
     outputs = {}
     # The first open of a file checks its pixel hash and keeps a receipt on

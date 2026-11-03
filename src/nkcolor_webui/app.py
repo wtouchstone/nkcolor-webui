@@ -2810,7 +2810,10 @@ class State:
         return status
 
     def _roll_analysis_editor(self, path: Path):
-        return NikonEditSession(path, cache_root=self._packed_cache_root(path))
+        # No preview size is built until a step reads one (2026-11-03).
+        return NikonEditSession(
+            path, cache_root=self._packed_cache_root(path), preview_qualities=()
+        )
 
     def _queue_roll_analysis_task(
         self, task: str, label: str, paths, work, *, from_charts: bool = False,

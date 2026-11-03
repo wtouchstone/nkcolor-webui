@@ -146,7 +146,9 @@ class RollAnalysisService:
                       for index, rows in enumerate(samples)}
             arrays.update({f"chart{index}": np.asarray(image, dtype=np.uint16)
                            for index, image in enumerate(charts)})
-            np.savez_compressed(temporary, **arrays)
+            # Stored, not compressed: 16-bit film pixels compress by 2% and
+            # the compression took half of Analyze roll (2026-11-03).
+            np.savez(temporary, **arrays)
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
