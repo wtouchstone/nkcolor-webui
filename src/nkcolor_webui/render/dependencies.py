@@ -62,6 +62,7 @@ class PrecalibrationKey:
     density_bounds: object
     analysis_rect: object
     light: str = "tungsten"
+    inversion_balance: object = None
 
     @classmethod
     def from_payload(cls, source: SourceKey, payload: Mapping[str, object]):
@@ -78,6 +79,7 @@ class PrecalibrationKey:
             ),
             analysis_rect=settings.analysis_rect,
             light=settings.light,
+            inversion_balance=settings.inversion_balance,
         )
 
 

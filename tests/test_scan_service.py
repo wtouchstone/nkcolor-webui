@@ -142,6 +142,42 @@ def test_extracted_scan_job_is_directly_constructible_and_tracks_eta(tmp_path):
     job.close()
 
 
+def test_eta_ignores_bursts_and_follows_a_slower_dense_negative(tmp_path):
+    """User report, 2026-11-02: the ETA moved between 38 s and 1 m 3 s.
+
+    nkscan's lines arrive in bursts: here ten lines at once every second, the
+    same 1000 bytes per second throughout.
+    """
+    job = ScanJob(_Cli(), tmp_path)
+    total = 200_000
+    estimates = []
+    done = 0
+    for second in range(1, 41):
+        for burst in range(10):
+            done += 100
+            eta = job._progress_eta(1, "scan", done, total, now=second + burst * 0.001)
+        estimates.append(eta)
+    steady = estimates[20:]
+    for second, eta in zip(range(21, 41), steady):
+        assert eta == pytest.approx((total - second * 1000) / 1000, rel=0.02)
+    # A dense part halves the speed; the ETA follows within the window.
+    for second in range(41, 71):
+        for burst in range(10):
+            done += 50
+            eta = job._progress_eta(1, "scan", done, total, now=second + burst * 0.001)
+    assert eta == pytest.approx((total - done) / 500, rel=0.03)
+    job.close()
+
+
+def test_banding_pair_progress_is_logged_once(tmp_path):
+    job = ScanJob(_Cli(), tmp_path)
+    job.progress_aux("scan", 10, 100, 1, log=False)
+    job.progress_aux("scan", 20, 100, 1)
+    lines = [line for line in job.status()["log"] if "NKSCAN_PROGRESS" in line]
+    assert lines == ["NKSCAN_PROGRESS phase=scan pass=1 bytes=20 total=100"]
+    job.close()
+
+
 def test_nkscan_cancel_uses_safe_console_signals(monkeypatch):
     class Process:
         def __init__(self):

@@ -83,6 +83,14 @@ def browser():
               const enhancementDeeEnabled=document.createElement('input');enhancementDeeEnabled.type='checkbox';
               const enhancementDeeControls=document.createElement('div');
               const resetAll=document.createElement('button');
+              const nikonColorBalance=document.createElement('input');nikonColorBalance.type='checkbox';nikonColorBalance.checked=true;
+              const inversionBalanceControls=document.createElement('div');inversionBalanceControls.className='hidden';
+              const balanceRange=()=>{const input=document.createElement('input');input.type='range';input.min='-0.5';input.max='0.5';input.step='0.001';input.value='0';return input};
+              const inversionBalanceRed=balanceRange(),inversionBalanceBlue=balanceRange(),
+                inversionBalanceRedValue=numberOutput(),inversionBalanceBlueValue=numberOutput();
+              inversionBalanceControls.append(inversionBalanceRed,inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue);
+              const nikonBalanceRequests=[];
+              sidebar.append(nikonColorBalance,inversionBalanceControls);
               sidebar.append(overviewCanvas,shadowClipping,highlightClipping,histogramModeToggle,
                 toneChannel,tonePlot,lchChannel,lchPlot,brightness,brightnessValue,wheel,
                 gradeHue,gradeStrength,exactModeStatus,cmsControl,highlightRecovery,
@@ -127,8 +135,11 @@ def browser():
                   enhancementGemValue,enhancementDeeEnabled,enhancementDeeControls,
                   enhancementDeeShadow,enhancementDeeShadowValue,
                   enhancementDeeHighlight,enhancementDeeHighlightValue,
-                  enhancementDeeThreshold,enhancementDeeThresholdValue,resetAll},
+                  enhancementDeeThreshold,enhancementDeeThresholdValue,resetAll,
+                  nikonColorBalance,inversionBalanceControls,inversionBalanceRed,
+                  inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue},
                 state,
+                inversion:{requestNikonBalance:async()=>{nikonBalanceRequests.push(1);return {red:.2,blue:.05}}},
                 components:{
                   CurveEditor:NkcolorCurveEditor.CurveEditor,
                   HistogramView:NkcolorHistogramView.HistogramView,
@@ -172,7 +183,8 @@ def browser():
                 cms,cmsControl,highlightRecovery,infraredDust,infraredDustControl,
                 infraredDustHelp,enhancementRoc,enhancementGem,enhancementDeeEnabled,
                 enhancementDeeControls,enhancementDeeShadow,enhancementDeeHighlight,
-                enhancementDeeThreshold,resetAll,
+                enhancementDeeThreshold,resetAll,nikonColorBalance,inversionBalanceControls,
+                inversionBalanceRedValue,inversionBalanceBlueValue,nikonBalanceRequests,
                 lifecycleSnapshots,setAnalysis:value=>{analysis=value},setCrop:value=>{cropPixels=value}};
             };
             """
@@ -771,6 +783,74 @@ def test_cms_and_highlight_controls_preserve_state_order_and_availability(browse
             "aria": "false",
         },
     }
+
+
+def test_nikon_color_balance_toggle_hands_its_values_to_the_sliders(browser):
+    """User request, 2026-11-02: turning Nikon's colour balance off gives the
+    user its red and blue values, starting from Nikon's own."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makeEditColorFeature({lifecycle:true});fixture.feature.bind();
+          const toggle=fixture.nikonColorBalance,controls=fixture.inversionBalanceControls;
+          const view=()=>({checked:toggle.checked,hidden:controls.classList.contains('hidden'),
+            red:fixture.inversionBalanceRedValue.value,blue:fixture.inversionBalanceBlueValue.value,
+            state:JSON.parse(JSON.stringify(fixture.state.inversion_balance)),
+            requests:fixture.nikonBalanceRequests.length});
+          const initial=view();
+          fixture.events.length=0;
+          toggle.checked=false;toggle.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const off=view(),offEvents=[...fixture.events];
+          fixture.inversionBalanceRedValue.value='0.3';
+          fixture.inversionBalanceRedValue.dispatchEvent(new Event('change'));
+          const moved=view();
+          toggle.checked=true;toggle.dispatchEvent(new Event('change'));
+          const on=view();
+          toggle.checked=false;toggle.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const again=view();
+          fixture.feature.dispose();
+          return {initial,off,offEvents,moved,on,again};
+        })()
+        """
+    )
+
+    assert result["initial"] == {
+        "checked": True, "hidden": True, "red": "0.000", "blue": "0.000",
+        "state": {"nikon": True}, "requests": 0,
+    }
+    assert result["off"] == {
+        "checked": False, "hidden": False, "red": "0.200", "blue": "0.050",
+        "state": {"nikon": False, "red": 0.2, "blue": 0.05}, "requests": 1,
+    }
+    assert result["offEvents"] == [
+        ["lifecycle", "commit-batch", "inversion-balance"],
+        ["lifecycle", "schedule", "inversion-balance"],
+        ["lifecycle", "rebuild", "inversion-balance"],
+        ["lifecycle", "settled", "inversion-balance"],
+    ]
+    assert result["moved"]["state"] == {"nikon": False, "red": 0.3, "blue": 0.05}
+    assert result["on"]["state"] == {"nikon": True, "red": 0.3, "blue": 0.05}
+    assert result["on"]["hidden"] is True
+    # Turning it off again keeps the user's values and asks Nikon nothing.
+    assert result["again"]["state"] == {"nikon": False, "red": 0.3, "blue": 0.05}
+    assert result["again"]["requests"] == 1
+
+
+def test_a_manual_color_balance_makes_the_image_not_exact(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditColorFeature({nativeAlgorithms:true});fixture.feature.bind();
+          fixture.state.inversion_balance={nikon:false,red:.1,blue:0};
+          fixture.feature.syncExactStatus();
+          const text=fixture.exactModeStatus.textContent;
+          fixture.feature.dispose();return text;
+        })()
+        """
+    )
+    assert result == "Modified from exact Nikon · Manual color balance"
 
 
 def test_reset_all_and_dispose_are_single_and_complete(browser):

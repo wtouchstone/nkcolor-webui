@@ -68,6 +68,7 @@ def test_normalization_clamps_preview_filters_ids_and_removes_old_memory_limit(b
 
     assert result == {
         "normalized": {
+            "defaults": {"highlightRecovery": False},
             "editPreviewPixels": 2400,
             "openZoom": "buffer",
             "hotkeys": {},
@@ -159,6 +160,7 @@ def test_open_renders_current_values_and_complete_module_order(browser):
             {"id": "right", "label": "Rotate right", "checked": True, "buttons": 0},
         ],
         "openedValue": {
+            "defaults": {"highlightRecovery": False},
             "editPreviewPixels": 1000,
             "openZoom": "buffer",
             "hotkeys": {},
@@ -223,6 +225,7 @@ def test_row_moves_and_save_preserve_visible_order_without_old_memory_limit(brow
     )
 
     expected = {
+        "defaults": {"highlightRecovery": False},
         "editPreviewPixels": 600,
         "openZoom": "buffer",
         "hotkeys": {},

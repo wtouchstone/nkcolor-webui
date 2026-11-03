@@ -218,6 +218,7 @@ def test_project_open_closes_and_emits_provisional_library_before_reply(browser)
                 "selectedPath": "/roll",
                 "library": [{"id": "one"}, {"id": "two"}],
                 "generation": None,
+                "createdName": None,
             },
         ],
     ]
@@ -342,6 +343,46 @@ def test_create_folder_uses_serializer_and_refreshes_new_path(browser):
         "name": "",
         "browserPath": "/parent/new roll",
     }
+
+
+def test_opening_a_folder_made_with_new_folder_gives_its_name(browser):
+    """User direction, 2026-11-02: a new folder's name becomes the scan prefix."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ProjectFeature} = globalThis.NkcolorProjectFeature;
+          const elements = makeProjectElements();
+          const events = [];
+          const feature = new ProjectFeature({
+            elements,
+            request: async (path, body) => {
+              if (path === '/api/folders/create') return {path: '/parent/new roll'};
+              if (path === '/api/project/open') return {project_path: body.path, library: []};
+              const requested = decodeURIComponent(path.split('path=')[1]);
+              return folderReply(requested);
+            },
+            serializers: {openFolder: value => value, createFolder: value => value},
+            readStartPath: () => '/parent',
+            notify: (type, detail) => events.push([type, detail.createdName]),
+          });
+          feature.bind();
+          await feature.open('project');
+          elements.newFolderName.value = ' new roll ';
+          elements.createFolder.click();
+          await flushProjectEvents();
+          elements.chooseFolder.click();
+          await flushProjectEvents();
+          await feature.open('project');
+          await feature.browse('/parent');
+          elements.chooseFolder.click();
+          await flushProjectEvents();
+          feature.dispose();
+          return events.filter(([type]) => type === 'opened');
+        })()
+        """
+    )
+
+    assert result == [["opened", "new roll"], ["opened", None]]
 
 
 def test_failed_packed_tiff_open_reports_exact_server_error(browser):

@@ -727,7 +727,9 @@ class ScanService:
                     phase, done, total = match.groups()
                     # The Super Fine pass is the second of the two scans.
                     pass_number = 2 if phase == "superfine" else 1
-                    if not self._job.progress_aux(phase, int(done), int(total), pass_number):
+                    if not self._job.progress_aux(
+                        phase, int(done), int(total), pass_number, log=False
+                    ):
                         _request_nkscan_cancel(process)
             code = process.wait()
             _log_nkscan_process_end(process, purpose, code, started, tail)
@@ -839,7 +841,7 @@ class ScanService:
                 match = re.search(r"NKSCAN_PROGRESS frame=\d+ phase=(\w+) bytes=(\d+) total=(\d+)", line)
                 if match:
                     phase, done, total = match.groups()
-                    self._job.progress_aux(phase, int(done), int(total))
+                    self._job.progress_aux(phase, int(done), int(total), log=False)
             code = process.wait()
             _log_nkscan_process_end(process, "preview", code, started, tail)
         with self._job.lock:
@@ -1210,6 +1212,12 @@ class ScanService:
         return result
 
 
+#: The ETA measures speed over this many seconds of nkscan progress lines.
+_ETA_WINDOW_SECONDS = 15.0
+#: No ETA until the progress lines span this long.
+_ETA_MIN_SPAN_SECONDS = 1.0
+
+
 class ScanJob:
     def __init__(
         self,
@@ -1362,7 +1370,14 @@ class ScanJob:
         total: int,
         now: Optional[float] = None,
     ) -> Optional[float]:
-        """Estimate remaining pass time from nkscan's byte counters."""
+        """Estimate remaining pass time from nkscan's byte counters.
+
+        The speed is the bytes read over the last ``_ETA_WINDOW_SECONDS``.
+        USB data comes in bursts, so the speed between two progress lines
+        swings widely; an average of those swings moved the ETA between 38 s
+        and 1 m 3 s (user report, 2026-11-02). The window follows a slower
+        dense negative within its length.
+        """
         now = time.monotonic() if now is None else float(now)
         done = max(0, int(done))
         total = max(0, int(total))
@@ -1370,29 +1385,40 @@ class ScanJob:
         if (
             previous is None
             or previous["phase"] != phase
-            or done < int(previous["bytes"])
+            or done < previous["samples"][-1][1]
         ):
             self.progress_estimates[key] = {
                 "phase": phase,
-                "bytes": done,
-                "time": now,
-                "rate": None,
+                "samples": deque([(now, done)]),
             }
             return 0.0 if total and done >= total else None
-        elapsed = now - float(previous["time"])
-        advanced = done - int(previous["bytes"])
-        rate = previous["rate"]
-        if elapsed > 0.0 and advanced > 0:
-            measured = advanced / elapsed
-            rate = measured if rate is None else float(rate) * 0.75 + measured * 0.25
-        previous.update({"bytes": done, "time": now, "rate": rate})
+        samples = previous["samples"]
+        samples.append((now, done))
+        # Keep the newest sample that is at least one window old as the start.
+        while len(samples) > 2 and now - samples[1][0] >= _ETA_WINDOW_SECONDS:
+            samples.popleft()
         if total and done >= total:
             return 0.0
-        if not rate or total <= done:
+        start_time, start_bytes = samples[0]
+        elapsed = now - start_time
+        advanced = done - start_bytes
+        if elapsed < _ETA_MIN_SPAN_SECONDS or advanced <= 0 or total <= done:
             return None
-        return max(0.0, (total - done) / float(rate))
+        return max(0.0, (total - done) * elapsed / advanced)
 
-    def progress_aux(self, phase: str, done: int, total: int, pass_number: int = 0) -> bool:
+    def progress_aux(
+        self,
+        phase: str,
+        done: int,
+        total: int,
+        pass_number: int = 0,
+        log: bool = True,
+    ) -> bool:
+        """Report one auxiliary operation's progress.
+
+        ``log`` is False when the caller already wrote nkscan's own progress
+        line to the log, so the line does not appear twice.
+        """
         if self.cancellation_requested:
             return False
         fraction = int(done) / max(1, int(total))
@@ -1406,8 +1432,9 @@ class ScanJob:
                     "progress": max(0.0, min(1.0, fraction)),
                     "eta_seconds": eta,
                 })
-        suffix = f" pass={pass_number}" if pass_number else ""
-        self._append(f"NKSCAN_PROGRESS phase={phase}{suffix} bytes={done} total={total}")
+        if log:
+            suffix = f" pass={pass_number}" if pass_number else ""
+            self._append(f"NKSCAN_PROGRESS phase={phase}{suffix} bytes={done} total={total}")
         return not self.cancellation_requested
 
     def phase_aux(self, phase: str) -> None:

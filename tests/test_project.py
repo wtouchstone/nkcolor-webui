@@ -585,6 +585,52 @@ def test_a_frame_without_a_turn_keeps_the_requested_orientation(tmp_path):
     state.close()
 
 
+def _set_default_highlight_recovery(state, value):
+    saved = state.shared_state_service.snapshot().to_mapping()["state"]
+    saved["preferences"] = {**saved.get("preferences", {}), "defaults": {"highlightRecovery": value}}
+    state.shared_state_service.replace(saved, author="test", sanitize=False)
+
+
+def test_every_new_scan_takes_the_default_highlight_recovery(tmp_path):
+    """User request, 2026-11-02: the Defaults preference reaches every scan."""
+    state, roll = _scan_state(tmp_path)
+    first, second, loose = roll / "frame-01.tiff", roll / "frame-02.tiff", roll / "loose.tiff"
+    for image in (first, second):
+        _write_packed(image)
+    # A plain TIFF has no frame number.
+    tifffile.imwrite(loose, np.zeros((8, 8, 3), dtype=np.uint16), photometric="rgb")
+
+    off_id = state.register_capture(first, image=first, frame=0, scanner_result=True)
+    _set_default_highlight_recovery(state, True)
+    on_id = state.register_capture(second, image=second, frame=1, scanner_result=True)
+    loose_id = state.register_capture(loose, image=loose, scanner_result=True)
+
+    edits = _frame_edits(state)
+    assert edits[f"capture:{off_id}"]["highlight_recovery"] is False
+    assert edits[f"capture:{on_id}"]["highlight_recovery"] is True
+    assert edits[f"capture:{loose_id}"]["highlight_recovery"] is True
+    state.close()
+
+
+def test_a_scan_keeps_the_highlight_recovery_its_preview_had(tmp_path):
+    state, roll = _scan_state(tmp_path)
+    preview = tmp_path / "preview.tiff"
+    image = roll / "frame-01.tiff"
+    _write_packed(preview)
+    _write_packed(image)
+    _set_default_highlight_recovery(state, True)
+    preview_id = state.register_capture(preview, image=preview, frame=0, preview=True)
+    assert _frame_edits(state)[f"capture:{preview_id}"]["highlight_recovery"] is True
+    saved = state.shared_state_service.snapshot().to_mapping()["state"]
+    saved["frame_edits"][f"capture:{preview_id}"]["highlight_recovery"] = False
+    state.shared_state_service.replace(saved, author="test", sanitize=False)
+
+    capture_id = state.register_capture(image, image=image, frame=0, scanner_result=True)
+
+    assert _frame_edits(state)[f"capture:{capture_id}"]["highlight_recovery"] is False
+    state.close()
+
+
 def test_raw_preview_keeps_the_scanner_tone_direction():
     source = np.zeros((64, 96, 3), dtype=np.uint16)
     source[:, :32] = 4000

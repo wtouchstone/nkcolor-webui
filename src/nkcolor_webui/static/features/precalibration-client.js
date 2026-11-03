@@ -156,6 +156,7 @@
         && this._workerSupported
         && item?.nikon_available
         && !edit?.highlight_recovery
+        && edit?.inversion_balance?.nikon !== false
         && (edit?.light || 'tungsten') === 'tungsten'
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
@@ -171,6 +172,7 @@
         && this._workerSupported
         && item?.nikon_available
         && !edit?.highlight_recovery
+        && edit?.inversion_balance?.nikon !== false
         && (edit?.light || 'tungsten') === 'tungsten'
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)

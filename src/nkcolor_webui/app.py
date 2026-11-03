@@ -208,7 +208,22 @@ DEFAULT_PREFERENCES = {
         "output",
     ],
     "quickActions": list(QUICK_ACTIONS),
+    # Edit settings that every newly scanned image starts with.
+    "defaults": {"highlightRecovery": False},
 }
+
+
+def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -> None:
+    """Fill a newly scanned image's edit from the Defaults preferences.
+
+    A setting the edit already has stays, so a scan keeps what the user chose
+    for its preview. (User request, 2026-11-02: the default reaches every
+    image scanned.)
+    """
+    preferences = saved.get("preferences")
+    defaults = preferences.get("defaults") if isinstance(preferences, Mapping) else None
+    defaults = defaults if isinstance(defaults, Mapping) else {}
+    edit.setdefault("highlight_recovery", defaults.get("highlightRecovery") is True)
 
 
 def _bounded_int(value, default: int, low: int, high: int) -> int:
@@ -417,6 +432,8 @@ def sanitize_shared_state(value):
     open_zoom = preferences.get("openZoom")
     hotkeys = preferences.get("hotkeys")
     hotkeys = hotkeys if isinstance(hotkeys, dict) else {}
+    defaults = preferences.get("defaults")
+    defaults = defaults if isinstance(defaults, dict) else {}
     # Keep every preference the browser saves. A dropped field made each save
     # answer differ from what the browser sent, so the browser applied the
     # answer over its own newer edits and reset these two preferences.
@@ -431,6 +448,7 @@ def sanitize_shared_state(value):
         },
         "modules": modules,
         "quickActions": quick_actions,
+        "defaults": {"highlightRecovery": defaults.get("highlightRecovery") is True},
     }
     if schema < 6:
         result["scanner"].update({
@@ -941,6 +959,14 @@ class EditorPreviewCache:
             "quality": "editor",
             "edit_preview_pixels": preview_pixels,
         }
+        if settings.inversion_balance is not None:
+            # Only a manual inversion balance adds the key, as with HSL below.
+            red_shift, blue_shift = settings.inversion_balance
+            settings_payload["inversion_balance"] = {
+                "nikon": False,
+                "red": -red_shift,
+                "blue": blue_shift,
+            }
         if output_settings.hsl.any():
             # Only set HSL values add the key, so older payloads stay the same.
             settings_payload["output"]["hsl"] = {
@@ -1861,6 +1887,8 @@ class State:
             self._adopt_frame_edit(
                 capture_id, frame + 1, (preview_id, previous_scan_id), frame_rotation
             )
+        elif scanner_result:
+            self._give_scan_defaults(capture_id)
         if prepared_editor is not None:
             try:
                 self._prepare_capture_context(
@@ -2004,6 +2032,7 @@ class State:
                 edit = source
             edit = json.loads(json.dumps(edit))
             edit["geometry"] = {**dict(edit.get("geometry", {})), "quarter_turns": turns}
+            _apply_scan_defaults(edit, saved)
             frame_edits[target] = edit
             self._write_frame_edits(saved)
         with self.capture_lock:
@@ -2011,6 +2040,17 @@ class State:
             if item is not None:
                 item["frame_rotation"] = turns
         return turns
+
+    def _give_scan_defaults(self, capture_id: str) -> None:
+        """Give a scan with no frame the default edit settings."""
+        with _ORIENTATION_LOCK:
+            saved = self.shared_state_service.snapshot().to_mapping()["state"]
+            frame_edits = saved.setdefault("frame_edits", {})
+            target = f"capture:{capture_id}"
+            edit = dict(frame_edits.get(target) or {})
+            _apply_scan_defaults(edit, saved)
+            frame_edits[target] = edit
+            self._write_frame_edits(saved)
 
     def _scan_destination(self, requested: str = "") -> Path:
         if requested.strip():
@@ -4262,6 +4302,8 @@ class State:
         settings = EditSettings.from_mapping(prepared_payload)
         if settings.highlight_recovery:
             raise ValueError("client Pre-cal previews do not support highlight recovery")
+        if settings.inversion_balance is not None:
+            raise ValueError("client Pre-cal previews do not support a manual inversion balance")
         variant = editor.light_variant(settings.light) if hasattr(editor, "light_variant") else None
         if variant is not None and variant.source_tables is not None:
             raise ValueError(
@@ -4302,6 +4344,8 @@ class State:
         settings = EditSettings.from_mapping(payload)
         if settings.highlight_recovery:
             raise ValueError("client processing does not support highlight recovery")
+        if settings.inversion_balance is not None:
+            raise ValueError("client processing does not support a manual inversion balance")
         source = editor.sources[quality]
         if apply_source_geometry:
             source, _metadata = apply_geometry(

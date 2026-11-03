@@ -135,6 +135,26 @@ def test_precalibration_change_redoes_the_inversion_and_later_stages():
     assert editor.calls == {"inversion": 2, "enhancement": 2, "dee": 2, "cms": 2, "output": 2}
 
 
+def test_inversion_balance_change_redoes_the_inversion_and_later_stages():
+    """User request, 2026-11-02: a manual colour balance changes Nikon's tables."""
+    editor = CountingEditor()
+    cache = EditorPreviewCache(editor)
+    manual = {"nikon": False, "red": 0.2, "blue": 0.05}
+    cache.get({"cms": True, "output": output()}, apply_output=True)
+    cache.get({"cms": True, "inversion_balance": manual, "output": output()}, apply_output=True)
+    cache.get(
+        {"cms": True, "inversion_balance": {**manual, "red": 0.25}, "output": output()},
+        apply_output=True,
+    )
+    assert editor.calls["inversion"] == 3
+    # Turning Nikon's balance back on finds the first result again.
+    cache.get(
+        {"cms": True, "inversion_balance": {**manual, "nikon": True}, "output": output()},
+        apply_output=True,
+    )
+    assert editor.calls["inversion"] == 3
+
+
 # Full detail follows the same rule (user direction 2026-10-09): it keeps the
 # finished result of each stage, so a CMS change re-runs only CMS and a GEM,
 # ROC or DEE change starts from the kept inversion.

@@ -528,6 +528,7 @@
         highlight_recovery: payload.highlight_recovery,
         enhancement: payload.enhancement ?? null,
         infrared_dust: payload.infrared_dust ?? null,
+        inversion_balance: payload.inversion_balance ?? null,
         edit_preview_pixels: payload.edit_preview_pixels ?? null,
         original,
       });

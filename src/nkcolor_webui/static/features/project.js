@@ -94,6 +94,8 @@
       this._browserPath = '';
       this._projectPath = '';
       this._library = [];
+      // Folders made with New folder in this session, by path, with their names.
+      this._createdFolders = new Map();
       this._listeners = [];
       this._bound = false;
       this._disposed = false;
@@ -283,6 +285,7 @@
       if (!name) return null;
       const payload = this._serializers.createFolder({parent: this._browserPath, name});
       const created = await this._request('/api/folders/create', payload);
+      this._createdFolders.set(created.path, name);
       this._elements.newFolderName.value = '';
       return this.browse(created.path);
     }
@@ -344,6 +347,7 @@
           selectedPath,
           library: this.library,
           generation: Number.isFinite(generation) ? generation : null,
+          createdName: this._createdFolders.get(selectedPath) ?? null,
         };
         this._notify('opened', detail);
         return detail;

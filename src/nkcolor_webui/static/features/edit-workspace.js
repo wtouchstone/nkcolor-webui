@@ -340,6 +340,7 @@
         highlight_recovery: original ? false : this.state.highlight_recovery,
         enhancement: original ? defaults.enhancement : this.state.enhancement,
         infrared_dust: original ? 'off' : this.state.infrared_dust,
+        inversion_balance: original ? null : (this.state.inversion_balance ?? null),
         preview_resolution: this.features.preview.viewSnapshot().resolution || 'fast',
         edit_preview_pixels: preferences.editPreviewPixels,
         quality,

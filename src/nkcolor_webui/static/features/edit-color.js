@@ -171,6 +171,7 @@
         (value, columnIndex) => value !== (rowIndex === columnIndex ? 1 : 0),
       ))
     ) changes.push('Pre-calibration');
+    if (state.inversion_balance?.nikon === false) changes.push('Manual color balance');
     // Only the inversion decides exactness. Color edits, highlight recovery,
     // dust removal and the enhancement processors work on Nikon's output.
     return changes;
@@ -351,6 +352,21 @@
           elements.highlightRecovery,
           'highlight recovery input',
         ),
+        nikonColorBalance: optionalElement(elements.nikonColorBalance, 'Nikon color balance input'),
+        inversionBalanceControls: optionalElement(
+          elements.inversionBalanceControls,
+          'inversion balance controls',
+        ),
+        inversionBalanceRed: optionalElement(elements.inversionBalanceRed, 'inversion red input'),
+        inversionBalanceRedValue: optionalElement(
+          elements.inversionBalanceRedValue,
+          'inversion red value',
+        ),
+        inversionBalanceBlue: optionalElement(elements.inversionBalanceBlue, 'inversion blue input'),
+        inversionBalanceBlueValue: optionalElement(
+          elements.inversionBalanceBlueValue,
+          'inversion blue value',
+        ),
         infraredDust: optionalElement(elements.infraredDust, 'infrared dust input'),
         infraredDustControl: optionalElement(
           elements.infraredDustControl,
@@ -498,6 +514,13 @@
         ),
         reload: optionalFunction(lifecycleServices.reload, 'lifecycle.reload'),
       });
+      const inversion = options.inversion || {};
+      // Nikon's own red and blue balance for the open image, in the editor scale.
+      this._requestNikonBalance = optionalFunction(
+        inversion.requestNikonBalance,
+        'inversion.requestNikonBalance',
+        async () => ({red: 0, blue: 0}),
+      );
       const exact = options.exact || {};
       this._exactAvailable = optionalFunction(exact.available, 'exact.available', () => true);
       this._exactChanges = optionalFunction(
@@ -670,8 +693,91 @@
       this._bindGrading();
       this._bindOutputControls();
       this._bindEnhancementControls();
+      this._bindInversionBalance();
       this.sync();
       return this;
+    }
+
+    _inversionBalance() {
+      if (!this.state.inversion_balance || typeof this.state.inversion_balance !== 'object') {
+        this.state.inversion_balance = {nikon: true};
+      }
+      return this.state.inversion_balance;
+    }
+
+    // The balance changes Nikon's tables, so it rebuilds them as highlight
+    // recovery does.
+    _commitInversion(kind) {
+      const detail = {kind, state: this.state};
+      if (!this._ownsLifecycle) {
+        this.syncExactStatus();
+        this._commitCallback(detail);
+        return;
+      }
+      this._lifecycle.commitBatch(detail);
+      this._lifecycle.scheduleState(detail);
+      this.syncExactStatus();
+      this._lifecycle.markNikonRebuild(detail);
+      this._lifecycle.loadSettledPreview(detail);
+    }
+
+    _bindInversionBalance() {
+      const elements = this._elements;
+      for (const [input, output, name] of [
+        [elements.inversionBalanceRed, elements.inversionBalanceRedValue, 'red'],
+        [elements.inversionBalanceBlue, elements.inversionBalanceBlueValue, 'blue'],
+      ]) {
+        if (!input) continue;
+        const control = new this._RangeControl({
+          input,
+          output: requireElement(output, `inversion ${name} value`),
+          read: () => Number(this._inversionBalance()[name]) || 0,
+          write: value => { this._inversionBalance()[name] = value; },
+          preview: noAction,
+          commit: () => this._commitInversion('inversion-balance'),
+          format: value => Number(value).toFixed(3),
+          reset: 0,
+        });
+        this._rangeControls.push(control);
+      }
+      const toggle = elements.nikonColorBalance;
+      if (!toggle) return;
+      this._listen(toggle, 'change', async () => {
+        const balance = this._inversionBalance();
+        if (toggle.checked) {
+          balance.nikon = true;
+          this._syncInversionBalance();
+          this._commitInversion('inversion-balance');
+          return;
+        }
+        if (!Number.isFinite(balance.red) || !Number.isFinite(balance.blue)) {
+          // Start from Nikon's balance for this image, so turning it off
+          // changes nothing until a slider moves.
+          let start = {red: 0, blue: 0};
+          try {
+            start = await this._requestNikonBalance();
+          } catch (_error) {
+            // Without Nikon's values the sliders start at no balance.
+          }
+          // The user opened another image while the request ran.
+          if (this._disposed || this.state.inversion_balance !== balance) return;
+          balance.red = Number(start?.red) || 0;
+          balance.blue = Number(start?.blue) || 0;
+        }
+        balance.nikon = false;
+        this._syncInversionBalance();
+        for (const control of this._rangeControls) control.sync();
+        this._commitInversion('inversion-balance');
+      });
+    }
+
+    _syncInversionBalance() {
+      const elements = this._elements;
+      const nikon = this._inversionBalance().nikon !== false;
+      if (elements.nikonColorBalance) elements.nikonColorBalance.checked = nikon;
+      if (elements.inversionBalanceControls) {
+        elements.inversionBalanceControls.classList.toggle('hidden', nikon);
+      }
     }
 
     _bindOutputControls() {
@@ -707,7 +813,9 @@
           dee: {enabled: false, shadow: 0, highlight: 0, threshold: 0},
         };
         this.state.infrared_dust = 'off';
+        this.state.inversion_balance = {nikon: true};
         this._syncEnhancementControls();
+        this._syncInversionBalance();
         this._lifecycle.reload({kind: 'reset-all', state: this.state});
       });
     }
@@ -1731,6 +1839,7 @@
         this._elements.highlightRecovery.checked = Boolean(this.state.highlight_recovery);
       }
       this._syncEnhancementControls();
+      this._syncInversionBalance();
       for (const control of this._rangeControls) control.sync();
       this.setHistogramMode(this._histogramMode);
       this.drawLchCurve();
