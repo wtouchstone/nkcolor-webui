@@ -61,7 +61,6 @@
       }
       const layout = options.layout || {};
       this._relayout = requiredFunction(layout.relayout || noAction, 'layout.relayout');
-      this._center = requiredFunction(layout.center || noAction, 'layout.center');
       this._request = requiredFunction(options.request || (async () => ({})), 'request');
       this._serializeEmpty = requiredFunction(options.serializeEmpty || (() => ({})), 'serializeEmpty');
       this._storage = options.localStorage || root.localStorage;
@@ -212,14 +211,17 @@
       this._safe(() => this.activate(TAB_ORDER[target], {focusTab: true}), 'tab');
     }
 
-    _queueLayout(center = false) {
+    // A layout keeps the view: nothing here centres the image. Only the user,
+    // crop, and zoom move the Edit viewport (user rule, 2026-11-03). A new
+    // render's image load and a window resize used to centre it, so every
+    // edit sent the view back to the middle.
+    _queueLayout() {
       if (this._disposed) return;
       if (this._layoutHandle !== null) this._cancelDeferred(this._layoutHandle);
       this._layoutHandle = this._defer(() => {
         this._layoutHandle = null;
         if (this._disposed) return;
         this._relayout();
-        if (center) this._center();
       });
     }
 
@@ -230,7 +232,7 @@
       button.classList.toggle('active', this._viewerOnly);
       button.setAttribute('aria-pressed', String(this._viewerOnly));
       button.title = this._viewerOnly ? 'Exit clean viewer' : 'Show only the viewer';
-      this._queueLayout(true);
+      this._queueLayout();
       this._notify('viewer-only', {active: this._viewerOnly});
       return this._viewerOnly;
     }
@@ -461,8 +463,8 @@
         if (!this._isFullscreen() && this._viewerOnly) this.setViewerOnly(false);
       });
       this._listen(elements.followSession, 'click', () => this.setFollowing(!this._following));
-      this._listen(this._window, 'resize', () => this._queueLayout(true));
-      if (elements.preview) this._listen(elements.preview, 'load', () => this._queueLayout(true));
+      this._listen(this._window, 'resize', () => this._queueLayout());
+      if (elements.preview) this._listen(elements.preview, 'load', () => this._queueLayout());
 
       this._listen(elements.debugLogSection, 'toggle', () => {
         if (elements.debugLogSection.open) {

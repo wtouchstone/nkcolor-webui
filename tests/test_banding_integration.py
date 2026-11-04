@@ -158,3 +158,29 @@ def test_every_multi_line_scan_gets_a_record_of_its_banding(tmp_path):
     assert measured.shape == multi.shape[:2]
     assert "levels" in record["summary"]
     assert list((tmp_path / "records").glob("*.json")) == [written]
+
+
+def test_a_frame_without_a_saved_choice_takes_the_banding_default():
+    """User direction (2026-11-03): banding correction is on by default for
+    every multi-line scan, from the Defaults preference, which the user can
+    turn off. A frame opened from a folder has no saved choice."""
+    from types import SimpleNamespace
+
+    from nkcolor_webui.app import State, _default_banding
+
+    def state_with(shared):
+        snapshot = SimpleNamespace(state=shared)
+        return SimpleNamespace(
+            _banding_overrides={},
+            shared_state_service=SimpleNamespace(snapshot=lambda: snapshot),
+        )
+
+    assert _default_banding({}) is True
+    assert _default_banding({"preferences": {"defaults": {"bandingCorrection": False}}}) is False
+    unsaved = {"frame_edits": {"capture:a": {"highlight_recovery": False}}}
+    assert State._banding_enabled(state_with(unsaved), "a") is True
+    assert State._banding_enabled(state_with({}), "a") is True
+    off = {**unsaved, "preferences": {"defaults": {"bandingCorrection": False}}}
+    assert State._banding_enabled(state_with(off), "a") is False
+    chosen = {"frame_edits": {"capture:a": {"banding_correction": False}}}
+    assert State._banding_enabled(state_with(chosen), "a") is False

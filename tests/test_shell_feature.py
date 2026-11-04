@@ -332,6 +332,8 @@ def test_resize_viewer_and_follow_state_stay_local(browser):
           window.dispatchEvent(new Event('resize'));
           window.dispatchEvent(new Event('resize'));
           window.dispatchEvent(new Event('resize'));
+          // A new render's image load: the edit render path
+          made.elements.preview.dispatchEvent(new Event('load'));
           await flushShellEvents();
           const resize = {layout: made.state.layout, center: made.state.center};
           made.elements.followSession.click();
@@ -359,7 +361,9 @@ def test_resize_viewer_and_follow_state_stay_local(browser):
         """
     )
 
-    assert result["resize"] == {"layout": 1, "center": 1}
+    # A resize lays out once and never centres: the view stays where the
+    # user left it (user rule, 2026-11-03)
+    assert result["resize"] == {"layout": 1, "center": 0}
     assert result["active"] == {
         "following": True,
         "followText": "Following",

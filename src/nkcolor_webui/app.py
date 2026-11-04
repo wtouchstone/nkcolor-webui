@@ -232,7 +232,14 @@ def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -
     edit.setdefault("highlight_recovery", defaults.get("highlightRecovery") is True)
     # On unless the user turned the default off; a single-line scan has
     # nothing to correct and the server skips it (2026-11-03).
-    edit.setdefault("banding_correction", defaults.get("bandingCorrection") is not False)
+    edit.setdefault("banding_correction", _default_banding(saved))
+
+
+def _default_banding(saved: Mapping[str, object]) -> bool:
+    """The Defaults preference for banding correction: on unless turned off."""
+    preferences = saved.get("preferences") if isinstance(saved, Mapping) else None
+    defaults = preferences.get("defaults") if isinstance(preferences, Mapping) else None
+    return not (isinstance(defaults, Mapping) and defaults.get("bandingCorrection") is False)
 
 
 def _bounded_int(value, default: int, low: int, high: int) -> int:
@@ -3409,7 +3416,10 @@ class State:
                 banding = (
                     self._banding_transform(item, capture_path)
                     if isinstance(requested_edit, dict)
-                    and requested_edit.get("banding_correction") is True
+                    and requested_edit.get(
+                        "banding_correction",
+                        _default_banding(self.shared_state_service.snapshot().state),
+                    ) is True
                     else None
                 )
                 editor = NikonEditSession(
@@ -3656,7 +3666,13 @@ class State:
         state = self.shared_state_service.snapshot().state
         frame_edits = state.get("frame_edits", {})
         edit = frame_edits.get(f"capture:{capture_id}", {}) if isinstance(frame_edits, Mapping) else {}
-        return isinstance(edit, Mapping) and edit.get("banding_correction") is True
+        if not isinstance(edit, Mapping):
+            return False
+        if "banding_correction" not in edit:
+            # No choice saved: the Defaults preference, on unless turned off
+            # (user direction, 2026-11-03: on by default for every multi-line scan)
+            return _default_banding(state)
+        return edit.get("banding_correction") is True
 
     def _banding_applies(self, capture_id: str) -> bool:
         """Whether the capture is a Nikon scan read multi-line, by nkscan's CCD record."""
