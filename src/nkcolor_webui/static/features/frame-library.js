@@ -238,14 +238,10 @@
         ? options.readServerId
         : (() => '');
       this._actions = options.actions || {};
-      // The roll analysis owns each frame's light and chart; this list only
-      // shows them.
+      // The roll analysis owns each frame's light; this list only shows it.
       const light = options.light || {};
       this._frameLight = typeof light.read === 'function' ? light.read : (() => null);
       this._toggleFrameLight = typeof light.toggle === 'function' ? light.toggle : noAction;
-      const chart = options.chart || {};
-      this._frameChart = typeof chart.read === 'function' ? chart.read : (() => null);
-      this._toggleFrameChart = typeof chart.toggle === 'function' ? chart.toggle : noAction;
       for (const name of ['activate', 'preview', 'scan', 'remove', 'selectionChanged']) {
         if (this._actions[name] !== undefined && typeof this._actions[name] !== 'function') {
           throw new TypeError(`FrameLibraryFeature actions.${name} must be a function.`);
@@ -448,7 +444,6 @@
         warning: problem && item.process !== 'pending' ? problem : '',
         title: problem || '',
         light: this._frameLight(item),
-        chart: this._frameChart(item),
         caption: logical
           ? `${name} · ${this._frameState(logical)}`
           : preparing
@@ -589,8 +584,6 @@
         this.toggleSelection(view.captureItem);
       } else if (name === 'toggle-light' && view.captureItem) {
         this._toggleFrameLight(view.captureItem);
-      } else if (name === 'toggle-chart' && view.captureItem) {
-        this._toggleFrameChart(view.captureItem);
       } else if (name === 'context') {
         this.openContextMenu(event, view.contextItem);
       }

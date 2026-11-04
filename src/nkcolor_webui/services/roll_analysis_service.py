@@ -5,10 +5,10 @@ data that an automatic step uses, and does nothing else. Each automatic step
 works from that saved data only; a new step must extend the collection, not
 read the roll again. The collection holds, for each Nikon negative, a fixed
 sample of its picture pixels as scanned and its pre-calibration reference
-density, and a small image of its picture area. From them the light of each
-frame (``nkcolor.roll_light``) and any color test chart
-(``nkcolor.roll_chart``) are detected and shown on the frame; the user can
-override both. A chart frame keeps its light (user direction, 2026-10-30).
+density. From them the light of each frame (``nkcolor.roll_light``) is
+detected and shown on the frame; the user can override it. The automatic
+color chart detection is removed (user direction, 2026-11-03: "remove auto
+chart detection"); test charts are marked by hand (``chart_mark_service``).
 
 "Auto neutralize" is the first automatic step. It finds the roll's grey
 scale from the daylight frames only (``nkcolor.roll_grey``), in the
@@ -30,7 +30,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from nkcolor import roll_chart, roll_grey, roll_light
+from nkcolor import roll_grey, roll_light
 from nkcolor.nikon import grey_line, roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
@@ -38,9 +38,11 @@ from nkcolor.nikon.frame_context import NikonFrameContext
 
 # v2 (2026-10-30): each frame also has a chart image and a chart detection.
 # v3 (2026-10-30): chart patches are sampled in a square along the grid axes,
-# and each detection carries its sample size. An older analysis reads as not
-# analyzed.
-FORMAT = "nkcolor-roll-analysis-v3"
+# and each detection carries its sample size.
+# v4 (2026-11-03): no chart image and no chart detection. A v3 analysis still
+# reads: its chart data is ignored. An older analysis reads as not analyzed.
+FORMAT = "nkcolor-roll-analysis-v4"
+READABLE_FORMATS = (FORMAT, "nkcolor-roll-analysis-v3")
 IDENTITY = {name: [[0.0, 0.0], [1.0, 1.0]] for name in ("red", "green", "blue")}
 LIGHTS = ("daylight", "tungsten")
 #: Keep every this-many-th picture pixel. The analyses use histograms and
@@ -100,7 +102,7 @@ class RollAnalysisService:
         error = ""
         try:
             value = json.loads((folder / "roll-analysis.json").read_text(encoding="utf-8"))
-            if value.get("format") == FORMAT:
+            if value.get("format") in READABLE_FORMATS:
                 record = value
         except FileNotFoundError:
             pass
@@ -137,15 +139,13 @@ class RollAnalysisService:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _write_pixels(self, samples: Sequence[np.ndarray], charts: Sequence[np.ndarray]) -> None:
+    def _write_pixels(self, samples: Sequence[np.ndarray]) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
         path = self._pixels_path()
         temporary = path.with_name(f".{path.stem}.{uuid.uuid4().hex}.tmp.npz")
         try:
             arrays = {f"frame{index}": np.asarray(rows, dtype=np.uint16)
                       for index, rows in enumerate(samples)}
-            arrays.update({f"chart{index}": np.asarray(image, dtype=np.uint16)
-                           for index, image in enumerate(charts)})
             # Stored, not compressed: 16-bit film pixels compress by 2% and
             # the compression took half of Analyze roll (2026-11-03).
             np.savez(temporary, **arrays)
@@ -158,10 +158,6 @@ class RollAnalysisService:
     @staticmethod
     def _light(frame: Mapping[str, object], overrides: Mapping[str, str]) -> str:
         return overrides.get(str(frame["path"]), str(frame["detected"]))
-
-    @staticmethod
-    def _chart(frame: Mapping[str, object], overrides: Mapping[str, bool]) -> bool:
-        return bool(overrides.get(str(frame["path"]), frame["chart"]["found"]))
 
     def _current_frames(self, eligible: Iterable[Path]) -> Tuple[List[dict], bool]:
         """Saved frames whose file is unchanged, and whether they are the roll."""
@@ -183,21 +179,15 @@ class RollAnalysisService:
         return current, complete
 
     def frame_states(self, eligible: Iterable[Path]) -> List[dict]:
-        """The light and chart of each current saved frame, by path."""
+        """The light of each current saved frame, by path."""
         with self._lock:
             frames, _complete = self._current_frames(eligible)
-            record = self._record or {}
-            overrides = record.get("overrides", {})
-            charts = record.get("chart_overrides", {})
+            overrides = (self._record or {}).get("overrides", {})
             return [{
                 "path": str(frame["path"]),
                 "light": self._light(frame, overrides),
                 "detected": str(frame["detected"]),
                 "warmth": float(frame["warmth"]),
-                "chart": self._chart(frame, charts),
-                "chart_detected": bool(frame["chart"]["found"]),
-                # Where the grey scale and primaries are, for the user to see
-                "chart_target": dict(frame["chart"]) if frame["chart"]["found"] else None,
             } for frame in frames]
 
     def _frame(self, path: Path) -> dict:
@@ -207,29 +197,6 @@ class RollAnalysisService:
         if frame is None:
             raise ValueError("this image is not in the roll analysis")
         return frame
-
-    def set_chart(self, path: Path, chart: bool) -> bool:
-        """Switch a detected chart on or off. True on change.
-
-        Only a detected chart can be switched (user direction, 2026-10-30).
-        """
-        if not isinstance(chart, bool):
-            raise ValueError("chart must be true or false")
-        with self._lock:
-            frame = self._frame(path)
-            if not frame["chart"]["found"]:
-                raise ValueError("no color chart was detected on this image")
-            overrides = dict(self._record.get("chart_overrides", {}))
-            if chart == bool(frame["chart"]["found"]):
-                overrides.pop(str(path), None)
-            else:
-                overrides[str(path)] = chart
-            if overrides == self._record.get("chart_overrides", {}):
-                return False
-            record = {**self._record, "chart_overrides": overrides}
-            self._write_json(record)
-            self._record = record
-            return True
 
     def set_light(self, path: Path, light: str) -> bool:
         """Override the detected light of one frame. Returns True on change."""
@@ -328,8 +295,7 @@ class RollAnalysisService:
             return True
 
     def commit_collection(
-        self, token: int, frames: List[dict], samples: Sequence[np.ndarray],
-        charts: Sequence[np.ndarray], *, then: str = "",
+        self, token: int, frames: List[dict], samples: Sequence[np.ndarray], *, then: str = "",
     ) -> bool:
         """Save a finished collection. Overrides of frames still on the roll stay.
 
@@ -345,14 +311,9 @@ class RollAnalysisService:
                 path: light for path, light in previous.get("overrides", {}).items()
                 if path in paths
             }
-            chart_overrides = {
-                path: chart for path, chart in previous.get("chart_overrides", {}).items()
-                if path in paths
-            }
             record = {"format": FORMAT, "stride": STRIDE, "frames": frames,
-                      "overrides": overrides, "chart_overrides": chart_overrides,
-                      "neutralize": None}
-            self._write_pixels(samples, charts)
+                      "overrides": overrides, "neutralize": None}
+            self._write_pixels(samples)
             self._write_json(record)
             self._record = record
             if then:
@@ -415,39 +376,16 @@ class RollAnalysisService:
                     for index in indexes
                 ]
 
-    def chart_frames(self, eligible: Iterable[Path]) -> List[Tuple[Path, np.ndarray, dict]]:
-        """The saved data of each chart frame: path, chart image, detection.
-
-        For the automatic steps that will read the charts; none does yet.
-        """
-        with self._lock:
-            frames, complete = self._current_frames(list(eligible))
-            if not complete:
-                raise RuntimeError("analyze the roll before reading its charts")
-            overrides = self._record.get("chart_overrides", {})
-            indexes = [
-                index for index, frame in enumerate(self._record["frames"])
-                if frame in frames and self._chart(frame, overrides)
-            ]
-            with np.load(self._pixels_path()) as saved:
-                return [
-                    (Path(self._record["frames"][index]["path"]),
-                     np.asarray(saved[f"chart{index}"]),
-                     dict(self._record["frames"][index]["chart"]))
-                    for index in indexes
-                ]
-
     # Work ------------------------------------------------------------------
 
     @staticmethod
-    def collect(paths: Iterable[Path], *, open_editor) -> Tuple[List[dict], List[np.ndarray], List[np.ndarray]]:
-        """Read every frame once: pixel sample, reference, chart image, light, chart."""
-        frames, samples, charts, densities = [], [], [], []
+    def collect(paths: Iterable[Path], *, open_editor) -> Tuple[List[dict], List[np.ndarray]]:
+        """Read every frame once: pixel sample, reference, light."""
+        frames, samples, densities = [], [], []
         for path in [Path(path) for path in paths]:
             editor = open_editor(path)
             display = editor.sources["display"]
             rows = picture_sample(display).astype(np.uint16)
-            image = roll_chart.chart_image(roll_negative.picture(np.asarray(display)[..., :3]))
             reference = np.asarray(
                 NikonFrameContext.from_capture(editor.bundle).scan_density_reference(),
                 dtype=np.float64,
@@ -455,11 +393,7 @@ class RollAnalysisService:
             keep = readable(rows)
             densities.append(-np.log10(rows[keep] / roll_grey.FS16) - reference)
             samples.append(rows)
-            charts.append(image)
-            frames.append({
-                **frame_signature(path), "reference": reference.tolist(),
-                "chart": roll_chart.detect(image).to_mapping(),
-            })
+            frames.append({**frame_signature(path), "reference": reference.tolist()})
         if not frames:
             raise ValueError("the roll has no Nikon negatives to analyze")
         light = roll_light.detect(densities)
@@ -470,26 +404,7 @@ class RollAnalysisService:
                 "warmth": light.warmth[index],
                 "detected": "tungsten" if light.tungsten[index] else "daylight",
             })
-        return frames, samples, charts
-
-    @staticmethod
-    def chart_picture(path: Path, *, open_editor, precalibration=None) -> np.ndarray:
-        """The frame's Nikon render over the area its chart image covers, 8-bit RGB.
-
-        It shows the user the chart targets. Chart-image pixel (x, y) covers
-        this picture's block at (x * block, y * block).
-        """
-        shared = dict(precalibration or {})
-        settings = EditSettings.from_mapping({
-            "cms": False, "light": str(shared.get("light", "tungsten")),
-            "matrix": shared.get("matrix", np.eye(3).tolist()),
-        })
-        rendered, _metadata = open_editor(Path(path)).render_post_cms(settings, quality="display")
-        picture = roll_negative.picture(np.asarray(rendered)[..., :3])
-        block = roll_chart.chart_block(picture.shape)
-        height = picture.shape[0] // block * block
-        width = picture.shape[1] // block * block
-        return np.round(picture[:height, :width] / 257.0).astype(np.uint8)
+        return frames, samples
 
     @staticmethod
     def population_path(frames, *, open_editor, light: str, base) -> roll_grey.GreyScale:

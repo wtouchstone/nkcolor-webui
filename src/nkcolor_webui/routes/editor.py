@@ -18,10 +18,8 @@ from nkcolor_webui.level import (
 from nkcolor_webui.models import (
     AnalysisImageQuery,
     RollAnalysisStatusResponse,
-    RollChartImageQuery,
     TestChartImageQuery,
     TestChartMarksRequest,
-    RollFrameChartRequest,
     RollFrameLightRequest,
     BandingCorrectionRequest,
     BandingCorrectionResponse,
@@ -124,10 +122,6 @@ def get(request: HttpRequest, state) -> RouteResult:
             state.roll_negative_status()
         ).to_mapping()
         return HttpResponse.json_response(value)
-
-    if request.path == "/api/precalibration/roll-analysis/chart-image.jpg":
-        query = RollChartImageQuery.from_mapping(request.query)
-        return HttpResponse.bytes(state.roll_chart_image(query.id), "image/jpeg")
 
     if request.path == "/api/precalibration/test-chart/image.jpg":
         query = TestChartImageQuery.from_mapping(request.query)
@@ -238,13 +232,6 @@ def post(
         EmptyJsonRequest.from_mapping(data)
         value = RollAnalysisStatusResponse.from_mapping(state.queue_test_chart_neutralize()).to_mapping()
         return HttpResponse.json_response(value, status=202)
-
-    if request.path == "/api/precalibration/roll-analysis/chart":
-        model = RollFrameChartRequest.from_mapping(data)
-        value = RollAnalysisStatusResponse.from_mapping(
-            state.set_roll_frame_chart(model.capture_id, model.chart)
-        ).to_mapping()
-        return HttpResponse.json_response(value)
 
     if request.path == "/api/precalibration/roll-negative/mode":
         model = RollNegativeModeRequest.from_mapping(data)

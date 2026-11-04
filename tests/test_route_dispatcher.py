@@ -10,7 +10,7 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # +1 for the test chart chain (analysis, then neutralize).
     # 2026-11-03: +1 for the Edit tab's banding correction switch; -2 for
     # the removed banding status and Calibrate banding routes.
-    assert len(route_keys()) == len(ROUTES) == 66
+    assert len(route_keys()) == len(ROUTES) == 64
 
 
 def test_dispatch_table_assigns_each_path_once():

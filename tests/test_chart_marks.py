@@ -29,7 +29,6 @@ from nkcolor.nikon import assets as nikon_assets, builder as nikon_builder
 
 REPO = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parents[1] / "src/nkcolor_webui/static"
-CHARTS = REPO / "images/250d test charts xa"
 needs_chrome = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is required")
 
 
@@ -269,40 +268,6 @@ def test_neutralize_needs_two_grey_patches():
                 "templates": editor.precalibration_builder.assets.templates}
     with pytest.raises(ValueError, match="at least two grey patches"):
         RollAnalysisService.neutralize_from_charts(measured, light="tungsten", chart_frames=1)
-
-
-@pytest.mark.skipif(not CHARTS.exists(), reason="the chart roll is not present")
-def test_marked_greys_match_the_chart_on_frame_018(tmp_path):
-    """The popout's coordinates (the whole frame) and the chart image's (the
-    picture area, reduced) must find the same patches."""
-    from nkcolor import roll_chart
-    from nkcolor.nikon import roll_negative
-    from nkcolor.nikon.edit import NikonEditSession
-
-    path = sorted(CHARTS.glob("*.tiff"))[0]
-    editor = NikonEditSession(path, cache_root=tmp_path / "editors")
-    display = np.asarray(editor.sources["display"])[..., :3]
-    picture = roll_negative.picture(display)
-    detection = roll_chart.detect(roll_chart.chart_image(picture))
-    block = roll_chart.chart_block(picture.shape)
-    height, width = display.shape[:2]
-    top = int(height * roll_negative.PICTURE_ROWS[0])
-    left = int(width * roll_negative.PICTURE_COLUMNS[0])
-    pitch = np.hypot(*detection.axes[0]) * block
-    patches = []
-    for index, patch in enumerate(detection.grey):
-        x = (left + patch.center[0] * block) / width
-        y = (top + patch.center[1] * block) / height
-        half = 0.2 * pitch
-        patches.append({"id": f"g{index}", "kind": "grey",
-                        "rect": [x - half / width, y - half / height, x + half / width, y + half / height]})
-    patches = [{**patch, "rect": _view(patch["rect"])} for patch in patches]
-    service = ChartMarkService()
-    service.bind(tmp_path / "cache")
-    service.set_chart(path, FULL, patches, open_editor=lambda p: editor)
-    measured = [p["density"] for p in service.status([path])[0]["patches"]]
-    expected = [patch.density for patch in detection.grey]
-    assert np.allclose(measured, expected, atol=0.03)
 
 
 @pytest.fixture(scope="module")
@@ -616,10 +581,8 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
 
         calls.append(("collect", analysis.status(paths)["state"]))
         frames = [{**frame_signature(path), "reference": [0.1, 0.2, 0.3], "red_shift": 0.0, "blue_shift": 0.0,
-                   "warmth": -0.1, "detected": "daylight",
-                   "chart": {"found": False, "confidence": 0.0, "box": None, "method": "test"}} for path in eligible]
-        return frames, [np.full((8, 3), 1000, np.uint16) for _ in eligible], \
-            [np.full((4, 6, 3), 500, np.uint16) for _ in eligible]
+                   "warmth": -0.1, "detected": "daylight"} for path in eligible]
+        return frames, [np.full((8, 3), 1000, np.uint16) for _ in eligible]
 
     monkeypatch.setattr(analysis, "collect", collect)
     if analyzed:

@@ -250,14 +250,11 @@
           'renderClientThumbnail',
         ),
         preloadClient: optionalFunction(services.preloadClient, 'preloadClient'),
-        // The roll analysis owns each frame's light and chart; the grid only
-        // shows them.
+        // The roll analysis owns each frame's light; the grid only shows it.
         frameLight: optionalFunction(services.frameLight, 'frameLight', () => null),
         toggleFrameLight: optionalFunction(services.toggleFrameLight, 'toggleFrameLight'),
-        frameChart: optionalFunction(services.frameChart, 'frameChart', () => null),
         // "Identify test charts" mode: a click opens the frame for marking
         identifyFrame: optionalFunction(services.identifyFrame, 'identifyFrame', () => false),
-        toggleFrameChart: optionalFunction(services.toggleFrameChart, 'toggleFrameChart'),
         requestAnalysis: analysisEnabled
           ? requireFunction(services.requestAnalysis, 'requestAnalysis')
           : optionalFunction(services.requestAnalysis, 'requestAnalysis'),
@@ -476,8 +473,6 @@
             this.services.selectItem(item.sourceItem, false);
           } else if (name === 'toggle-light' && item.captureItem) {
             this.services.toggleFrameLight(item.captureItem);
-          } else if (name === 'toggle-chart' && item.captureItem) {
-            this.services.toggleFrameChart(item.captureItem);
           }
         },
       });
@@ -1352,7 +1347,6 @@
         warning: problem && item.process !== 'pending' ? problem : '',
         title: problem || '',
         light: this.services.frameLight(item),
-        chart: this.services.frameChart(item),
         caption: logical
           ? `${name} · ${frameState(logical)}`
           : preparing

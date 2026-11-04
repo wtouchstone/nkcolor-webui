@@ -54,14 +54,6 @@ body.density-popup-body{height:100vh;min-height:0;padding:16px;overflow:hidden;b
 .roll-grey-chart .grey-line-blue{stroke:var(--blue)}
 .precalibration-card.has-light>span[data-frame-role=caption]{padding-right:44px}
 .precalibration-card>.frame-badges{right:7px;bottom:5px}
-.roll-chart-target{margin:6px 0 2px}
-.roll-chart-target svg{display:block;width:100%;height:auto;max-height:260px;background:#090909}
-.roll-chart-target figcaption{padding-top:3px;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chart-target{fill:none;stroke-width:2px;vector-effect:non-scaling-stroke}
-.chart-target-grey{stroke:#f2f2f2}
-.chart-target-red{stroke:var(--red)}
-.chart-target-green{stroke:var(--green)}
-.chart-target-blue{stroke:var(--blue)}
 .precalibration-grid.identify-charts .precalibration-card{cursor:crosshair}
 .precalibration-grid.identify-charts .precalibration-card:hover::after{content:var(--identify-label);position:absolute;inset:7px 7px auto 7px;aspect-ratio:3/2;display:flex;align-items:center;justify-content:center;background:#000000a8;color:#f2f2f2;font-size:13px;font-weight:600;pointer-events:none}
 .test-chart-dialog{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:#000000b3}

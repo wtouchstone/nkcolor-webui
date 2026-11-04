@@ -71,13 +71,6 @@ ROUTES = (
     ),
     RouteBoundary(
         "GET",
-        "/api/precalibration/roll-analysis/chart-image.jpg",
-        "RollChartImageQuery",
-        "JpegResponseMetadata",
-        "image",
-    ),
-    RouteBoundary(
-        "GET",
         "/api/precalibration/test-chart/image.jpg",
         "TestChartImageQuery",
         "JpegResponseMetadata",
@@ -178,13 +171,6 @@ ROUTES = (
         "POST",
         "/api/precalibration/grey-line",
         "GreyLineRequest",
-        "RollAnalysisStatusResponse",
-        "json",
-    ),
-    RouteBoundary(
-        "POST",
-        "/api/precalibration/roll-analysis/chart",
-        "RollFrameChartRequest",
         "RollAnalysisStatusResponse",
         "json",
     ),

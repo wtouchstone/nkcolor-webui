@@ -259,16 +259,6 @@ class EditedThumbnailQuery(LibraryThumbnailQuery):
 
 
 @dataclass(frozen=True)
-class RollChartImageQuery(LibraryThumbnailQuery):
-    """One frame's chart picture: the capture id and a cache version."""
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "RollChartImageQuery":
-        result = LibraryThumbnailQuery.from_mapping(value)
-        return cls(result.id, result.version, result.extra_fields)
-
-
-@dataclass(frozen=True)
 class TestChartImageQuery(LibraryThumbnailQuery):
     """One frame's large render for marking its test chart.
 

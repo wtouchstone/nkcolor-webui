@@ -2859,13 +2859,13 @@ class State:
         paths = self._roll_analysis_paths()
 
         def work(token: int, generation: int) -> None:
-            frames, samples, charts = self.roll_analysis_service.collect(
+            frames, samples = self.roll_analysis_service.collect(
                 paths, open_editor=self._roll_analysis_editor
             )
             with self.capture_lock:
                 if generation != self.project_generation:
                     return
-            self.roll_analysis_service.commit_collection(token, frames, samples, charts)
+            self.roll_analysis_service.commit_collection(token, frames, samples)
 
         return self._queue_roll_analysis_task("collect", "Analyze roll", paths, work)
 
@@ -2953,14 +2953,14 @@ class State:
 
         def work(token: int, generation: int) -> None:
             if collect:
-                frames, samples, chart_images = self.roll_analysis_service.collect(
+                frames, samples = self.roll_analysis_service.collect(
                     eligible, open_editor=self._roll_analysis_editor
                 )
                 with self.capture_lock:
                     if generation != self.project_generation:
                         return
                 if not self.roll_analysis_service.commit_collection(
-                    token, frames, samples, chart_images, then="neutralize"
+                    token, frames, samples, then="neutralize"
                 ):
                     return
             shared = self.shared_state_service.snapshot().state or {}
@@ -3050,20 +3050,6 @@ class State:
 
     def set_roll_frame_light(self, capture_id: str, light: str) -> Dict[str, object]:
         self.roll_analysis_service.set_light(self._roll_analysis_capture_path(capture_id), light)
-        return self.roll_analysis_status()
-
-    def roll_chart_image(self, capture_id: str) -> bytes:
-        """The Nikon render behind one frame's chart targets, as a JPEG."""
-        shared = self.shared_state_service.snapshot().state or {}
-        picture = self.roll_analysis_service.chart_picture(
-            self._roll_analysis_capture_path(capture_id),
-            open_editor=self._roll_analysis_editor,
-            precalibration=shared.get("pre_calibration", {}),
-        )
-        return encode_jpeg(picture, quality=88)
-
-    def set_roll_frame_chart(self, capture_id: str, chart: bool) -> Dict[str, object]:
-        self.roll_analysis_service.set_chart(self._roll_analysis_capture_path(capture_id), chart)
         return self.roll_analysis_status()
 
     def _item_density_bounds(self, item: Dict[str, object]) -> np.ndarray:

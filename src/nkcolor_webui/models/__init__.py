@@ -17,7 +17,6 @@ from .http_boundaries import (
     ClientPrecalReferenceBinaryMetadata,
     ClientPrecalSourceBinaryMetadata,
     EditedThumbnailQuery,
-    RollChartImageQuery,
     TestChartImageQuery,
     EmptyRequest,
     FolderBrowseQuery,
@@ -33,7 +32,6 @@ from .http_boundaries import (
     TextResponseMetadata,
 )
 from .operations import (
-    RollFrameChartRequest,
     TestChartMarksRequest,
     RollFrameLightRequest,
     BandingCorrectionRequest,
@@ -107,7 +105,6 @@ from .shared_state import SharedStateEnvelope, SharedStateUpdateEnvelope
 __all__ = [
     "ApiError",
     "RollAnalysisStatusResponse",
-    "RollFrameChartRequest",
     "TestChartMarksRequest",
     "RollFrameLightRequest",
     "BandingCorrectionRequest",
@@ -129,7 +126,6 @@ __all__ = [
     "ScannerStripThumbnailQuery",
     "LibraryThumbnailQuery",
     "EditedThumbnailQuery",
-    "RollChartImageQuery",
     "TestChartImageQuery",
     "HtmlResponseMetadata",
     "StaticResponseMetadata",

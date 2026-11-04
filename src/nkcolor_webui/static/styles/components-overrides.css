@@ -48,5 +48,3 @@ input.slider-value:focus{outline:0;border-color:var(--gold);background:#252525}.
 .frame-badge:hover{background:#ffffff1f}
 .frame-badge svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .frame-badge.marked{box-shadow:inset 0 0 0 1px currentColor}
-.frame-chart[data-chart=true]{color:var(--gold)}
-.frame-chart[data-chart=false]{color:#626262}

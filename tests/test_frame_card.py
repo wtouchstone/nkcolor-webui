@@ -476,8 +476,9 @@ def test_thirty_eight_item_update_creates_no_new_nodes(browser):
     )
 
     assert result["count"] == 38
-    # 2026-10-29/30: each card has a badge bar with a chart and a light toggle.
-    assert result["initialCreated"] == 304
+    # Each card has a badge bar with a light toggle (the chart toggle was
+    # removed with the chart detection, 2026-11-03).
+    assert result["initialCreated"] == 266
     assert result["updateCreated"] == 0
     assert result["reused"] == 38
     assert result["childCount"] == 38

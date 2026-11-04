@@ -418,14 +418,6 @@ class RollAnalysisStatusResponse:
                 "light": source["light"],
                 "detected": source["detected"],
                 "warmth": finite_float(source.get("warmth"), "roll analysis frame warmth"),
-                "chart": boolean(source.get("chart"), "roll analysis frame chart"),
-                "chart_detected": boolean(
-                    source.get("chart_detected"), "roll analysis frame chart detection"
-                ),
-                "chart_target": None if source.get("chart_target") is None else freeze_mapping(
-                    require_mapping(source["chart_target"], "roll analysis frame chart target"),
-                    "roll analysis frame chart target",
-                ),
             }, "roll analysis frame"))
         result = data["result"]
         if result is not None:

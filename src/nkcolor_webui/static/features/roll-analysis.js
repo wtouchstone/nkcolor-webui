@@ -8,9 +8,9 @@
   // the grey scale from the daylight frames and puts its curve points into
   // the shared pre-calibration density curves. The chart shows, for each
   // channel, the density to add at each green density so a grey is neutral.
-  // Each card also shows whether the frame has a color test chart, with its
-  // light still shown (user direction, 2026-10-30). The methods are in
-  // nkcolor/roll_light.py, nkcolor/roll_chart.py, and nkcolor/roll_grey.py.
+  // The methods are in nkcolor/roll_light.py and nkcolor/roll_grey.py. The
+  // automatic chart detection is removed (user direction, 2026-11-03); test
+  // charts are marked by hand.
   const STATES = ['idle', 'queued', 'running', 'failed'];
   const TASKS = ['', 'collect', 'neutralize'];
   const LIGHTS = ['daylight', 'tungsten'];
@@ -41,11 +41,6 @@
     'daylight:detected': 'Detected daylight. Click to mark as tungsten.',
     'tungsten:marked': 'Marked as tungsten light. Click to mark as daylight.',
     'daylight:marked': 'Marked as daylight. Click to mark as tungsten.',
-  });
-  // Wording given by the user (2026-10-30).
-  const CHART_TITLES = Object.freeze({
-    true: 'Color chart detected: enabled',
-    false: 'Color chart detected: disabled',
   });
   const noAction = () => {};
 
@@ -103,9 +98,6 @@
       frames.set(String(frame.capture_id), {
         light: frame.light,
         detected: frame.detected,
-        chart: Boolean(frame.chart),
-        chartDetected: Boolean(frame.chart_detected),
-        target: frame.chart_target && typeof frame.chart_target === 'object' ? frame.chart_target : null,
       });
     }
     const testCharts = new Map();
@@ -140,47 +132,6 @@
       marked,
       title: LIGHT_TITLES[`${frame.light}:${marked ? 'marked' : 'detected'}`],
     };
-  }
-
-  /**
-   * The card badge for one frame's color chart. It shows only when a chart
-   * was detected, and then switches the chart on and off (user direction,
-   * 2026-10-30).
-   */
-  function chartBadge(frame) {
-    if (!frame || !frame.chartDetected) return null;
-    return {chart: frame.chart, glyph: 'colorChart', marked: false, title: CHART_TITLES[frame.chart]};
-  }
-
-  // The grey scale and primaries patches the chart detection found (user
-  // direction, 2026-10-30), drawn over the frame's render in chart-image
-  // pixels. Each outline covers the middle three quarters of its patch.
-  function drawChartTarget(svg, target, imageUrl) {
-    svg.replaceChildren();
-    const size = Array.isArray(target?.image_size) ? target.image_size.map(Number) : [];
-    const box = Array.isArray(target?.box) ? target.box.map(Number) : [];
-    const axes = Array.isArray(target?.axes) ? target.axes.map(axis => axis.map(Number)) : [];
-    const half = Number(target?.sample_radius);
-    if (size.length !== 2 || box.length !== 4 || axes.length !== 2 || !(half > 0)) return false;
-    const [width, height] = size;
-    const pitch = Math.hypot(...axes[0]);
-    const margin = pitch * 0.6;
-    const left = Math.max(0, box[0] * width - margin), top = Math.max(0, box[1] * height - margin);
-    const right = Math.min(width, box[2] * width + margin), bottom = Math.min(height, box[3] * height + margin);
-    svg.setAttribute('viewBox', `${left.toFixed(2)} ${top.toFixed(2)} ${(right - left).toFixed(2)} ${(bottom - top).toFixed(2)}`);
-    svg.append(element('image', {href: imageUrl, x: 0, y: 0, width, height, preserveAspectRatio: 'none'}));
-    const outline = (patch, className) => {
-      const [x, y] = patch.center.map(Number), h = half;
-      const points = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [
-        x + h * (a * axes[0][0] + b * axes[1][0]), y + h * (a * axes[0][1] + b * axes[1][1]),
-      ].map(value => value.toFixed(2)).join(','));
-      svg.append(element('polygon', {class: `chart-target ${className}`, points: points.join(' ')}));
-    };
-    for (const patch of Array.isArray(target.grey) ? target.grey : []) outline(patch, 'chart-target-grey');
-    for (const name of ['red', 'green', 'blue']) {
-      if (target.primaries?.[name]) outline(target.primaries[name], `chart-target-${name}`);
-    }
-    return true;
   }
 
   function signed(value) {
@@ -244,7 +195,6 @@
       const other = b.get(key);
       if (
         !other || other.light !== value.light || other.detected !== value.detected
-        || other.chart !== value.chart || other.chartDetected !== value.chartDetected
       ) return false;
     }
     return true;
@@ -263,10 +213,6 @@
       this.neutralizeHost = elements.neutralizeHost || this.neutralizeButton;
       this.statusElement = requireElement(elements.status, 'status');
       this.chartElement = requireElement(elements.chart, 'chart');
-      // Optional: the chart target view and its caption.
-      this.targetElement = elements.target || null;
-      this.targetImage = elements.targetImage || null;
-      this.targetCaption = elements.targetCaption || null;
       this.linesElement = requireElement(elements.lines, 'lines');
       // Optional: the switches for the test chart grey line (one beside Auto
       // neutralize, one in the roll section).
@@ -279,7 +225,6 @@
         requestCollect: requireFunction(services.requestCollect, 'requestCollect'),
         requestNeutralize: requireFunction(services.requestNeutralize, 'requestNeutralize'),
         requestLight: requireFunction(services.requestLight, 'requestLight'),
-        requestChart: requireFunction(services.requestChart, 'requestChart'),
         requestTestChart: typeof services.requestTestChart === 'function' ? services.requestTestChart : null,
         requestGreyLine: typeof services.requestGreyLine === 'function' ? services.requestGreyLine : null,
         requestChartNeutralize: typeof services.requestChartNeutralize === 'function'
@@ -290,9 +235,6 @@
         onTestChartsChanged: typeof services.onTestChartsChanged === 'function' ? services.onTestChartsChanged : noAction,
         applyCurves: requireFunction(services.applyCurves, 'applyCurves'),
         onFramesChanged: typeof services.onFramesChanged === 'function' ? services.onFramesChanged : noAction,
-        currentCaptureId: typeof services.currentCaptureId === 'function' ? services.currentCaptureId : (() => null),
-        frameName: typeof services.frameName === 'function' ? services.frameName : (id => String(id)),
-        chartImageUrl: typeof services.chartImageUrl === 'function' ? services.chartImageUrl : (() => ''),
         onError: typeof services.onError === 'function' ? services.onError : noAction,
         schedule: typeof services.schedule === 'function'
           ? services.schedule : ((callback, delay) => root.setTimeout(callback, delay)),
@@ -381,7 +323,6 @@
       const drawn = drawChart(this.chartElement, this.value.result);
       this.chartElement.classList.toggle('hidden', !drawn);
       this.linesElement.textContent = lineText(this.value.result);
-      this._drawTarget();
     }
 
     // The test chart chain: shown once a grey patch is marked; it runs the
@@ -397,34 +338,6 @@
       const help = greys < 2 ? COPY.chartNeedsGreys : !this.value.analyzed && !busy ? COPY.chartAnalyzesFirst : '';
       this.chartNeutralizeHost.title = help;
       if (this.chartNeutralizeHost !== button) button.title = help;
-    }
-
-    /** The chart frame whose targets to show: the selected one, else the first. */
-    targetFrame() {
-      const usable = id => {
-        const frame = this.value.frames.get(String(id));
-        return Boolean(frame?.chartDetected && frame.chart && frame.target);
-      };
-      const active = this.services.currentCaptureId();
-      if (active !== null && active !== undefined && usable(active)) return String(active);
-      for (const id of this.value.frames.keys()) if (usable(id)) return id;
-      return null;
-    }
-
-    _drawTarget() {
-      if (!this.targetElement || !this.targetImage) return;
-      const id = this.targetFrame();
-      const frame = id === null ? null : this.value.frames.get(id);
-      const drawn = Boolean(frame) && drawChartTarget(
-        this.targetImage, frame.target, this.services.chartImageUrl(id, frame.target.box.join(',')),
-      );
-      this.targetElement.classList.toggle('hidden', !drawn);
-      if (this.targetCaption) this.targetCaption.textContent = drawn ? this.services.frameName(id) : '';
-    }
-
-    /** Show the targets of the selected frame when it has a chart. */
-    setActive() {
-      this._drawTarget();
     }
 
     _stopPolling() {
@@ -554,22 +467,10 @@
       return lightBadge(this.value.frames.get(String(captureId)));
     }
 
-    /** The chart badge for one image, or null when it has no analysis. */
-    frameChart(captureId) {
-      return chartBadge(this.value.frames.get(String(captureId)));
-    }
-
     /** Switch one image between daylight and tungsten. */
     toggleFrameLight(captureId) {
       return this._toggle(captureId, frame => ({light: frame.light === 'tungsten' ? 'daylight' : 'tungsten'}),
         (key, change) => this.services.requestLight(key, change.light));
-    }
-
-    /** Switch a detected color chart on or off. */
-    toggleFrameChart(captureId) {
-      if (!this.value.frames.get(String(captureId))?.chartDetected) return Promise.resolve(false);
-      return this._toggle(captureId, frame => ({chart: !frame.chart}),
-        (key, change) => this.services.requestChart(key, change.chart));
     }
 
     async _toggle(captureId, changeFor, request) {
@@ -581,7 +482,6 @@
       const frames = new Map(this.value.frames);
       frames.set(key, {...frame, ...change});
       this.value = {...this.value, frames};
-      this._drawTarget();
       this.services.onFramesChanged();
       try {
         return this._apply(await request(key, change), requestVersion);
@@ -608,7 +508,6 @@
   }
 
   root.NkcolorRollAnalysisFeature = Object.freeze({
-    RollAnalysisFeature, normalizedStatus, lightBadge, chartBadge, lineText, drawChart, drawChartTarget, COPY,
-    LIGHT_TITLES, CHART_TITLES,
+    RollAnalysisFeature, normalizedStatus, lightBadge, lineText, drawChart, COPY, LIGHT_TITLES,
   });
 })(typeof globalThis === 'undefined' ? this : globalThis);

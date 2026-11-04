@@ -548,14 +548,6 @@
     return {on: source.on};
   }
 
-  function serializeRollFrameChartRequest(value) {
-    const source = record(value, 'roll frame chart request');
-    if (typeof source.chart !== 'boolean') throw new TypeError('roll frame chart must be true or false');
-    const captureId = String(source.capture_id ?? '');
-    if (!captureId) throw new RangeError('roll frame chart request needs capture_id');
-    return {capture_id: captureId, chart: source.chart};
-  }
-
   function serializeTestChartMarksRequest(value) {
     const source = record(value, 'test chart request');
     const captureId = String(source.capture_id ?? '');
@@ -1052,7 +1044,6 @@
     serializeSavePrecalPresetRequest,
     serializeRollNegativeModeRequest,
     serializeRollFrameLightRequest,
-    serializeRollFrameChartRequest,
     serializeGreyLineRequest,
     serializeTestChartMarksRequest,
     adaptSaveScanPresetRequest,

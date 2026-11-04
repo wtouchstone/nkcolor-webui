@@ -91,26 +91,6 @@ class RollFrameLightRequest:
 
 
 @dataclass(frozen=True)
-class RollFrameChartRequest:
-    """The user's answer to whether one analyzed frame shows a color chart."""
-
-    capture_id: str
-    chart: bool
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "RollFrameChartRequest":
-        data = require_mapping(value, "roll frame chart request")
-        if "capture_id" not in data or "chart" not in data:
-            raise ValueError("roll frame chart request needs capture_id and chart")
-        if not isinstance(data["chart"], bool):
-            raise ValueError("roll frame chart must be true or false")
-        return cls(capture_id=text(data["capture_id"], "roll frame capture id"), chart=data["chart"])
-
-    def to_mapping(self) -> dict:
-        return {"capture_id": self.capture_id, "chart": self.chart}
-
-
-@dataclass(frozen=True)
 class BandingCorrectionRequest:
     """Switch per-frame banding correction for one image (Edit tab, 2026-11-03)."""
 
