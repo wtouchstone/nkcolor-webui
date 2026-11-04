@@ -485,6 +485,9 @@
       // The exact image follows a GPU image when the edits pause this long.
       this.settleMs = Math.max(0, Number(options.settleMs ?? 120));
       this._liveGeneration = 0;
+      this._shownGeneration = 0;
+      this._gpuInFlight = false;
+      this._gpuWanted = false;
       this._exactTimer = null;
       this.histogramLimit = Math.max(1, Number(options.histogramLimit) || 512);
       this.basePixels = null;
@@ -686,11 +689,18 @@
 
     // The live image. With a GPU, its fast image shows first and the exact
     // image replaces it when the edits pause; without one, the exact image
-    // shows at once.
+    // shows at once. One GPU image is in flight at a time. A finished GPU
+    // image always shows when it is newer than the image on screen; edits
+    // that arrive meanwhile wait, and only the latest one renders next.
+    // (2026-11-03: dropping out-of-date GPU images held the view still for
+    // the whole drag.)
     renderLive() {
       this.livePending = false;
       if (this.disposed || !this.basePixels || !this.liveImageData) return false;
-      const generation = ++this._liveGeneration;
+      if (this._gpuInFlight) {
+        this._gpuWanted = true;
+        return true;
+      }
       const started = this.services.now(), output = this.services.output(), base = this.basePixels, imageData = this.liveImageData;
       const luts = this.math.outputLuts(output), offsets = this.math.gradingOffsets(output);
       const pending = this.services.gpuRender(base, luts, offsets, output);
@@ -698,24 +708,34 @@
         this._clearExactTimer();
         return this._renderExact(started);
       }
-      Promise.resolve(pending).then(rgba => {
-        if (this.disposed || generation !== this._liveGeneration) return;
-        if (rgba && base === this.basePixels && imageData === this.liveImageData && rgba.length === imageData.data.length) {
+      const generation = ++this._liveGeneration;
+      this._gpuInFlight = true;
+      const finish = rgba => {
+        this._gpuInFlight = false;
+        if (this.disposed) return;
+        if (rgba && generation > this._shownGeneration && base === this.basePixels && imageData === this.liveImageData
+          && rgba.length === imageData.data.length) {
           imageData.data.set(rgba);
           this.liveCanvas.getContext('2d').putImageData(imageData, 0, 0);
           this.liveContainer?.classList.add('live');
+          this._shownGeneration = generation;
           this.services.recordTiming('live color frame GPU', this.services.now() - started, imageData.data.length);
         }
-        this._scheduleExact(generation);
-      }, () => {
-        if (!this.disposed && generation === this._liveGeneration) this._scheduleExact(generation);
-      });
+        if (this._gpuWanted) {
+          this._gpuWanted = false;
+          this.renderLive();
+          return;
+        }
+        this._scheduleExact(this._liveGeneration);
+      };
+      Promise.resolve(pending).then(finish, () => finish(null));
       this.queueHistograms();
       return true;
     }
 
     _renderExact(started = this.services.now()) {
       if (this.disposed || !this.basePixels || !this.liveImageData) return false;
+      this._shownGeneration = ++this._liveGeneration;
       const output = this.services.output(), luts = this.math.outputLuts(output);
       this.math.editPixels(this.basePixels, this.liveImageData.data, luts, this.math.gradingOffsets(output), output);
       this.liveCanvas.getContext('2d').putImageData(this.liveImageData, 0, 0);
@@ -859,6 +879,7 @@
       this.livePending = false;
       this.histogramPending = false;
       this._liveGeneration += 1;
+      this._gpuWanted = false;
       this._clearExactTimer();
       this.liveCanvas.width = 0;
       this.liveCanvas.height = 0;
