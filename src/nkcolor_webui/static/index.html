@@ -68,8 +68,13 @@
         <details id="rollNegativeSection" open>
           <summary>Roll film base and neutralization</summary>
           <p id="rollNegativeStatus" class="field-help">Open a roll to measure its film base.</p>
-          <div class="row"><button id="analyzeRoll" type="button" disabled>Analyze roll for neutrals</button><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>
-          <div class="row"><span id="chartNeutralizeHost" class="disabled-help hidden"><button id="chartNeutralize" type="button" disabled>Neutralize from test charts</button></span><button id="rollGreyLineToggle" class="hidden" type="button" aria-pressed="false">Test chart correction</button></div>
+          <fieldset id="neutralizeInputs" class="neutralize-inputs"><legend>Neutralize from</legend>
+            <label id="neutralizeDaylightHost" class="toggle"><input id="neutralizeDaylight" type="checkbox" checked><span id="neutralizeDaylightLabel">Daylight frames</span></label>
+            <label id="neutralizeTungstenHost" class="toggle"><input id="neutralizeTungsten" type="checkbox"><span id="neutralizeTungstenLabel">Tungsten frames</span></label>
+            <label id="neutralizeChartsHost" class="toggle"><input id="neutralizeCharts" type="checkbox" checked><span id="neutralizeChartsLabel">Test chart greys</span></label>
+          </fieldset>
+          <div class="row"><span id="autoNeutralizeHost" class="disabled-help"><button id="autoNeutralize" type="button" disabled>Neutralize</button></span><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>
+          <div class="row"><button id="rollGreyLineToggle" class="hidden" type="button" aria-pressed="false">Test chart correction</button></div>
           <p id="rollAnalysisStatus" class="field-help">Open a roll to analyze it.</p>
           <svg id="rollGreyChart" class="roll-grey-chart hidden" viewBox="0 0 320 200" role="img" aria-label="Grey scale adjustments"></svg>
           <p id="rollGreyLines" class="field-help"></p>
@@ -108,7 +113,6 @@
               </svg>
               <div class="axis"><span>Black point · thin film</span><span>White point · dense film</span></div>
               <div class="row"><button id="addPoint">Add point</button><button id="densityUndo" type="button" disabled>Undo</button><button id="resetCurve">Reset channel</button></div>
-              <div class="row"><span id="autoNeutralizeHost" class="disabled-help" title="Needs a roll analysis. Click Analyze roll first."><button id="autoNeutralize" type="button" disabled>Auto neutralize</button></span><button id="greyLineToggle" class="hidden" type="button" aria-pressed="false">Test chart correction</button></div>
             </div>
           </div>
         </details>

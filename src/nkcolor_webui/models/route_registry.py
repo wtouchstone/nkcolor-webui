@@ -84,13 +84,6 @@ ROUTES = (
         "json",
     ),
     RouteBoundary(
-        "POST",
-        "/api/precalibration/test-chart/neutralize",
-        "EmptyJsonRequest",
-        "RollAnalysisStatusResponse",
-        "json",
-    ),
-    RouteBoundary(
         "GET", "/api/scan-presets", "EmptyRequest", "ScanPresetListResponse", "json"
     ),
     RouteBoundary(
@@ -149,7 +142,7 @@ ROUTES = (
     RouteBoundary(
         "POST",
         "/api/precalibration/roll-analysis/neutralize",
-        "EmptyJsonRequest",
+        "NeutralizeRequest",
         "RollAnalysisStatusResponse",
         "json",
     ),

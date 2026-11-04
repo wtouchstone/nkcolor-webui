@@ -120,7 +120,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_603_unique_rules():
+def test_split_contains_605_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -147,8 +147,8 @@ def test_split_contains_603_unique_rules():
     # handle became the hint, corner outline, and corner handle).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 603
-    assert len(proposed) == 603
+    assert sum(proposed.values()) == 605
+    assert len(proposed) == 605
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

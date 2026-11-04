@@ -131,6 +131,33 @@ class BandingCorrectionResponse:
 
 
 @dataclass(frozen=True)
+class NeutralizeRequest:
+    """What goes into Auto neutralize (user direction, 2026-11-03): the roll's
+    daylight frames, its tungsten frames, and its test chart greys."""
+
+    daylight: bool = True
+    tungsten: bool = False
+    charts: bool = True
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "NeutralizeRequest":
+        data = require_mapping(value, "neutralize request")
+        values = {}
+        for name in ("daylight", "tungsten", "charts"):
+            if name in data:
+                if not isinstance(data[name], bool):
+                    raise ValueError(f"neutralize {name} must be true or false")
+                values[name] = data[name]
+        unknown = set(data) - {"daylight", "tungsten", "charts"}
+        if unknown:
+            raise ValueError(f"unknown neutralize fields: {', '.join(sorted(unknown))}")
+        return cls(**values)
+
+    def to_mapping(self) -> dict:
+        return {"daylight": self.daylight, "tungsten": self.tungsten, "charts": self.charts}
+
+
+@dataclass(frozen=True)
 class GreyLineRequest:
     """Switch the roll's test chart grey line on or off (user direction, 2026-10-30)."""
 

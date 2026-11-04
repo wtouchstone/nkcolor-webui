@@ -1,12 +1,16 @@
 (function (root) {
   'use strict';
 
-  // The Pre-calibration roll analysis (user direction, 2026-10-29).
-  // "Analyze roll" only collects the roll data that automatic steps use, and
-  // detects each frame's light. Each frame card shows that light and lets
-  // the user override it. "Auto neutralize" runs only when clicked: it finds
-  // the grey scale from the daylight frames and puts its curve points into
-  // the shared pre-calibration density curves. The chart shows, for each
+  // The Pre-calibration roll analysis (user direction, 2026-10-29) and Auto
+  // neutralize, in one place (user direction, 2026-11-03: "everything auto
+  // neutralization in one spot ... check boxes for what goes into the
+  // algo"). The check boxes pick the inputs: the roll's daylight frames, its
+  // tungsten frames, and its test chart greys. When a checked roll input
+  // needs an analysis the roll has not had, the button analyzes it first and
+  // says so. The analysis detects each frame's light; each frame card shows
+  // that light and lets the user override it. Without charts the result is
+  // the curve points of the shared pre-calibration density curves; with
+  // charts it is the test chart grey line. The chart shows, for each
   // channel, the density to add at each green density so a grey is neutral.
   // The methods are in nkcolor/roll_light.py and nkcolor/roll_grey.py. The
   // automatic chart detection is removed (user direction, 2026-11-03); test
@@ -19,23 +23,25 @@
   const NAMES = Object.freeze({red: 'Red', green: 'Green', blue: 'Blue'});
   const PLOT = Object.freeze({left: 40, right: 312, top: 10, bottom: 168, width: 320, height: 200});
   const COPY = Object.freeze({
-    // Renamed by the user (2026-10-30).
-    analyze: 'Analyze roll for neutrals',
     identify: 'Identify test charts',
     identifyHover: 'Identify test chart',
-    neutralizeCharts: 'Finds the neutral grey scale from the test chart grey patches.',
     analyzing: 'Analyzing…',
-    neutralize: 'Auto neutralize',
+    neutralize: 'Neutralize',
+    // Wording given by the user (2026-11-03)
+    analyzeAndNeutralize: 'Analyze roll and neutralize',
     neutralizing: 'Neutralizing…',
-    neutralizeHelp: 'Attempts to find neutral grey scale from day-lit images',
-    needsAnalysis: 'Needs a roll analysis. Click Analyze roll first.',
+    daylight: 'Daylight frames',
+    tungsten: 'Tungsten frames',
+    charts: 'Test chart greys',
+    counted: (label, count) => `${label} (${count})`,
+    chooseInput: 'Check at least one input.',
+    noFrames: light => `No ${light} frames on this roll.`,
+    chartNeedsGreys: 'Mark at least 2 grey patches.',
     greyLine: 'Test chart correction',
     greyLineHelp: "Moves the film base and the test chart greys onto Nikon's grey line.",
-    // The test chart chain (user report, 2026-10-30)
-    chartNeutralize: 'Neutralize from test charts',
-    chartNeedsGreys: 'Mark at least 2 grey patches.',
-    chartAnalyzesFirst: 'Analyzes the roll first.',
   });
+  const INPUTS = Object.freeze(['daylight', 'tungsten', 'charts']);
+  const INPUT_STORAGE_KEY = 'nkcolor-neutralize-inputs';
   const LIGHT_TITLES = Object.freeze({
     'tungsten:detected': 'Detected tungsten light. Click to mark as daylight.',
     'daylight:detected': 'Detected daylight. Click to mark as tungsten.',
@@ -204,7 +210,6 @@
     constructor(options = {}) {
       const elements = options.elements || {};
       const services = options.services || {};
-      this.analyzeButton = requireElement(elements.analyze, 'analyze button');
       // Optional: the "Identify test charts" mode switch.
       this.identifyButton = elements.identify || null;
       this.identifying = false;
@@ -214,21 +219,22 @@
       this.statusElement = requireElement(elements.status, 'status');
       this.chartElement = requireElement(elements.chart, 'chart');
       this.linesElement = requireElement(elements.lines, 'lines');
-      // Optional: the switches for the test chart grey line (one beside Auto
-      // neutralize, one in the roll section).
+      // Optional: the switch for the test chart grey line.
       this.greyLineButtons = [].concat(elements.greyLine || []).filter(Boolean);
-      // Optional: the test chart chain button and its wrapper for hover text.
-      this.chartNeutralizeButton = elements.chartNeutralize || null;
-      this.chartNeutralizeHost = elements.chartNeutralizeHost || this.chartNeutralizeButton;
+      // The inputs: a check box, its label, and its wrapper for hover text each.
+      const inputs = elements.inputs || {};
+      this.inputs = Object.fromEntries(INPUTS.map(name => {
+        const value = inputs[name] || {};
+        const box = requireElement(value.box, `${name} check box`);
+        return [name, {box, label: value.label || null, host: value.host || box}];
+      }));
       this.services = Object.freeze({
         requestStatus: requireFunction(services.requestStatus, 'requestStatus'),
-        requestCollect: requireFunction(services.requestCollect, 'requestCollect'),
         requestNeutralize: requireFunction(services.requestNeutralize, 'requestNeutralize'),
         requestLight: requireFunction(services.requestLight, 'requestLight'),
         requestTestChart: typeof services.requestTestChart === 'function' ? services.requestTestChart : null,
         requestGreyLine: typeof services.requestGreyLine === 'function' ? services.requestGreyLine : null,
-        requestChartNeutralize: typeof services.requestChartNeutralize === 'function'
-          ? services.requestChartNeutralize : null,
+        storage: services.storage === undefined ? root.localStorage : services.storage,
         onRollConversionChanged: typeof services.onRollConversionChanged === 'function'
           ? services.onRollConversionChanged : noAction,
         onIdentifyChanged: typeof services.onIdentifyChanged === 'function' ? services.onIdentifyChanged : noAction,
@@ -249,19 +255,38 @@
       // Set by neutralize(): the next finished result supplies the curves. A
       // result loaded with the roll does not change the curves.
       this._applyNext = false;
-      this._analyzeClick = () => this.analyze();
+      this._readInputs();
+      this._inputChange = () => this._writeInputs();
+      for (const name of INPUTS) this.inputs[name].box.addEventListener('change', this._inputChange);
       this._neutralizeClick = () => this.neutralize();
-      this.analyzeButton.addEventListener('click', this._analyzeClick);
       this._identifyClick = () => this.setIdentifying(!this.identifying);
       this.identifyButton?.addEventListener('click', this._identifyClick);
       this.neutralizeButton.addEventListener('click', this._neutralizeClick);
       this._greyLineClick = () => this.setGreyLine(!this.greyLineOn());
       for (const button of this.greyLineButtons) button.addEventListener('click', this._greyLineClick);
-      this._chartNeutralizeClick = () => this.neutralizeFromCharts();
-      this.chartNeutralizeButton?.addEventListener('click', this._chartNeutralizeClick);
       // The grey line as last seen; undefined until the first status.
       this._greyLineKey = undefined;
       this._draw();
+    }
+
+    // The checked inputs are kept in this browser, like other page choices.
+    _readInputs() {
+      let saved = null;
+      try { saved = JSON.parse(this.services.storage?.getItem(INPUT_STORAGE_KEY) || 'null'); } catch {}
+      for (const name of INPUTS) {
+        if (typeof saved?.[name] === 'boolean') this.inputs[name].box.checked = saved[name];
+      }
+    }
+
+    _writeInputs() {
+      const value = this.checkedInputs();
+      try { this.services.storage?.setItem(INPUT_STORAGE_KEY, JSON.stringify(value)); } catch {}
+      this._draw();
+    }
+
+    /** The checked inputs, as the neutralize request sends them. */
+    checkedInputs() {
+      return Object.fromEntries(INPUTS.map(name => [name, Boolean(this.inputs[name].box.checked)]));
     }
 
     /** True when the roll's test chart grey line is on. */
@@ -289,26 +314,53 @@
       return this.value.state === 'queued' || this.value.state === 'running';
     }
 
+    _counts() {
+      const counts = {daylight: 0, tungsten: 0};
+      for (const frame of this.value.frames.values()) counts[frame.light] += 1;
+      return counts;
+    }
+
+    /** Which checked inputs can run, and why an input cannot. */
+    _inputStates() {
+      const counts = this._counts();
+      const states = {};
+      for (const name of ['daylight', 'tungsten']) {
+        const none = this.value.analyzed && counts[name] === 0;
+        states[name] = {usable: !none, why: none ? COPY.noFrames(name) : '',
+          label: this.value.analyzed ? COPY.counted(COPY[name], counts[name]) : COPY[name]};
+      }
+      const greys = this.value.chartGreys;
+      states.charts = {usable: greys >= 2, why: greys >= 2 ? '' : COPY.chartNeedsGreys,
+        label: greys ? COPY.counted(COPY.charts, greys) : COPY.charts};
+      return states;
+    }
+
     _draw() {
       const busy = this._busy();
-      this.analyzeButton.disabled = !this.value.available || this.value.image_count < 1 || busy;
-      this.analyzeButton.textContent = busy && this.value.task === 'collect' ? COPY.analyzing : COPY.analyze;
-      // Neutralization is exclusive: test charts when the roll has them,
-      // otherwise the daylight frames (user direction, 2026-10-30). Both need
-      // the analysis: with charts it supplies the shadows below the chart.
-      const charts = this.value.chartGreys >= 2;
-      this.neutralizeButton.disabled = !this.value.analyzed || busy;
-      this.neutralizeButton.textContent = busy && this.value.task === 'neutralize'
-        ? COPY.neutralizing : COPY.neutralize;
-      const help = !this.value.analyzed ? COPY.needsAnalysis : charts ? COPY.neutralizeCharts : COPY.neutralizeHelp;
+      const states = this._inputStates();
+      const checked = this.checkedInputs();
+      for (const name of INPUTS) {
+        const {box, label, host} = this.inputs[name];
+        box.disabled = !this.value.available || busy || !states[name].usable;
+        if (label) label.textContent = states[name].label;
+        host.title = states[name].why;
+      }
+      const chosen = INPUTS.filter(name => checked[name] && states[name].usable);
+      const rollChosen = chosen.includes('daylight') || chosen.includes('tungsten');
+      const analyzeFirst = rollChosen && !this.value.analyzed;
+      this.neutralizeButton.disabled = !this.value.available || this.value.image_count < 1 || busy || !chosen.length;
+      this.neutralizeButton.textContent = busy
+        ? (this.value.task === 'collect' ? COPY.analyzing : COPY.neutralizing)
+        : analyzeFirst ? COPY.analyzeAndNeutralize : COPY.neutralize;
+      const help = chosen.length || busy ? '' : COPY.chooseInput;
+      this.neutralizeHost.title = help;
+      if (this.neutralizeHost !== this.neutralizeButton) this.neutralizeButton.title = help;
       if (this.identifyButton) {
         this.identifyButton.disabled = !this.value.available || this.value.image_count < 1;
         this.identifyButton.textContent = COPY.identify;
         this.identifyButton.classList.toggle('active', this.identifying);
         this.identifyButton.setAttribute('aria-pressed', String(this.identifying));
       }
-      this.neutralizeHost.title = help;
-      if (this.neutralizeHost !== this.neutralizeButton) this.neutralizeButton.title = help;
       for (const button of this.greyLineButtons) {
         const line = this.value.greyLine;
         button.classList.toggle('hidden', !line);
@@ -318,26 +370,10 @@
         button.classList.toggle('active', Boolean(line?.on));
         button.setAttribute('aria-pressed', String(Boolean(line?.on)));
       }
-      this._drawChartNeutralize(busy);
       this.statusElement.textContent = this.value.message;
       const drawn = drawChart(this.chartElement, this.value.result);
       this.chartElement.classList.toggle('hidden', !drawn);
       this.linesElement.textContent = lineText(this.value.result);
-    }
-
-    // The test chart chain: shown once a grey patch is marked; it runs the
-    // roll analysis when needed, then the test chart neutralize.
-    _drawChartNeutralize(busy) {
-      const button = this.chartNeutralizeButton;
-      if (!button) return;
-      const greys = this.value.chartGreys;
-      (this.chartNeutralizeHost || button).classList.toggle('hidden', greys < 1);
-      button.disabled = !this.value.available || greys < 2 || busy || !this.services.requestChartNeutralize;
-      button.textContent = busy && this.value.fromCharts
-        ? (this.value.task === 'collect' ? COPY.analyzing : COPY.neutralizing) : COPY.chartNeutralize;
-      const help = greys < 2 ? COPY.chartNeedsGreys : !this.value.analyzed && !busy ? COPY.chartAnalyzesFirst : '';
-      this.chartNeutralizeHost.title = help;
-      if (this.chartNeutralizeHost !== button) button.title = help;
     }
 
     _stopPolling() {
@@ -448,18 +484,12 @@
       }
     }
 
-    analyze() {
-      return this._run(this.analyzeButton, this.services.requestCollect, false);
-    }
-
+    /** Neutralize from the checked inputs that can run; the server analyzes first when needed. */
     neutralize() {
-      return this._run(this.neutralizeButton, this.services.requestNeutralize, true);
-    }
-
-    /** Analyze the roll when needed, then neutralize from the test charts. */
-    neutralizeFromCharts() {
-      if (!this.chartNeutralizeButton || !this.services.requestChartNeutralize) return Promise.resolve(false);
-      return this._run(this.chartNeutralizeButton, this.services.requestChartNeutralize, true);
+      const states = this._inputStates();
+      const checked = this.checkedInputs();
+      const inputs = Object.fromEntries(INPUTS.map(name => [name, checked[name] && states[name].usable]));
+      return this._run(this.neutralizeButton, () => this.services.requestNeutralize(inputs), true);
     }
 
     /** The light badge for one image, or null when it has no analysis. */
@@ -499,15 +529,14 @@
       this.disposed = true;
       this.requestVersion += 1;
       this._stopPolling();
-      this.analyzeButton.removeEventListener('click', this._analyzeClick);
+      for (const name of INPUTS) this.inputs[name].box.removeEventListener('change', this._inputChange);
       this.identifyButton?.removeEventListener('click', this._identifyClick);
       this.neutralizeButton.removeEventListener('click', this._neutralizeClick);
       for (const button of this.greyLineButtons) button.removeEventListener('click', this._greyLineClick);
-      this.chartNeutralizeButton?.removeEventListener('click', this._chartNeutralizeClick);
     }
   }
 
   root.NkcolorRollAnalysisFeature = Object.freeze({
-    RollAnalysisFeature, normalizedStatus, lightBadge, lineText, drawChart, COPY, LIGHT_TITLES,
+    RollAnalysisFeature, normalizedStatus, lightBadge, lineText, drawChart, COPY, LIGHT_TITLES, INPUT_STORAGE_KEY,
   });
 })(typeof globalThis === 'undefined' ? this : globalThis);

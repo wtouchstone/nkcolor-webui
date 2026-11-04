@@ -542,6 +542,16 @@
     return {capture_id: captureId, light};
   }
 
+  function serializeNeutralizeRequest(value) {
+    const source = record(value, 'neutralize request');
+    const result = {};
+    for (const name of ['daylight', 'tungsten', 'charts']) {
+      if (typeof source[name] !== 'boolean') throw new TypeError(`neutralize request needs ${name}: true or false`);
+      result[name] = source[name];
+    }
+    return result;
+  }
+
   function serializeGreyLineRequest(value) {
     const source = record(value, 'grey line request');
     if (typeof source.on !== 'boolean') throw new TypeError('grey line request needs on: true or false');
@@ -1048,6 +1058,7 @@
     serializeRollNegativeModeRequest,
     serializeRollFrameLightRequest,
     serializeGreyLineRequest,
+    serializeNeutralizeRequest,
     serializeTestChartMarksRequest,
     adaptSaveScanPresetRequest,
     serializeSaveScanPresetRequest,

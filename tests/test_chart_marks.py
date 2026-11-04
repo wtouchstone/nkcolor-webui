@@ -37,10 +37,11 @@ def test_routes_are_registered():
     assert ("POST", "/api/precalibration/grey-line") in paths
     assert "/api/precalibration/grey-line" in POST_HANDLERS
     assert ("POST", "/api/precalibration/test-chart") in paths
-    assert ("POST", "/api/precalibration/test-chart/neutralize") in paths
+    # One neutralize for every input (2026-11-03): no separate chart route
+    assert ("POST", "/api/precalibration/test-chart/neutralize") not in paths
     assert ("GET", "/api/precalibration/test-chart/image.jpg") in paths
     assert "/api/precalibration/test-chart" in POST_HANDLERS
-    assert "/api/precalibration/test-chart/neutralize" in POST_HANDLERS
+    assert "/api/precalibration/test-chart/neutralize" not in POST_HANDLERS
     assert "/api/precalibration/test-chart/image.jpg" in GET_HANDLERS
 
 
@@ -458,87 +459,37 @@ def test_a_reset_during_a_save_is_not_undone_by_its_reply(page):
 
 
 @needs_chrome
-def test_identify_mode_and_chart_neutralize_in_the_roll_section(page):
+def test_identify_mode_and_marked_greys_reach_the_neutralize_inputs(page):
+    """Marking is in the roll section; marked greys become an input of the
+    one Neutralize button (user direction, 2026-11-03)."""
+    setup = (Path(__file__).with_name("test_roll_analysis.py").read_text()
+             .split("SETUP = ", 1)[1].split("\n", 1)[0])
     result = page.evaluate(
-        "(async()=>{"
-        "const make=t=>document.createElement(t);"
-        "const analyze=make('button'),identify=make('button'),neutralize=make('button'),status=make('p'),lines=make('p'),"
-        "chart=document.createElementNS('http://www.w3.org/2000/svg','svg');"
+        "(async()=>{" + json.loads(setup) +
         "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'Not analyzed.',"
         "test_charts:[],chart_greys:0};const modes=[];"
-        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({elements:{analyze,identify,neutralize,status,chart,lines},"
-        "services:{requestStatus:async()=>saved,requestCollect:async()=>saved,requestNeutralize:async()=>saved,"
-        "requestLight:async()=>saved,requestChart:async()=>saved,applyCurves:()=>{},"
+        "inputs.daylight.box.checked=false;"
+        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({elements:{identify,neutralize,neutralizeHost:host,status,chart,lines,inputs},"
+        "services:{requestStatus:async()=>saved,requestNeutralize:async()=>saved,storage,"
+        "requestLight:async()=>saved,applyCurves:()=>{},"
         "requestTestChart:async marks=>{saved={...saved,chart_greys:2,test_charts:[{capture_id:marks.capture_id,corners:marks.corners,transform:[[1,0,0],[0,1,0],[0,0,1]],"
-        "patches:marks.patches.map(p=>({...p,density:[1,1,1]}))}]};return saved},"
+        "patches:[{id:'g1',kind:'grey',rect:[0,0,.1,.1],density:[1,1,1]},{id:'g2',kind:'grey',rect:[.2,0,.3,.1],density:[1,1,1]}]}]};return saved},"
         "onIdentifyChanged:on=>modes.push(on)}});"
         "await feature.refresh();"
-        "const before={analyze:analyze.textContent,identify:identify.textContent,neutralize:neutralize.disabled,title:neutralize.title};"
+        "const before={identify:identify.textContent,...look()};"
         "identify.click();const pressed=identify.getAttribute('aria-pressed');"
-        "const saved1=await feature.saveTestChart('a',{capture_id:'a',corners:[[0,0],[1,0],[1,1],[0,1]],patches:[{id:'g1',kind:'grey',rect:[0,0,.1,.1]},{id:'g2',kind:'grey',rect:[.2,0,.3,.1]}]});"
-        "const after={neutralize:neutralize.disabled,title:neutralize.title,chart:feature.testChart('a')?.patches.length,saved:saved1?.patches.length};"
+        "const saved1=await feature.saveTestChart('a',{capture_id:'a',corners:[[0,0],[1,0],[1,1],[0,1]]});"
+        "const after={...look(),chart:feature.testChart('a')?.patches.length,saved:saved1?.patches.length};"
         "identify.click();feature.dispose();return {before,pressed,after,modes};})()"
     )
-    copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
-    assert result["before"] == {"analyze": "Analyze roll for neutrals", "identify": "Identify test charts",
-                                "neutralize": True, "title": copy["needsAnalysis"]}
+    copy = page.evaluate("({...NkcolorRollAnalysisFeature.COPY, counted: null, noFrames: null})")
+    assert result["before"]["identify"] == "Identify test charts"
+    assert result["before"]["disabled"] is True and result["before"]["help"] == copy["chooseInput"]
     assert result["pressed"] == "true" and result["modes"] == [True, False]
-    # Charts alone are not enough: the analysis supplies the shadows below the chart
-    assert result["after"] == {"neutralize": True, "title": copy["needsAnalysis"], "chart": 2, "saved": 2}
-
-
-@needs_chrome
-def test_the_test_chart_chain_button_shows_with_marked_greys_and_runs_both_steps(page):
-    """User report (2026-10-30): "i can mark the test charts but i can't do
-    anything with them." The roll section shows a button that analyzes the
-    roll when needed, then neutralizes from the test charts."""
-    result = page.evaluate(
-        "(async()=>{"
-        "const make=t=>document.createElement(t);"
-        "const analyze=make('button'),neutralize=make('button'),status=make('p'),lines=make('p'),host=make('span'),"
-        "run=make('button'),greyLine=make('button'),sectionLine=make('button'),"
-        "chart=document.createElementNS('http://www.w3.org/2000/svg','svg');host.append(run);"
-        "const idle={available:true,state:'idle',task:'',image_count:5,analyzed:false,frames:[],result:null,message:'',"
-        "test_charts:[],chart_greys:0,grey_line:null,from_charts:false};"
-        "let saved={...idle};const calls=[];const applied=[];const steps=[];"
-        "const queue=[{...idle,state:'running',task:'collect',from_charts:true},"
-        "{...idle,state:'running',task:'neutralize',from_charts:true,analyzed:true},"
-        "{...idle,analyzed:true,chart_greys:6,grey_line:{on:true,summary:{}},result:{green:[],adjustments:{red:[],green:[],blue:[]},"
-        "curves:{red:[[0,0],[1,1]],green:[[0,0],[1,1]],blue:[[0,0],[1,1]]}}}];"
-        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
-        "elements:{analyze,neutralize,status,chart,lines,chartNeutralize:run,chartNeutralizeHost:host,greyLine:[greyLine,sectionLine]},"
-        "services:{requestStatus:async()=>{const next=queue.shift();saved=next;return next},"
-        "requestCollect:async()=>saved,requestNeutralize:async()=>saved,"
-        "requestLight:async()=>saved,requestChart:async()=>saved,applyCurves:c=>applied.push(c),"
-        "requestChartNeutralize:async()=>{calls.push('chain');return {...idle,chart_greys:6,state:'queued',task:'collect',from_charts:true}},"
-        "schedule:(cb)=>{steps.push(cb);return steps.length},cancel:()=>{}}});"
-        "const look=()=>({hidden:host.classList.contains('hidden'),disabled:run.disabled,label:run.textContent,title:host.title,"
-        "line:[greyLine.classList.contains('hidden'),sectionLine.classList.contains('hidden')]});"
-        "feature._apply({...idle});const none=look();"
-        "feature._apply({...idle,chart_greys:1});const one=look();"
-        "feature._apply({...idle,chart_greys:6});const ready=look();"
-        "run.click();await new Promise(r=>setTimeout(r,0));const queued=look();"
-        "await steps.shift()();const analyzing=look();"
-        "await steps.shift()();const neutralizing=look();"
-        "await steps.shift()();const done=look();"
-        "sectionLine.click();await new Promise(r=>setTimeout(r,0));"
-        "feature.dispose();return {none,one,ready,queued,analyzing,neutralizing,done,calls,applied:applied.length};})()"
-    )
-    copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
-    assert result["none"]["hidden"] is True
-    assert result["one"] == {"hidden": False, "disabled": True, "label": copy["chartNeutralize"],
-                             "title": copy["chartNeedsGreys"], "line": [True, True]}
-    # Enabled without an analysis: it runs the analysis first
-    assert result["ready"] == {"hidden": False, "disabled": False, "label": copy["chartNeutralize"],
-                               "title": copy["chartAnalyzesFirst"], "line": [True, True]}
-    assert result["calls"] == ["chain"]
-    assert result["queued"]["disabled"] is True and result["queued"]["label"] == copy["analyzing"]
-    assert result["analyzing"]["label"] == copy["analyzing"]
-    assert result["neutralizing"]["label"] == copy["neutralizing"]
-    # Done: the result applies once and the correction switch shows in both places
-    assert result["done"] == {"hidden": False, "disabled": False, "label": copy["chartNeutralize"],
-                              "title": "", "line": [False, False]}
-    assert result["applied"] == 1
+    # Two marked greys: charts alone can neutralize, with no analysis
+    assert result["after"]["disabled"] is False and result["after"]["button"] == copy["neutralize"]
+    assert result["after"]["labels"]["charts"] == "Test chart greys (2)"
+    assert result["after"]["chart"] == 2 and result["after"]["saved"] == 2
 
 
 def test_the_grey_line_request_needs_a_switch():
@@ -620,7 +571,7 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
 
 def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path, monkeypatch):
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
-    status = state.queue_test_chart_neutralize()
+    status = state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     # One task: the analysis runs, then the fit, with the state running throughout
     assert calls[0] == ("collect", "running")
     assert ("fit", "neutralize", True) in calls and ("grey line", "grey path") in calls
@@ -632,17 +583,49 @@ def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path
 
 def test_the_chain_skips_a_current_analysis(tmp_path, monkeypatch):
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
-    state.queue_test_chart_neutralize()
+    state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
     assert ("fit", "neutralize", True) in calls
     assert state.work_queue.labels == ["Auto neutralize roll from test charts"]
+
+
+def test_charts_alone_need_no_analysis_and_meet_the_film_base(tmp_path, monkeypatch):
+    """User direction (2026-11-03): with only test charts checked, neutralize
+    from their greys alone: no analysis, no roll population below the black
+    patch, so the line meets the film base there."""
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
+    status = state.queue_roll_neutralize(daylight=False, tungsten=False, charts=True)
+    assert not any(isinstance(call, tuple) and call[0] in ("collect", "population") for call in calls)
+    assert ("fit", "neutralize", False) in calls and ("grey line", "grey path") in calls
+    assert state.work_queue.labels == ["Auto neutralize roll from test charts"]
+    assert status["result"]["inputs"] == {"daylight": False, "tungsten": False, "charts": True}
+
+
+def test_roll_frames_alone_analyze_first_then_fit_the_curves(tmp_path, monkeypatch):
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
+    state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
+    seen = []
+
+    def neutralize(frames, bounds, **kw):
+        seen.append((len(frames), state.roll_analysis_service.status(state._roll_analysis_paths())["task"]))
+        return {"curves": {"red": [[0, 0], [1, 1]]}, "green": [], "adjustments": {}}
+
+    monkeypatch.setattr(state.roll_analysis_service, "neutralize", neutralize)
+    status = state.queue_roll_neutralize(daylight=True, tungsten=False, charts=False)
+    assert calls[0] == ("collect", "running") and seen == [(2, "neutralize")]
+    assert state.work_queue.labels == ["Analyze roll, then neutralize"]
+    assert status["result"]["inputs"] == {"daylight": True, "tungsten": False, "charts": False}
+    with pytest.raises(ValueError, match="No tungsten images"):
+        state.queue_roll_neutralize(daylight=False, tungsten=True, charts=False)
+    with pytest.raises(ValueError, match="select what to neutralize from"):
+        state.queue_roll_neutralize(daylight=False, tungsten=False, charts=False)
 
 
 def test_the_chain_needs_two_grey_patches(tmp_path, monkeypatch):
     state, _calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
     state.chart_mark_service.grey_count = lambda eligible: 1
     with pytest.raises(ValueError, match="at least two grey patches"):
-        state.queue_test_chart_neutralize()
+        state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
 
 
 def test_the_chain_waits_for_a_film_base_measurement_under_way(tmp_path, monkeypatch):
@@ -652,7 +635,7 @@ def test_the_chain_waits_for_a_film_base_measurement_under_way(tmp_path, monkeyp
     readings = iter([None, None, np.zeros(3)])
     state.roll_negative_service.base = lambda: next(readings)
     state.roll_negative_service.status = lambda **kw: {"state": "measuring"}
-    state.queue_test_chart_neutralize()
+    state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     assert ("fit", "neutralize", True) in calls
 
 
@@ -666,7 +649,7 @@ def test_the_chain_measures_the_film_base_when_none_was_measured(tmp_path, monke
     negative.mark_measuring = lambda token: token == 7
     negative.measure = lambda paths: "calibration"
     negative.commit_measurement = lambda token, calibration: measured.append(calibration) or True
-    state.queue_test_chart_neutralize()
+    state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     assert ("measure base", 2) in calls and measured == ["calibration"]
     assert ("fit", "neutralize", True) in calls
 

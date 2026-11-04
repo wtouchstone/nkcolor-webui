@@ -2898,29 +2898,61 @@ class State:
 
         return self._queue_roll_analysis_task("collect", "Analyze roll", paths, work)
 
-    def queue_roll_neutralize(self) -> Dict[str, object]:
-        """Find the roll's grey scale: from its test charts when it has them,
-        otherwise from its daylight frames (user direction, 2026-10-30)."""
+    def queue_roll_neutralize(
+        self, daylight: bool = True, tungsten: bool = False, charts: bool = True,
+    ) -> Dict[str, object]:
+        """Auto neutralize from the inputs the user checks (user direction,
+        2026-11-03: "everything auto neutralization in one spot ... check
+        boxes for what goes into the algo").
+
+        With test chart greys, the grey line is fitted to them; checked roll
+        frames give its shadows below the chart's black patch, and with no
+        frames the line meets the film base there. Without charts, the
+        checked frames give the grey scale and the density curves. A checked
+        roll input analyzes the roll first when its analysis is missing or
+        out of date.
+        """
         eligible = self._roll_analysis_paths()
-        if self.chart_mark_service.grey_count(eligible) >= 2:
-            return self._queue_chart_neutralize(eligible)
-        frames = self.roll_analysis_service.daylight_frames(eligible)
+        lights = [light for light, on in (("daylight", daylight), ("tungsten", tungsten)) if on]
+        if not lights and not charts:
+            raise ValueError("select what to neutralize from")
+        if charts and self.chart_mark_service.grey_count(eligible) < 2:
+            raise ValueError("mark at least two grey patches")
+        collect = bool(lights) and not self.roll_analysis_service.status(eligible)["analyzed"]
+        if charts:
+            return self._queue_chart_neutralize(eligible, lights, collect=collect)
 
         def work(token: int, generation: int) -> None:
+            if collect and not self._collect_for_neutralize(token, generation, eligible):
+                return
             shared = self.shared_state_service.snapshot().state or {}
             result = self.roll_analysis_service.neutralize(
-                frames, self.project_density_bounds(),
+                self.roll_analysis_service.frames_with_light(eligible, lights),
+                self.project_density_bounds(),
                 open_editor=self._roll_analysis_editor,
                 precalibration=shared.get("pre_calibration", {}),
             )
+            result["inputs"] = {"daylight": bool(daylight), "tungsten": bool(tungsten), "charts": False}
             with self.capture_lock:
                 if generation != self.project_generation:
                     return
             self.roll_analysis_service.commit_neutralize(token, result)
 
+        if collect:
+            return self._queue_roll_analysis_task("collect", "Analyze roll, then neutralize", eligible, work)
+        # Checked here too, so a roll without such frames says so at once
+        frames = self.roll_analysis_service.frames_with_light(eligible, lights)
         return self._queue_roll_analysis_task(
             "neutralize", "Auto neutralize roll", [path for path, _r, _s in frames], work
         )
+
+    def _collect_for_neutralize(self, token: int, generation: int, eligible) -> bool:
+        """Analyze the roll inside a neutralize task. False when it is stale."""
+        frames, samples = self.roll_analysis_service.collect(eligible, open_editor=self._roll_analysis_editor)
+        with self.capture_lock:
+            if generation != self.project_generation:
+                return False
+        return self.roll_analysis_service.commit_collection(token, frames, samples, then="neutralize")
 
     def _roll_analysis_capture_path(self, capture_id: str) -> Path:
         with self.capture_lock:
@@ -2966,32 +2998,17 @@ class State:
         self.roll_negative_service.commit_measurement(token, calibration)
         return self.roll_negative_service.base()
 
-    def queue_test_chart_neutralize(self) -> Dict[str, object]:
+    def _queue_chart_neutralize(self, eligible: List[Path], lights, *, collect: bool = False) -> Dict[str, object]:
         """The test chart chain (user report, 2026-10-30: the charts could be
-        marked but nothing used them): analyze the roll when its analysis is
-        missing or out of date, then neutralize from the test charts. One
+        marked but nothing used them): analyze the roll first when a checked
+        roll input needs it, then fit the grey line to the chart greys. One
         task, so the status polling follows both steps."""
-        eligible = self._roll_analysis_paths()
-        if self.chart_mark_service.grey_count(eligible) < 2:
-            raise ValueError("mark at least two grey patches")
-        analyzed = self.roll_analysis_service.status(eligible)["analyzed"]
-        return self._queue_chart_neutralize(eligible, collect=not analyzed)
-
-    def _queue_chart_neutralize(self, eligible: List[Path], *, collect: bool = False) -> Dict[str, object]:
         charts = self.chart_mark_service.status(eligible)
+        lights = list(lights)
 
         def work(token: int, generation: int) -> None:
-            if collect:
-                frames, samples = self.roll_analysis_service.collect(
-                    eligible, open_editor=self._roll_analysis_editor
-                )
-                with self.capture_lock:
-                    if generation != self.project_generation:
-                        return
-                if not self.roll_analysis_service.commit_collection(
-                    token, frames, samples, then="neutralize"
-                ):
-                    return
+            if collect and not self._collect_for_neutralize(token, generation, eligible):
+                return
             shared = self.shared_state_service.snapshot().state or {}
             light = str(shared.get("pre_calibration", {}).get("light", "tungsten"))
             base = self._chart_roll_base(generation)
@@ -3001,19 +3018,20 @@ class State:
                 eligible, open_editor=self._roll_analysis_editor, light=light, base=base
             )
             # The shadows below the chart's black patch follow the roll's own
-            # population, from frames in the charts' light (user report, 2026-10-30)
-            frames = self.roll_analysis_service.frames_with_light(
-                eligible,
-                self.roll_analysis_service.chart_light(eligible, [c["path"] for c in charts]),
-            )
-            population = self.roll_analysis_service.population_path(
-                frames, open_editor=self._roll_analysis_editor, light=light, base=base
-            )
+            # population, from the checked frames (user report, 2026-10-30;
+            # inputs, 2026-11-03). With no frames the line meets the film base.
+            population = None
+            if lights:
+                population = self.roll_analysis_service.population_path(
+                    self.roll_analysis_service.frames_with_light(eligible, lights),
+                    open_editor=self._roll_analysis_editor, light=light, base=base,
+                )
             result, path = self.roll_analysis_service.neutralize_from_charts(
                 measured, light=light,
                 chart_frames=sum(any(p["kind"] == "grey" for p in c["patches"]) for c in charts),
                 population=population,
             )
+            result["inputs"] = {"daylight": "daylight" in lights, "tungsten": "tungsten" in lights, "charts": True}
             with self.capture_lock:
                 if generation != self.project_generation:
                     return
@@ -3029,7 +3047,7 @@ class State:
             )
         return self._queue_roll_analysis_task(
             "neutralize", "Auto neutralize roll from test charts",
-            [Path(chart["path"]) for chart in charts], work, from_charts=True,
+            [Path(chart["path"]) for chart in charts] or eligible, work, from_charts=True,
         )
 
     def set_test_chart(self, capture_id: str, corners, patches, rect_transform=None) -> Dict[str, object]:

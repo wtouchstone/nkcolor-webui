@@ -607,13 +607,11 @@ rollNegativeFeature=new RollNegativeFeature({
   },
 });
 rollAnalysisFeature=new RollAnalysisFeature({
-  elements:{analyze:$('analyzeRoll'),identify:$('identifyTestCharts'),neutralize:$('autoNeutralize'),neutralizeHost:$('autoNeutralizeHost'),greyLine:[$('greyLineToggle'),$('rollGreyLineToggle')],chartNeutralize:$('chartNeutralize'),chartNeutralizeHost:$('chartNeutralizeHost'),status:$('rollAnalysisStatus'),chart:$('rollGreyChart'),lines:$('rollGreyLines')},
+  elements:{identify:$('identifyTestCharts'),neutralize:$('autoNeutralize'),neutralizeHost:$('autoNeutralizeHost'),greyLine:[$('rollGreyLineToggle')],inputs:{daylight:{box:$('neutralizeDaylight'),label:$('neutralizeDaylightLabel'),host:$('neutralizeDaylightHost')},tungsten:{box:$('neutralizeTungsten'),label:$('neutralizeTungstenLabel'),host:$('neutralizeTungstenHost')},charts:{box:$('neutralizeCharts'),label:$('neutralizeChartsLabel'),host:$('neutralizeChartsHost')}},status:$('rollAnalysisStatus'),chart:$('rollGreyChart'),lines:$('rollGreyLines')},
   services:{
     requestStatus:()=>api('/api/precalibration/roll-analysis'),
-    requestCollect:()=>api('/api/precalibration/roll-analysis/collect',apiModels.serializeEmptyJsonRequest({})),
-    requestNeutralize:()=>api('/api/precalibration/roll-analysis/neutralize',apiModels.serializeEmptyJsonRequest({})),
+    requestNeutralize:inputs=>api('/api/precalibration/roll-analysis/neutralize',apiModels.serializeNeutralizeRequest(inputs)),
     requestGreyLine:on=>api('/api/precalibration/grey-line',apiModels.serializeGreyLineRequest({on})),
-    requestChartNeutralize:()=>api('/api/precalibration/test-chart/neutralize',apiModels.serializeEmptyJsonRequest({})),
     onRollConversionChanged:()=>rollNegativeFeature?.refresh(),
     requestLight:(captureId,light)=>api('/api/precalibration/roll-analysis/light',apiModels.serializeRollFrameLightRequest({capture_id:captureId,light})),
     requestTestChart:marks=>api('/api/precalibration/test-chart',apiModels.serializeTestChartMarksRequest(marks)),

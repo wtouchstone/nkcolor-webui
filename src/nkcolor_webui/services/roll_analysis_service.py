@@ -230,7 +230,7 @@ class RollAnalysisService:
                 return f"Analyzing {self._image_count} images."
             if self._from_charts:
                 return "Finding the grey scale from the test charts."
-            return f"Finding the grey scale from {self._image_count} daylight images."
+            return f"Finding the grey scale from {self._image_count} images."
         if self._record is None:
             return "Not analyzed."
         if not complete:
@@ -352,8 +352,10 @@ class RollAnalysisService:
             lights = [self._light(frame, overrides) for frame in frames if str(frame["path"]) in chart_paths]
         return "tungsten" if lights.count("tungsten") > lights.count("daylight") else "daylight"
 
-    def frames_with_light(self, eligible: Iterable[Path], light: str) -> List[Tuple[Path, np.ndarray, np.ndarray]]:
-        """The saved data of each frame in this light: path, reference, pixel sample."""
+    def frames_with_light(self, eligible: Iterable[Path], light) -> List[Tuple[Path, np.ndarray, np.ndarray]]:
+        """The saved data of each frame in this light, or in any of these
+        lights: path, reference, pixel sample."""
+        lights = (light,) if isinstance(light, str) else tuple(light)
         with self._lock:
             frames, complete = self._current_frames(list(eligible))
             if not complete:
@@ -361,11 +363,12 @@ class RollAnalysisService:
             overrides = self._record.get("overrides", {})
             indexes = [
                 index for index, frame in enumerate(self._record["frames"])
-                if frame in frames and self._light(frame, overrides) == light
+                if frame in frames and self._light(frame, overrides) in lights
             ]
             if not indexes:
+                named = " or ".join(lights)
                 raise ValueError(
-                    f"No {light} images on this roll. Mark at least one image as {light}."
+                    f"No {named} images on this roll. Mark at least one image as {lights[0]}."
                 )
             with np.load(self._pixels_path()) as saved:
                 return [

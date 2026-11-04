@@ -255,69 +255,70 @@ def page():
         yield browser_page
 
 
+SETUP = "\nconst make=(tag)=>document.createElement(tag);\nconst box=(checked)=>{const b=make('input');b.type='checkbox';b.checked=checked;return b};\nconst inputs={daylight:{box:box(true),label:make('span'),host:make('label')},tungsten:{box:box(false),label:make('span'),host:make('label')},charts:{box:box(true),label:make('span'),host:make('label')}};\nconst neutralize=make('button'),host=make('span'),status=make('p'),lines=make('p'),identify=make('button'),greyLine=make('button'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');\nhost.append(neutralize);document.body.append(host,status,chart,lines);\nconst store=new Map();const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v)};\nconst look=()=>({button:neutralize.textContent,disabled:neutralize.disabled,help:host.title,\n  labels:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.label.textContent])),\n  usable:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,!v.box.disabled])),\n  why:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.host.title]))});\n"
+
+
 @needs_chrome
-def test_analyze_only_collects_and_auto_neutralize_applies_the_curves_once(page):
+def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyzes(page):
+    """User direction (2026-11-03): one place for Auto neutralize, with check
+    boxes for its inputs; with a checked roll input and no analysis the
+    button reads "Analyze roll and neutralize"."""
     result = page.evaluate(
-        "(async()=>{"
-        "const make=(tag)=>document.createElement(tag);"
-        "const analyze=make('button'),neutralize=make('button'),host=make('span'),status=make('p'),"
-        "lines=make('p'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');"
-        "host.append(neutralize);document.body.append(analyze,host,status,chart,lines);"
-        "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'Not analyzed.'};"
+        "(async()=>{" + SETUP +
+        "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'Not analyzed.',chart_greys:0};"
         "const scheduled=[],applied=[],calls=[];let framesChanged=0;"
         "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
-        "elements:{analyze,neutralize,neutralizeHost:host,status,chart,lines},"
-        "services:{requestStatus:async()=>saved,"
-        "requestCollect:async()=>{calls.push('collect');return {...saved,state:'queued',task:'collect',message:'Analysis queued for 2 images.'}},"
-        "requestNeutralize:async()=>{calls.push('neutralize');return {...saved,state:'queued',task:'neutralize',message:'Finding the grey scale from 1 daylight images.'}},"
+        "elements:{neutralize,neutralizeHost:host,status,chart,lines,inputs},"
+        "services:{requestStatus:async()=>saved,storage,"
+        "requestNeutralize:async(inputs)=>{calls.push(JSON.stringify(inputs));return {...saved,state:'queued',task:saved.analyzed?'neutralize':'collect'}},"
         "requestLight:async(id,light)=>{calls.push(`light:${id}:${light}`);"
         "saved={...saved,frames:saved.frames.map(f=>f.capture_id===id?{...f,light}:f)};return saved},"
         "applyCurves:curves=>applied.push(curves),onFramesChanged:()=>framesChanged++,"
         "schedule:callback=>{scheduled.push(callback);return scheduled.length},cancel:()=>{}}});"
-        "await feature.refresh();"
-        "const before={analyze:analyze.disabled,neutralize:neutralize.disabled,label:neutralize.textContent,host:host.title,light:feature.frameLight('a')};"
-        "analyze.click();await new Promise(r=>setTimeout(r,0));"
-        "const busy={analyze:analyze.disabled,label:analyze.textContent,neutralize:neutralize.disabled};"
+        "await feature.refresh();const fresh=look();"
+        "inputs.daylight.box.checked=false;inputs.daylight.box.dispatchEvent(new Event('change'));const nothing=look();"
+        "const kept=store.get(NkcolorRollAnalysisFeature.INPUT_STORAGE_KEY);"
+        "saved={...saved,chart_greys:6};await feature.refresh();const chartsOnly=look();"
+        "inputs.daylight.box.checked=true;inputs.daylight.box.dispatchEvent(new Event('change'));const both=look();"
+        "neutralize.click();await new Promise(r=>setTimeout(r,0));const analyzing=look();"
         "saved={...saved,analyzed:true,message:'Analyzed 2 images: 1 daylight, 1 tungsten.',"
         "frames:[{capture_id:'a',light:'daylight',detected:'daylight',warmth:-0.1},"
-        "{capture_id:'b',light:'tungsten',detected:'tungsten',warmth:0.2}]};"
-        "await scheduled.pop()();"
-        "const collected={applied:applied.length,neutralize:neutralize.disabled,host:host.title,button:neutralize.title,"
-        "status:status.textContent,a:feature.frameLight('a'),b:feature.frameLight('b'),changed:framesChanged};"
-        "await feature.toggleFrameLight('b');"
-        "const toggled={b:feature.frameLight('b'),changed:framesChanged,noChartApi:typeof feature.frameChart};"
-        "neutralize.click();await new Promise(r=>setTimeout(r,0));"
-        "const neutralizing={label:neutralize.textContent,analyze:analyze.disabled};"
-        f"saved={{...saved,result:{json.dumps(RESULT)}}};"
-        "await scheduled.pop()();"
-        "const done={applied:applied.length,curves:applied[0],lines:chart.querySelectorAll('polyline').length,label:neutralize.textContent};"
-        "await feature.refresh();"
-        "const reloaded=applied.length;"
-        "feature.dispose();[analyze,host,status,chart,lines].forEach(n=>n.remove());"
-        "return {before,busy,collected,toggled,neutralizing,done,reloaded,calls};})()"
+        "{capture_id:'b',light:'tungsten',detected:'tungsten',warmth:0.2}],"
+        f"result:{json.dumps(RESULT)}}};"
+        "await scheduled.pop()();const done={...look(),applied:applied.length,curves:applied[0],"
+        "lines:chart.querySelectorAll('polyline').length,a:feature.frameLight('a'),b:feature.frameLight('b'),changed:framesChanged};"
+        "await feature.toggleFrameLight('b');const toggled={b:feature.frameLight('b'),labels:look().labels};"
+        "await feature.refresh();const reloaded=applied.length;"
+        "feature.dispose();[host,status,chart,lines].forEach(n=>n.remove());"
+        "return {fresh,nothing,kept,chartsOnly,both,analyzing,done,toggled,reloaded,calls};})()"
     )
 
-    copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
-    assert result["before"] == {"analyze": False, "neutralize": True, "label": "Auto neutralize",
-                                "host": copy["needsAnalysis"], "light": None}
-    assert result["busy"] == {"analyze": True, "label": "Analyzing…", "neutralize": True}
-    # Collecting does not change the curves.
-    assert result["collected"]["applied"] == 0
-    assert result["collected"]["neutralize"] is False
-    assert result["collected"]["host"] == result["collected"]["button"] == copy["neutralizeHelp"]
-    assert result["collected"]["a"]["glyph"] == "daylight" and result["collected"]["a"]["marked"] is False
-    assert result["collected"]["b"]["glyph"] == "tungstenLight"
-    assert result["collected"]["changed"] == 1
-    assert result["toggled"]["b"]["glyph"] == "daylight" and result["toggled"]["b"]["marked"] is True
-    assert result["toggled"]["b"]["title"] == "Marked as daylight. Click to mark as tungsten."
-    # No chart badge: the chart detection is removed
-    assert result["toggled"]["noChartApi"] == "undefined"
-    assert result["neutralizing"] == {"label": "Neutralizing…", "analyze": True}
+    copy = page.evaluate("({...NkcolorRollAnalysisFeature.COPY, counted: null, noFrames: null})")
+    # No analysis, no charts: the daylight frames need the analysis first
+    assert result["fresh"]["button"] == copy["analyzeAndNeutralize"] and result["fresh"]["disabled"] is False
+    assert result["fresh"]["labels"] == {"daylight": "Daylight frames", "tungsten": "Tungsten frames",
+                                         "charts": "Test chart greys"}
+    assert result["fresh"]["usable"]["charts"] is False and result["fresh"]["why"]["charts"] == copy["chartNeedsGreys"]
+    # Nothing usable checked: the button waits and says why
+    assert result["nothing"]["disabled"] is True and result["nothing"]["help"] == copy["chooseInput"]
+    assert json.loads(result["kept"]) == {"daylight": False, "tungsten": False, "charts": True}
+    # Charts alone need no analysis
+    assert result["chartsOnly"]["button"] == copy["neutralize"] and result["chartsOnly"]["disabled"] is False
+    assert result["chartsOnly"]["labels"]["charts"] == "Test chart greys (6)"
+    assert result["both"]["button"] == copy["analyzeAndNeutralize"]
+    assert result["analyzing"]["button"] == copy["analyzing"] and result["analyzing"]["disabled"] is True
+    assert result["calls"][0] == json.dumps({"daylight": True, "tungsten": False, "charts": True}).replace(" ", "")
+    # Done: the curves apply once; the counts show
     assert result["done"]["applied"] == 1 and result["done"]["curves"] == RESULT["curves"]
-    assert result["done"]["lines"] == 3 and result["done"]["label"] == "Auto neutralize"
-    # A result read again with the roll does not change the curves.
+    assert result["done"]["lines"] == 3 and result["done"]["button"] == copy["neutralize"]
+    assert result["done"]["labels"] == {"daylight": "Daylight frames (1)", "tungsten": "Tungsten frames (1)",
+                                        "charts": "Test chart greys (6)"}
+    assert result["done"]["a"]["glyph"] == "daylight" and result["done"]["b"]["glyph"] == "tungstenLight"
+    assert result["toggled"]["b"]["marked"] is True
+    assert result["toggled"]["labels"]["daylight"] == "Daylight frames (2)"
+    # A result read again with the roll does not change the curves
     assert result["reloaded"] == 1
-    assert result["calls"] == ["collect", "light:b:daylight", "neutralize"]
+    assert result["calls"][1] == "light:b:daylight"
 
 
 @needs_chrome
@@ -351,35 +352,29 @@ def test_the_frame_card_shows_the_light_as_a_toggle(page):
 @needs_chrome
 def test_the_test_chart_correction_switch_shows_and_switches_the_grey_line(page):
     result = page.evaluate(
-        "(async()=>{"
-        "const make=(tag)=>document.createElement(tag);"
-        "const analyze=make('button'),neutralize=make('button'),host=make('span'),status=make('p'),greyLine=make('button'),"
-        "lines=make('p'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');"
-        "host.append(neutralize);document.body.append(analyze,host,greyLine,status,chart,lines);"
+        "(async()=>{" + SETUP +
+        "document.body.append(greyLine);"
         "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'',chart_greys:6,grey_line:null};"
         "const calls=[];let changed=0;"
         "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
-        "elements:{analyze,neutralize,neutralizeHost:host,status,chart,lines,greyLine},"
-        "services:{requestStatus:async()=>saved,requestCollect:async()=>saved,requestNeutralize:async()=>saved,"
+        "elements:{neutralize,neutralizeHost:host,status,chart,lines,greyLine,inputs},"
+        "services:{requestStatus:async()=>saved,requestNeutralize:async()=>saved,storage,"
         "requestLight:async()=>saved,applyCurves:()=>{},"
         "requestGreyLine:async on=>{calls.push(on);saved={...saved,grey_line:{...saved.grey_line,on}};return saved},"
         "onRollConversionChanged:()=>changed++}});"
         "await feature.refresh();"
-        "const none={hidden:greyLine.classList.contains('hidden'),on:feature.greyLineOn(),changed,"
-        "neutralize:neutralize.disabled,help:host.title};"
+        "const none={hidden:greyLine.classList.contains('hidden'),on:feature.greyLineOn(),changed};"
         "saved={...saved,grey_line:{on:true,summary:{lift:0.12}}};await feature.refresh();"
         "const shown={hidden:greyLine.classList.contains('hidden'),pressed:greyLine.getAttribute('aria-pressed'),"
         "label:greyLine.textContent,title:greyLine.title,on:feature.greyLineOn(),changed};"
         "greyLine.click();await new Promise(r=>setTimeout(r,0));"
         "const off={pressed:greyLine.getAttribute('aria-pressed'),on:feature.greyLineOn(),changed};"
-        "feature.dispose();[analyze,host,greyLine,status,chart,lines].forEach(n=>n.remove());"
+        "feature.dispose();[host,greyLine,status,chart,lines].forEach(n=>n.remove());"
         "return {none,shown,off,calls};})()"
     )
 
     copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
-    # With test charts Auto neutralize still needs the analysis: it supplies the shadows
-    assert result["none"] == {"hidden": True, "on": False, "changed": 0,
-                              "neutralize": True, "help": copy["needsAnalysis"]}
+    assert result["none"] == {"hidden": True, "on": False, "changed": 0}
     assert result["shown"] == {"hidden": False, "pressed": "true", "label": copy["greyLine"],
                                "title": copy["greyLineHelp"], "on": True, "changed": 1}
     assert result["off"] == {"pressed": "false", "on": False, "changed": 2}

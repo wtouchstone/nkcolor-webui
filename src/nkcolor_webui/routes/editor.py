@@ -24,6 +24,7 @@ from nkcolor_webui.models import (
     BandingCorrectionRequest,
     BandingCorrectionResponse,
     GreyLineRequest,
+    NeutralizeRequest,
     RollNegativeModeRequest,
     RollNegativeStatusResponse,
     BuilderViewRequest,
@@ -195,8 +196,10 @@ def post(
         return HttpResponse.json_response(value, status=202)
 
     if request.path == "/api/precalibration/roll-analysis/neutralize":
-        EmptyJsonRequest.from_mapping(data)
-        value = RollAnalysisStatusResponse.from_mapping(state.queue_roll_neutralize()).to_mapping()
+        model = NeutralizeRequest.from_mapping(data)
+        value = RollAnalysisStatusResponse.from_mapping(
+            state.queue_roll_neutralize(model.daylight, model.tungsten, model.charts)
+        ).to_mapping()
         return HttpResponse.json_response(value, status=202)
 
     if request.path == "/api/precalibration/roll-analysis/light":
@@ -227,11 +230,6 @@ def post(
             state.set_test_chart(model.capture_id, model.corners, model.patches, model.rect_transform)
         ).to_mapping()
         return HttpResponse.json_response(value)
-
-    if request.path == "/api/precalibration/test-chart/neutralize":
-        EmptyJsonRequest.from_mapping(data)
-        value = RollAnalysisStatusResponse.from_mapping(state.queue_test_chart_neutralize()).to_mapping()
-        return HttpResponse.json_response(value, status=202)
 
     if request.path == "/api/precalibration/roll-negative/mode":
         model = RollNegativeModeRequest.from_mapping(data)
