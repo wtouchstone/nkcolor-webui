@@ -1649,6 +1649,9 @@ class State:
         self.roll_negative_service = RollNegativeService()
         self.roll_analysis_service = RollAnalysisService()
         self.chart_mark_service = ChartMarkService()
+        # The test chart window's one open frame: (path, size, mtime), session
+        self._test_chart_session = None
+        self._test_chart_lock = threading.Lock()
         self.export_service = ExportService(
             activity_callback=self.update_render_activity,
             profile_callback=lambda stage, details: log_status(
@@ -2817,10 +2820,36 @@ class State:
         return status
 
     def _roll_analysis_editor(self, path: Path):
-        # No preview size is built until a step reads one (2026-11-03).
+        # No preview size is built until a step reads one (2026-11-03). No
+        # hash of the whole scan file either, as the Edit tab opens a frame:
+        # it took 0.8 s for each 144 MB frame on each open (2026-11-03).
         return NikonEditSession(
-            path, cache_root=self._packed_cache_root(path), preview_qualities=()
+            path, cache_root=self._packed_cache_root(path), preview_qualities=(), verify=False
         )
+
+    def _test_chart_editor(self, path: Path):
+        """The frame open in the test chart window, kept for its next request.
+
+        Marking one chart makes several requests (the frame image, each corner
+        and patch save, the chart view). Each opened the frame and built its
+        preview again (user report, 2026-11-03: "chart selection ui is still
+        slow"). Only this window uses the kept session; it holds the editor
+        size preview, never the full scan.
+        """
+        path = Path(path)
+        stat = path.stat()
+        key = (str(path), int(stat.st_size), int(stat.st_mtime_ns))
+        with self._test_chart_lock:
+            kept = self._test_chart_session
+            if kept is not None and kept[0] == key:
+                return kept[1]
+        editor = self._roll_analysis_editor(path)
+        # Build the editor size preview once, then drop the full scan
+        editor.sources["editor"]
+        editor.release_full_source()
+        with self._test_chart_lock:
+            self._test_chart_session = (key, editor)
+        return editor
 
     def _queue_roll_analysis_task(
         self, task: str, label: str, paths, work, *, from_charts: bool = False,
@@ -3007,7 +3036,7 @@ class State:
         """Save one frame's test chart marks and measure its patches."""
         self.chart_mark_service.set_chart(
             self._roll_analysis_capture_path(capture_id), corners, patches,
-            open_editor=self._roll_analysis_editor,
+            open_editor=self._test_chart_editor,
             rect_transform=None if rect_transform is None else np.asarray(rect_transform, dtype=np.float64),
         )
         return self.roll_analysis_status()
@@ -3029,7 +3058,7 @@ class State:
             "cms": False, "light": str(precalibration.get("light", "tungsten")),
             "matrix": precalibration.get("matrix", np.eye(3).tolist()),
         })
-        editor = self._roll_analysis_editor(path)
+        editor = self._test_chart_editor(path)
         rendered, _metadata = editor.render_post_cms(settings, quality="editor")
         image = np.round(np.asarray(rendered)[..., :3] / 257.0).astype(np.uint8)
         if chart is not None:

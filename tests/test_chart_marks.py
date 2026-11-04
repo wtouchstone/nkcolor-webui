@@ -671,3 +671,39 @@ def test_the_chain_measures_the_film_base_when_none_was_measured(tmp_path, monke
     state.queue_test_chart_neutralize()
     assert ("measure base", 2) in calls and measured == ["calibration"]
     assert ("fit", "neutralize", True) in calls
+
+
+def test_the_test_chart_window_keeps_one_frame_open_without_its_full_scan(tmp_path, monkeypatch):
+    """User report (2026-11-03): "chart selection ui is still slow as shit.
+    make sure we aren't loading an entire image". Each request of the window
+    opened the frame again and hashed the whole scan file. Now the window
+    keeps its one frame open, with its editor size preview only, and opens
+    it again only when the file changes."""
+    import threading
+    from types import SimpleNamespace
+
+    import nkcolor_webui.app as app_module
+
+    opened = []
+
+    class Session:
+        def __init__(self, path, cache_root=None, preview_qualities=None, verify=True):
+            opened.append(verify)
+            self._full_source = np.zeros((40, 60, 3), np.uint16)
+            self.sources = {"editor": np.zeros((10, 15, 3), np.uint16)}
+
+        def release_full_source(self):
+            self._full_source = None
+
+    monkeypatch.setattr(app_module, "NikonEditSession", Session)
+    frame = tmp_path / "frame.tiff"
+    frame.write_bytes(b"one")
+    state = SimpleNamespace(_test_chart_session=None, _test_chart_lock=threading.Lock(),
+                            _packed_cache_root=lambda path: tmp_path / "cache")
+    state._roll_analysis_editor = lambda path: app_module.State._roll_analysis_editor(state, path)
+    first = app_module.State._test_chart_editor(state, frame)
+    assert app_module.State._test_chart_editor(state, frame) is first
+    assert opened == [False] and first._full_source is None
+    frame.write_bytes(b"changed")
+    assert app_module.State._test_chart_editor(state, frame) is not first
+    assert opened == [False, False]
