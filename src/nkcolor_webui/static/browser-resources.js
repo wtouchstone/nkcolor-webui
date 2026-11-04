@@ -166,6 +166,7 @@
         return Promise.reject(new TypeError('worker transfer list must be an array'));
       }
       const signal = settings.signal || null;
+      const onProgress = typeof settings.onProgress === 'function' ? settings.onProgress : null;
       const affinity = this.affinityIndex(settings.affinity);
       if (signal && signal.aborted) {
         return Promise.reject(abortError(signal.reason));
@@ -178,6 +179,7 @@
           signal,
           affinity,
           abortListener: null,
+          onProgress,
           resolve,
           reject,
           done: false,
@@ -215,6 +217,13 @@
       const job = slot.job;
       const data = event && event.data;
       if (job === null || !data || data.job !== job.id) return;
+      // A progress message (a first, fast image) leaves the job running.
+      if (data.progress === true) {
+        if (!job.done && job.onProgress) {
+          try { job.onProgress(data); } catch {}
+        }
+        return;
+      }
       slot.job = null;
       if (data.error) this._settle(job, false, new Error(String(data.error)));
       else this._settle(job, true, data);

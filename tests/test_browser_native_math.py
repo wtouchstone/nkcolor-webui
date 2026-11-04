@@ -63,7 +63,7 @@ def test_edit_pixel_math_matches_the_javascript(page):
 
 def test_precalibration_worker_math_matches_the_javascript(page):
     worker_source = (STATIC / "precal-worker.js").read_text()
-    loader = (STATIC / "native-math.js").read_text()
+    loader = (STATIC / "native-math.js").read_text() + "\n" + (STATIC / "gpu-math.js").read_text()
     answer = page.evaluate(f"""(async () => {{
       const source = {json.dumps(loader)} + '\\n' + {json.dumps(worker_source)};
       const worker = new Worker(URL.createObjectURL(new Blob([source], {{type: 'text/javascript'}})));

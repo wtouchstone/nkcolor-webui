@@ -69,6 +69,7 @@ _STATIC_TYPES = {
     "precal-worker.js": "text/javascript; charset=utf-8",
     "nkcolor-native.wasm": "application/wasm",
     "native-math.js": "text/javascript; charset=utf-8",
+    "gpu-math.js": "text/javascript; charset=utf-8",
     "range-control.js": "text/javascript; charset=utf-8",
     "rectangle-tool.js": "text/javascript; charset=utf-8",
     "scrub-number.js": "text/javascript; charset=utf-8",

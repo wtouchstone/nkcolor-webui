@@ -2,6 +2,8 @@
 
 // The shared WebAssembly loader (native-math.js). A test may load it first.
 if(typeof importScripts==='function'&&!globalThis.NkcolorNativeMath)importScripts('/static/native-math.js');
+// The GPU first image is optional: without gpu-math.js the worker renders exactly only.
+if(typeof importScripts==='function'&&!globalThis.NkcolorGpuMath){try{importScripts('/static/gpu-math.js')}catch{}}
 
 const f32=Math.fround;
 const FS16=65535;
@@ -566,6 +568,30 @@ function nativeModule(){return nativeState?.module||null}
 
 function nativeStatus(){return{implementation:nativeState?.implementation||'javascript',mismatch:nativeState?.mismatch||null,error:nativeState?.error||null,checkMs:nativeState?.checkMs??null}}
 
+// The fast GPU image of a render (gpu-math.js), sent before the exact one
+// (user direction, 2026-11-03). Null when there is no GPU or it failed.
+let precalGpuPromise=null;
+function precalGpu(){
+  if(!globalThis.NkcolorGpuMath)return Promise.resolve(null);
+  if(!precalGpuPromise)precalGpuPromise=globalThis.NkcolorGpuMath.createPrecalRenderer().catch(()=>null);
+  return precalGpuPromise;
+}
+
+async function postGpuPreview(job,source,model,settings,context){
+  const gpu=await precalGpu();
+  if(!gpu)return false;
+  const cml4=settings.cms?cml4ByProfile.get(context.profile):null;
+  if(settings.cms&&!cml4)return false;
+  try{
+    const rgba=await gpu.render({pixels:source.pixels,nativeBits:source.nativeBits,capturedExposures:source.capturedExposures,selectedExposures:model.selectedExposures,
+      finalReference:model.finalReference,span:context.span,settings,tables:model.renderedTables,cml4,codesGiven:false,
+      identity:isIdentity(settings.curves,settings.matrix),curveSlopes,curveIsIdentity});
+    if(!rgba)return false;
+    self.postMessage({job,progress:true,width:source.width,height:source.height,rgba:rgba.buffer},[rgba.buffer]);
+    return true;
+  }catch{precalGpuPromise=null;return false}
+}
+
 async function gpuState(){
   if(gpuStatePromise)return gpuStatePromise;
   gpuStatePromise=(async()=>{
@@ -690,6 +716,7 @@ async function handle(data){
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
     const settings={curves:data.curves,matrix:data.matrix,densityBounds:data.densityBounds,analysisRect:data.analysisRect,cms:Boolean(data.cms)};
     const buildStarted=performance.now(),model=buildModel(frame,settings),modelMs=performance.now()-buildStarted;
+    if(data.progressive&&!(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===frame.context))await postGpuPreview(data.job,source,model,settings,frame.context);
     const renderStarted=performance.now(),useGpu=!settings.cms&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rendered=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context,Boolean(data.returnCodes)),rgba=rendered.rgba||rendered,renderMs=performance.now()-renderStarted;
     const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs,renderMs,pixelMath:nativeStatus().implementation};
     const transfer=[rgba.buffer];

@@ -46,7 +46,7 @@ CHROME = Path(os.environ.get("NKCOLOR_WEBGPU_CHROME") or (PLAYWRIGHT_CHROMIUM[0]
 DEFAULT_CAPTURE = ROOT.parent / "nkcolor" / "captures" / "complete-20260902"
 DEFAULT_OUT = ROOT.parent / "artifacts" / "webgpu-candidates"
 
-SCRIPTS = ["curve-editor.js", "hue-curve.js", "features/edit-pixels.js", "native-math.js", "precal-worker.js"]
+SCRIPTS = ["curve-editor.js", "hue-curve.js", "features/edit-pixels.js", "native-math.js", "gpu-math.js", "precal-worker.js"]
 
 CURVES = {"red": [[0, 0], [0.42, 0.47], [1, 1]], "green": [[0, 0], [0.58, 0.54], [1, 1]], "blue": [[0, 0], [1, 1]]}
 MATRIX = [[1, 0.04, -0.02], [-0.01, 1, 0.03], [0.02, -0.03, 1]]
@@ -193,16 +193,15 @@ RUNNER = r"""
   const colour = {...JSON.parse(JSON.stringify(tone)), luminance: 0.05, saturation: 0.25, vibrance: 0.2, hue: 0.02,
     hsl: {red: [0.2, -0.1, 0.1], blue: [-0.3, 0.2, -0.2], green: [0.1, 0.15, 0]},
     lch: {lightness: [[0, 0], [0.5, 0.55], [1, 1]], chroma: [[0, 0], [0.4, 0.46], [1, 1]], hue: [[0.1, 0.12, 0.15], [0.6, -0.1, 0.2]], hue_offset: 0.03}};
-  const {device, adapter} = await candidates.gpuDevice();
-  report.adapter = adapter;
-  const workerApi = {nativeModule, renderPixels, clearCodes: () => { lastCorrectedCodes = null; }, curveSlopes, curveIsIdentity};
-  const results = [];
-  results.push(await candidates.editTone(device, editNative, math, base, tone));
-  results.push(await candidates.colourControls(device, editNative, math, reference, base, colour, helpers));
-  results.push(await candidates.cml4(device, cml4, rendered.codes, model.renderedTables, tableLength, pixelCount,
-    () => renderCml4Wasm(rendered.codes, model.renderedTables, tableLength, cml4, pixelCount),
-    () => renderCml4(rendered.codes, model.renderedTables, tableLength, cml4, pixelCount)));
-  results.push(await candidates.precalCorrection(device, workerApi, source, model, settings, frame.context));
+  report.adapter = await candidates.adapterName();
+  const editRenderer = await NkcolorGpuMath.createEditRenderer({curveIsIdentity: curveIsIdentityOutput, hueCurveIsIdentity: NkcolorHueCurve.hueCurveIsIdentity, hslValues: NkcolorEditPixelsFeature.hslValues});
+  const precalRenderer = await NkcolorGpuMath.createPrecalRenderer();
+  if (!editRenderer || !precalRenderer) throw new Error('This browser has no WebGPU device.');
+  const workerApi = {renderPixels, clearCodes: () => { lastCorrectedCodes = null; }, curveSlopes, curveIsIdentity, isIdentity, renderCml4, renderCml4Wasm};
+  const results = [
+    ...await candidates.edit(editRenderer, math, base, tone, colour),
+    ...await candidates.precal(precalRenderer, workerApi, source, model, settings, frame.context, cml4),
+  ];
   report.width = source.width; report.height = source.height;
   report.sheet = sheet(results, source.width, source.height);
   report.candidates = results.map(({expected, found, ...rest}) => rest);
@@ -317,6 +316,7 @@ def main():
         profile = Path(temporary) / "profile"
         process, page = chrome_page(profile)
         try:
+            page.socket.settimeout(600)
             page.call("Page.enable")
             page.call("Page.navigate", {"url": f"http://127.0.0.1:{server.server_address[1]}/index.html"})
             deadline = time.monotonic() + 15
@@ -330,7 +330,10 @@ def main():
                 page.call("Browser.close")
             except Exception:
                 pass
-            process.wait(timeout=10)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
             server.shutdown()
     save(report, args.out)
     print(json.dumps(report, indent=2))

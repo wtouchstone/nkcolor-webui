@@ -95,7 +95,13 @@ const apiClient=new ApiClient({onWork:renderWorkActivity,onPerformance:recordPer
 const thumbnailLoadLimit=Math.max(2,Math.min(6,Number(navigator.hardwareConcurrency)||4));
 const thumbnailPipeline=new ThumbnailPipeline({components:{ImageThumbnail,ThumbnailBlobLoader,ObjectUrlStore},concurrency:thumbnailLoadLimit,maxEntries:Number.MAX_SAFE_INTEGER,maxBytes:Number.MAX_SAFE_INTEGER,loadBlob:async(url,{signal})=>(await apiClient.request(url,undefined,{signal})).blob()});
 let forceClientProcessing=false;try{forceClientProcessing=localStorage.getItem('nkcolor-force-client-processing')==='1'}catch{}
-const precalibrationClientRenderer=new PrecalibrationClientRenderer({components:{WorkerPool},workerCount:thumbnailLoadLimit,createWorker:()=>new Worker('/static/precal-worker.js'),request:api,serializers:{source:apiModels.serializeClientPrecalSourceRequest,model:apiModels.serializeClientPrecalModelRequest,capture:apiModels.serializeCaptureIdRequest,reference:apiModels.serializeClientPrecalReferenceRequest},cleanGeometry,defaultOutput:editDefaults().output,factories:{createCanvas:()=>document.createElement('canvas'),createImageData:(data,width,height)=>new ImageData(data,width,height)},storage:localStorage,clientBuild,status:value=>{$('clientProcessingStatus').textContent=value},report:rows=>globalThis.NkcolorPreferencesFeature.renderPerformanceReadout($('clientProcessingReadout'),rows),forceClient:forceClientProcessing});
+// Client hardware acceleration: a fast WebGPU image first, then the exact
+// WebAssembly image (user direction, 2026-11-03). On by default; off and
+// unavailable when this browser has no WebGPU.
+let hardwareAcceleration=true;try{hardwareAcceleration=localStorage.getItem('nkcolor-hardware-acceleration')!=='0'}catch{}
+let hardwareAccelerationSupported=null;
+const hardwareAccelerationOn=()=>hardwareAcceleration&&hardwareAccelerationSupported!==false;
+const precalibrationClientRenderer=new PrecalibrationClientRenderer({components:{WorkerPool},workerCount:thumbnailLoadLimit,createWorker:()=>new Worker('/static/precal-worker.js'),request:api,serializers:{source:apiModels.serializeClientPrecalSourceRequest,model:apiModels.serializeClientPrecalModelRequest,capture:apiModels.serializeCaptureIdRequest,reference:apiModels.serializeClientPrecalReferenceRequest},cleanGeometry,defaultOutput:editDefaults().output,factories:{createCanvas:()=>document.createElement('canvas'),createImageData:(data,width,height)=>new ImageData(data,width,height)},storage:localStorage,clientBuild,status:value=>{$('clientProcessingStatus').textContent=value},report:rows=>globalThis.NkcolorPreferencesFeature.renderPerformanceReadout($('clientProcessingReadout'),rows),forceClient:forceClientProcessing,hardwareAcceleration:hardwareAccelerationOn});
 function loadThumbnail(image,url){return thumbnailPipeline.load(image,url)}
 function releaseThumbnail(image){thumbnailPipeline.release(image)}
 function clientPrecalEdit(item){const saved=savedEditState.complete(savedEditState.read(savedEditState.keyFor(item)));return{...saved,curves:JSON.parse(JSON.stringify(state.curves)),matrix:JSON.parse(JSON.stringify(state.matrix)),light:state.light||'tungsten',density_bounds:precalibrationFeature?.densityBounds||null}}
@@ -287,6 +293,19 @@ const hotkeysFeature=new HotkeysFeature({
   ],
 });
 hotkeysFeature.bind();
+const hardwareAccelerationControl=$('hardwareAcceleration');
+hardwareAccelerationControl.checked=hardwareAcceleration;
+globalThis.NkcolorGpuMath.supported().then(supported=>{
+  hardwareAccelerationSupported=supported;
+  if(supported)return;
+  hardwareAccelerationControl.checked=false;hardwareAccelerationControl.disabled=true;
+  hardwareAccelerationControl.closest('label').title=hardwareAccelerationControl.title=hardwareAccelerationControl.dataset.unsupported;
+});
+hardwareAccelerationControl.addEventListener('change',()=>{
+  hardwareAcceleration=hardwareAccelerationControl.checked;
+  try{localStorage.setItem('nkcolor-hardware-acceleration',hardwareAcceleration?'1':'0')}catch{}
+  editPixelsFeature?.queueLive();
+});
 const forceClientProcessingControl=$('forceClientProcessing');
 forceClientProcessingControl.checked=forceClientProcessing;
 forceClientProcessingControl.addEventListener('change',()=>{
@@ -309,9 +328,10 @@ async function refreshClientEditorBase(original=false){
   const edit=editPayload('display',original);
   if(!precalibrationClientRenderer.editorEligible(item,edit))return false;
   try{
-    const result=await precalibrationClientRenderer.renderEditor(item,edit);
+    const key=editPixelsFeature.baseKeyFor(edit,original);
+    const result=await precalibrationClientRenderer.renderEditor(item,edit,{onPreview:preview=>{if(item.id!==activeCapture())return;editPixelsFeature.acceptClientBase(preview,key);editPixelsFeature.renderLive()}});
     if(!result||result.serverFallback)return false;
-    editPixelsFeature.acceptClientBase(result,editPixelsFeature.baseKeyFor(edit,original));
+    editPixelsFeature.acceptClientBase(result,key);
     editPixelsFeature.renderLive();
     $('emptyPreview').style.display='none';
     $('viewLabel').textContent=original?'Original Nikon output':'Edited Nikon output';
@@ -439,12 +459,24 @@ editRenderFeature=new EditRenderFeature({
 
 function evaluate(points,x){return evaluateCurve(points,x)}
 function curveFunctionsEqual(first,second){return sharedCurveFunctionsEqual(first,second)}
+// The Edit GPU renderer: built on first use; null until it is ready, when
+// acceleration is off, or after a GPU failure.
+let editGpu=null,editGpuLoading=null;
+function editGpuRender(pixels,luts,offsets,output){
+  if(!hardwareAccelerationOn()||hardwareAccelerationSupported!==true)return null;
+  if(!editGpu){
+    editGpuLoading||=globalThis.NkcolorGpuMath.createEditRenderer({curveIsIdentity,hueCurveIsIdentity,hslValues:globalThis.NkcolorEditPixelsFeature.hslValues})
+      .then(renderer=>{editGpu=renderer}).catch(error=>{hardwareAccelerationSupported=false;console.warn(`Hardware acceleration is off: ${error?.message||error}`)});
+    return null;
+  }
+  return editGpu.render(pixels,luts,offsets,output).catch(error=>{editGpu=null;editGpuLoading=null;console.warn(`GPU frame failed: ${error?.message||error}`);return null});
+}
 const editPixelMath=createPixelMath({evaluate,curveIsIdentity,hueCurveIsIdentity});
 editPixelsFeature=new EditPixelsFeature({
   elements:{liveCanvas:$('livePreview'),liveContainer:$('imageFrame')},
   objectUrls,
   curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
-  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async payload=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload);return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance},
+  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview});return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,gpuRender:editGpuRender},
 });
 editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
 // The Edit pixel math in WebAssembly (user direction, 2026-11-03). It loads

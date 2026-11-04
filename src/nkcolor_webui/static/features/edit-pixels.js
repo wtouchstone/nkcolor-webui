@@ -466,6 +466,9 @@
         setToneProbe: optionalFunction(services.setToneProbe, 'setToneProbe'),
         setDensityProbe: optionalFunction(services.setDensityProbe, 'setDensityProbe'),
         recordTiming: optionalFunction(services.recordTiming, 'recordTiming'),
+        // A fast GPU image of the live edit, or null when there is none
+        // (user direction, 2026-11-03). The exact image replaces it.
+        gpuRender: optionalFunction(services.gpuRender, 'gpuRender', () => null),
         now: optionalFunction(
           services.now,
           'now',
@@ -479,6 +482,10 @@
       });
       this.math = createPixelMath(options.curves || {});
       this.liveLimit = Math.max(1, Number(options.liveLimit) || 1200);
+      // The exact image follows a GPU image when the edits pause this long.
+      this.settleMs = Math.max(0, Number(options.settleMs ?? 120));
+      this._liveGeneration = 0;
+      this._exactTimer = null;
       this.histogramLimit = Math.max(1, Number(options.histogramLimit) || 512);
       this.basePixels = null;
       this.liveImageData = null;
@@ -555,7 +562,14 @@
       const generation = ++this._baseGeneration;
       const promise = (async () => {
         const started = this.services.now();
-        const response = await this._requestBase(payload);
+        // A fast GPU image of the base may arrive first; the exact base
+        // replaces it below.
+        const onPreview = preview => {
+          if (this.disposed || generation !== this._baseGeneration || !preview?.rgba) return;
+          this.acceptClientBase(preview, key);
+          this.renderLive();
+        };
+        const response = await this._requestBase(payload, {onPreview});
         if (response?.clientPixels) {
           if (this.disposed || generation !== this._baseGeneration) return false;
           this.acceptClientBase(response.clientPixels, key);
@@ -670,8 +684,58 @@
       return true;
     }
 
+    // The live image. With a GPU, its fast image shows first and the exact
+    // image replaces it when the edits pause; without one, the exact image
+    // shows at once.
     renderLive() {
-      this.livePending=false;if(this.disposed||!this.basePixels||!this.liveImageData)return false;const started=this.services.now(),canvas=this.liveCanvas,context=canvas.getContext('2d'),output=this.services.output(),luts=this.math.outputLuts(output);this.math.editPixels(this.basePixels,this.liveImageData.data,luts,this.math.gradingOffsets(output),output);context.putImageData(this.liveImageData,0,0);this.liveContainer?.classList.add('live');this.queueHistograms();this.services.recordTiming('live color frame',this.services.now()-started,this.liveImageData.data.length);return true;
+      this.livePending = false;
+      if (this.disposed || !this.basePixels || !this.liveImageData) return false;
+      const generation = ++this._liveGeneration;
+      const started = this.services.now(), output = this.services.output(), base = this.basePixels, imageData = this.liveImageData;
+      const luts = this.math.outputLuts(output), offsets = this.math.gradingOffsets(output);
+      const pending = this.services.gpuRender(base, luts, offsets, output);
+      if (!pending) {
+        this._clearExactTimer();
+        return this._renderExact(started);
+      }
+      Promise.resolve(pending).then(rgba => {
+        if (this.disposed || generation !== this._liveGeneration) return;
+        if (rgba && base === this.basePixels && imageData === this.liveImageData && rgba.length === imageData.data.length) {
+          imageData.data.set(rgba);
+          this.liveCanvas.getContext('2d').putImageData(imageData, 0, 0);
+          this.liveContainer?.classList.add('live');
+          this.services.recordTiming('live color frame GPU', this.services.now() - started, imageData.data.length);
+        }
+        this._scheduleExact(generation);
+      }, () => {
+        if (!this.disposed && generation === this._liveGeneration) this._scheduleExact(generation);
+      });
+      this.queueHistograms();
+      return true;
+    }
+
+    _renderExact(started = this.services.now()) {
+      if (this.disposed || !this.basePixels || !this.liveImageData) return false;
+      const output = this.services.output(), luts = this.math.outputLuts(output);
+      this.math.editPixels(this.basePixels, this.liveImageData.data, luts, this.math.gradingOffsets(output), output);
+      this.liveCanvas.getContext('2d').putImageData(this.liveImageData, 0, 0);
+      this.liveContainer?.classList.add('live');
+      this.queueHistograms();
+      this.services.recordTiming('live color frame', this.services.now() - started, this.liveImageData.data.length);
+      return true;
+    }
+
+    _scheduleExact(generation) {
+      this._clearExactTimer();
+      this._exactTimer = root.setTimeout(() => {
+        this._exactTimer = null;
+        if (!this.disposed && generation === this._liveGeneration) this._renderExact();
+      }, this.settleMs);
+    }
+
+    _clearExactTimer() {
+      if (this._exactTimer !== null) root.clearTimeout(this._exactTimer);
+      this._exactTimer = null;
     }
 
     queueLive() {
@@ -794,6 +858,8 @@
       this.liveImageData = null;
       this.livePending = false;
       this.histogramPending = false;
+      this._liveGeneration += 1;
+      this._clearExactTimer();
       this.liveCanvas.width = 0;
       this.liveCanvas.height = 0;
       this.liveContainer?.classList.remove('live');

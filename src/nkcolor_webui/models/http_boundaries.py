@@ -64,6 +64,7 @@ STATIC_ASSETS = (
     "precal-worker.js",
     "nkcolor-native.wasm",
     "native-math.js",
+    "gpu-math.js",
     "range-control.js",
     "rectangle-tool.js",
     "scrub-number.js",

@@ -1458,24 +1458,30 @@
         && request.generation === this.generation
         && image.isConnected
       );
+      // A fast GPU image may come first; the exact image replaces it.
+      let shown = null;
+      const show = value => {
+        if (!current()) return;
+        const resolved = this._clientSource(value, image);
+        if (!current()) {
+          this._releaseResolvedClientUrl(image, resolved);
+          return;
+        }
+        image.dataset.clientPrecalSource = resolved.source;
+        image.dataset.clientPrecalOwned = resolved.owned ? '1' : '0';
+        image.src = resolved.source;
+        if (shown) this._releaseResolvedClientUrl(image, shown);
+        shown = resolved;
+        if (resolved.key) this._clientUrlKeys.set(image, resolved.key);
+      };
       request.cancelVisibility = this._whenVisible(image, () => {
         request.cancelVisibility = null;
         Promise.resolve(this.services.renderClientThumbnail(
           item.sourceItem,
           item.clientEdit,
           item.clientGeneration,
-          {signal: abort?.signal},
-        )).then(value => {
-          if (!current()) return;
-          const resolved = this._clientSource(value, image);
-          if (!current()) {
-            this._releaseResolvedClientUrl(image, resolved);
-            return;
-          }
-          image.dataset.clientPrecalSource = resolved.source;
-          image.dataset.clientPrecalOwned = resolved.owned ? '1' : '0';
-          image.src = resolved.source;
-        }).catch(error => {
+          {signal: abort?.signal, onPreview: show},
+        )).then(show).catch(error => {
           if (!current()) return;
           this.services.onError(error, 'client-thumbnail');
           this._loadThumbnail(image, item.serverSource);

@@ -84,6 +84,11 @@
       this._status = typeof options.status === 'function' ? options.status : () => {};
       this._report = typeof options.report === 'function' ? options.report : () => {};
       this._forceClient = Boolean(options.forceClient);
+      // Client hardware acceleration (a function, so a preference change
+      // applies to the next render).
+      this._hardwareAcceleration = typeof options.hardwareAcceleration === 'function'
+        ? options.hardwareAcceleration
+        : () => options.hardwareAcceleration !== false;
       this._sourceCache = new Map();
       this._sourceTimings = new Map();
       this._contextCache = new Map();
@@ -270,6 +275,11 @@
         applyGeometry: true,
         area: 'precal',
         serverSource: options.serverSource,
+        onPreview: typeof options.onPreview === 'function' ? preview => {
+          this._thumbnailBlob(preview.rgba, preview.width, preview.height, 480).then(blob => {
+            if (blob) options.onPreview(blob);
+          }, () => {});
+        } : null,
       });
       const blob = await this._thumbnailBlob(result.rgba, result.width, result.height, 480);
       if (!blob) throw new Error('The client preview could not be encoded.');
@@ -297,6 +307,9 @@
           quality,
           applyGeometry: false,
           area: 'editor',
+          onPreview: typeof options.onPreview === 'function' && this.decisionFor('editor', Boolean(edit.cms)) === 'client'
+            ? options.onPreview
+            : null,
         });
       } catch (error) {
         if (error?.name === 'AbortError') throw error;
@@ -452,7 +465,7 @@
         return this._measureBuilder(item, edit, prepared, options.signal, serverResult, decisionArea);
       }
       if (this._effectiveDecision(decisionArea) === 'client') {
-        return this._runLocal(item.id, prepared.sourceKey, edit, options.signal);
+        return this._runLocal(item.id, prepared.sourceKey, edit, options.signal, false, options.onPreview || null);
       }
       return this._runServerModel(item, edit, prepared.sourceKey, options.signal);
     }
@@ -549,7 +562,13 @@
       this._showDecision('reference failed');
     }
 
-    _runLocal(captureKey, sourceKey, edit, signal, returnTables = false) {
+    _backend() {
+      const backend = this._environment?.backend || 'cpu';
+      return backend === 'gpu' && !this._hardwareAcceleration() ? 'cpu' : backend;
+    }
+
+    _runLocal(captureKey, sourceKey, edit, signal, returnTables = false, onPreview = null) {
+      const progressive = Boolean(onPreview) && this._hardwareAcceleration();
       return this._workerPool().run({
         action: 'render',
         captureKey,
@@ -560,8 +579,9 @@
         analysisRect: edit.analysis_rect || null,
         cms: Boolean(edit.cms),
         returnTables,
-        backend: this._environment?.backend || 'cpu',
-      }, {affinity: this._affinity(captureKey), signal});
+        progressive,
+        backend: this._backend(),
+      }, {affinity: this._affinity(captureKey), signal, onProgress: progressive ? onPreview : null});
     }
 
     async _runServerModel(item, edit, sourceKey, signal, suppliedResponse = null, suppliedBuffer = null) {
@@ -582,7 +602,7 @@
         matrix: edit.matrix,
         densityBounds: JSON.parse(response.headers.get('X-Nkcolor-Density-Bounds') || 'null'),
         cms: Boolean(edit.cms),
-        backend: this._environment?.backend || 'cpu',
+        backend: this._backend(),
       }, {
         affinity: this._affinity(item.id),
         transfer: [tableBuffer],

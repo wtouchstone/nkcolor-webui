@@ -344,3 +344,23 @@ def test_worker_pool_close_rejects_work_and_removes_abort_listeners():
         "closed": True,
         "listeners": [0, 0],
     }
+
+
+def test_worker_pool_passes_progress_messages_and_keeps_the_job_running():
+    """2026-11-03: a worker sends a fast GPU image first, then the exact one."""
+    result = run_javascript(
+        """(async()=>{
+          const pool=new WorkerPool({size:1,createWorker});
+          const progress=[];
+          const done=pool.run({name:'render'},{onProgress:value=>progress.push(value.rgba)});
+          const job=workers[0].sent[0].data.job;
+          workers[0].reply({job,progress:true,rgba:'gpu'});
+          const activeAfterProgress=pool.active;
+          workers[0].reply({job,rgba:'exact'});
+          const value={progress,final:(await done).rgba,activeAfterProgress,active:pool.active};
+          pool.close();return value;
+        })()""",
+        WORKER_SETUP,
+    )
+
+    assert result["value"] == {"progress": ["gpu"], "final": "exact", "activeAfterProgress": 1, "active": 0}
