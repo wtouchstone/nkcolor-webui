@@ -309,7 +309,7 @@ def test_browser_selects_exact_faster_cml4_implementation(browser):
           const results=[];
           for(const [name,bits] of [['ls5000',14],['ls8000',16]]){
             const [assetsResponse,wasmResponse]=await Promise.all([
-              fetch(`/test/cml4-${name}.bin`),fetch('/static/cml4.wasm'),
+              fetch(`/test/cml4-${name}.bin`),fetch('/static/nkcolor-native.wasm'),
             ]);
             const [assetsBuffer,wasmBuffer]=await Promise.all([
               assetsResponse.arrayBuffer(),wasmResponse.arrayBuffer(),

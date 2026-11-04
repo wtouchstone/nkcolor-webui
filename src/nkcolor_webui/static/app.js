@@ -447,6 +447,22 @@ editPixelsFeature=new EditPixelsFeature({
   services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async payload=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload);return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance},
 });
 editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
+// The Edit pixel math in WebAssembly (user direction, 2026-11-03). It loads
+// on the first live render of a real image, not at start-up, and runs only
+// after it matches the JavaScript reference on test settings. Set
+// localStorage nkcolor-pixel-math to "javascript" to keep the reference.
+const editMathStatus={implementation:'javascript',mismatch:null,error:null};globalThis.nkcolorEditMath=editMathStatus;
+const referenceEditMath=editPixelsFeature.math;let editMathLoading=null;
+async function loadNativeEditMath(){let forced=false;try{forced=localStorage.getItem('nkcolor-pixel-math')==='javascript'}catch{}if(forced){editMathStatus.error='kept by nkcolor-pixel-math';return}
+  const math=globalThis.NkcolorNativeMath,native=await math.load(),candidate=math.createPixelMath(native,referenceEditMath,{curveIsIdentity,hueCurveIsIdentity,hslValues:globalThis.NkcolorEditPixelsFeature.hslValues});
+  const mismatch=await math.checkPixelMath(candidate,createPixelMath({evaluate,curveIsIdentity,hueCurveIsIdentity}),editDefaults().output);
+  if(mismatch){editMathStatus.mismatch=mismatch;console.warn(`Edit pixel math stays in JavaScript: WebAssembly differs at ${mismatch}.`);return}
+  editPixelsFeature.math=candidate;editMathStatus.implementation='wasm';
+}
+editPixelsFeature.math=Object.freeze({...referenceEditMath,editPixels(source,...rest){
+  if(!editMathLoading&&source.length>=4096)editMathLoading=loadNativeEditMath().catch(error=>{editMathStatus.error=error?.message||String(error);console.warn(`Edit pixel math stays in JavaScript: ${editMathStatus.error}`)});
+  return referenceEditMath.editPixels(source,...rest);
+}});
 const hslFeature=new NkcolorEditHslFeature.HslFeature({elements:{parts:$('hslParts')},services:{readOutput:()=>state.output,syncControls:()=>editColorFeature?.sync()}});
 const outputSliders=[['brightness','brightness'],['contrast','contrast'],['balanceRed','balance',0],['balanceGreen','balance',1],['balanceBlue','balance',2],['temperature','temperature'],['luminance','luminance'],['saturation','saturation'],['vibrance','vibrance'],['hue','hue']].map(([id,key,index])=>({input:$(id),output:$(`${id}Value`),read:()=>100*(index===undefined?state.output[key]:state.output[key][index]),write:value=>{if(index===undefined)state.output[key]=value/100;else state.output[key][index]=value/100}})).concat([...document.querySelectorAll('.hsl-color-slider')].map(input=>({input,output:$(`${input.id}Value`),read:()=>hslFeature.read(input.dataset.hslColor),write:value=>hslFeature.write(input.dataset.hslColor,value)})));
 editColorFeature=new EditColorFeature({
@@ -454,7 +470,7 @@ editColorFeature=new EditColorFeature({
   state,
   components:{CurveEditor,HistogramView,RangeControl,ScrubNumber},
   curves:{evaluate,toneValue:editPixelMath.toneCurveValue,toneMidpoint:editPixelMath.toneMidpointInput,toneGamma:editPixelMath.toneGammaForMidpoint,hueShift:editPixelMath.hueCurveShift,hueColor:globalThis.NkcolorHueCurve.backgroundColor,equal:curveFunctionsEqual,identity,hueIdentity},
-  pixels:{analyze:pixels=>editPixelMath.analyze(pixels,state.output)},
+  pixels:{analyze:pixels=>editPixelsFeature.math.analyze(pixels,state.output)},
   readCropPixels:()=>editPixelsFeature.cropPixels(),
   lifecycle:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,queueLive:()=>editPixelsFeature.queueLive(),loadSettledPreview:loadSettledEditorPreview,queueHistograms:()=>editPixelsFeature.queueHistograms(),markNikonRebuild:()=>editWorkspace?.markNikonRebuild(),reload:()=>location.reload()},
   exact:{available:()=>editWorkspace?.exactNikonAvailable||false},

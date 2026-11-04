@@ -683,7 +683,7 @@
       if (!loading) {
         loading = (async () => {
           if (!this._cml4Wasm) {
-            this._cml4Wasm = this._request('/static/cml4.wasm').then(response => response.arrayBuffer());
+            this._cml4Wasm = this._request('/static/nkcolor-native.wasm').then(response => response.arrayBuffer());
             this._cml4Wasm.catch(() => { this._cml4Wasm = null; });
           }
           const [response, wasmBuffer] = await Promise.all([

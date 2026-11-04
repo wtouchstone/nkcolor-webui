@@ -1,3 +1,13 @@
+//! The browser's pixel math in WebAssembly (2026-11-03): Nikon's CML4
+//! colour step, the Edit tab's display edits (`edit`) and the
+//! pre-calibration worker's pixel steps (`precal`). Each port gives the same
+//! bytes as its JavaScript reference; the page checks that before it uses
+//! the module.
+
+mod edit;
+mod js;
+mod precal;
+
 use std::slice;
 
 const LUT_LENGTH: usize = 65_536;
@@ -200,4 +210,131 @@ pub unsafe extern "C" fn render_cml4_rgba(
         output[destination + 3] = 255;
     }
     0
+}
+
+// ------------------------------------------------------------ Edit exports
+
+unsafe fn view<'a, T>(pointer: *const T, length: usize) -> &'a [T] {
+    if length == 0 { &[] } else { unsafe { slice::from_raw_parts(pointer, length) } }
+}
+
+unsafe fn view_mut<'a, T>(pointer: *mut T, length: usize) -> &'a mut [T] {
+    if length == 0 { &mut [] } else { unsafe { slice::from_raw_parts_mut(pointer, length) } }
+}
+
+/// `outputLuts`: 3 by 256 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_output_luts(params: *const f64, length: usize, out: *mut u8) {
+    unsafe { edit::output_luts(view(params, length), view_mut(out, 768)) }
+}
+
+/// `gradingOffsets`: 3 by 256 float32 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_grading_offsets(params: *const f64, out: *mut f32) {
+    unsafe { edit::grading_offsets(view(params, 6), view_mut(out, 768)) }
+}
+
+/// `editPixels` over `bytes` RGBA bytes. `histograms` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_pixels(
+    source: *const u8,
+    target: *mut u8,
+    bytes: usize,
+    luts: *const u8,
+    offsets: *const f32,
+    controls: *const f64,
+    controls_length: usize,
+    histograms: *mut u32,
+) {
+    unsafe {
+        let histograms = if histograms.is_null() { None } else { Some(view_mut(histograms, 1024)) };
+        edit::edit_pixels(
+            view(source, bytes),
+            view_mut(target, bytes),
+            view(luts, 768),
+            view(offsets, 768),
+            view(controls, controls_length),
+            histograms,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_rgb_histograms(pixels: *const u8, bytes: usize, counts: *mut u32) {
+    unsafe { edit::rgb_histograms(view(pixels, bytes), view_mut(counts, 1024)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_lch_histograms(pixels: *const u8, bytes: usize, counts: *mut u32) {
+    unsafe { edit::lch_histograms(view(pixels, bytes), view_mut(counts, 768)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_clipping(pixels: *const u8, bytes: usize, out: *mut u32) {
+    unsafe { edit::clipping(view(pixels, bytes), view_mut(out, 9)) }
+}
+
+// --------------------------------------------------- pre-calibration exports
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_source_codes(
+    pixels: *const u16,
+    values: usize,
+    source_scale: f32,
+    red: f32,
+    green: f32,
+    blue: f32,
+    native_max: u32,
+    out: *mut u16,
+) {
+    unsafe { precal::source_codes(view(pixels, values), source_scale, [red, green, blue], native_max, view_mut(out, values)) }
+}
+
+/// `correctCodes`, in place.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_correct_codes(codes: *mut u16, values: usize, params: *const f64, length: usize) {
+    unsafe { precal::Correction::new(view(params, length)).apply(view_mut(codes, values)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_table_rgba(codes: *const u16, pixel_count: usize, tables: *const u16, table_length: usize, out: *mut u8) {
+    unsafe { precal::table_rgba(view(codes, pixel_count * 3), view(tables, table_length * 3), table_length, view_mut(out, pixel_count * 4)) }
+}
+
+/// `analyzePrescan`: 12 values (low, high, balanced low, balanced high).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_analyze_prescan(
+    pixels: *const u16,
+    width: usize,
+    height: usize,
+    row0: usize,
+    column0: usize,
+    row1: usize,
+    column1: usize,
+    variant: u32,
+    red: f64,
+    green: f64,
+    blue: f64,
+    out: *mut f64,
+) {
+    unsafe {
+        precal::analyze_prescan(
+            view(pixels, width * height * 3),
+            width,
+            [row0, column0, row1, column1],
+            variant,
+            [red, green, blue],
+            view_mut(out, 12),
+        )
+    }
+}
+
+/// `buildRenderedTables`: 3 tables of 2^bits entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_rendered_tables(params: *const f64, length: usize, fixed: *const u16, gamma: *const u16, out: *mut u16) {
+    unsafe {
+        let params = view(params, length);
+        let entries = 3usize << (params[0] as u32);
+        precal::rendered_tables(params, view(fixed, 65536), view(gamma, 65536), view_mut(out, entries))
+    }
 }

@@ -1,5 +1,8 @@
 'use strict';
 
+// The shared WebAssembly loader (native-math.js). A test may load it first.
+if(typeof importScripts==='function'&&!globalThis.NkcolorNativeMath)importScripts('/static/native-math.js');
+
 const f32=Math.fround;
 const FS16=65535;
 const DENSITIES=[.316,.737,.886];
@@ -232,10 +235,11 @@ function buildModel(frame,settings){
   if(frame.model?.key===cacheKey)return frame.model.value;
   const assets=assetsByProfile.get(frame.context.profile);
   if(!assets)throw new Error(`Client Nikon assets are not loaded for ${frame.context.profile}.`);
-  const corrected=correctCodes(frame.context.pixels,settings,frame.context.reference,frame.context.span,16);
-  const ranges=analyzePrescan(corrected,frame.context,normalizedRectangle(frame.context,settings.analysisRect));
+  const native=nativeModule(),rect=normalizedRectangle(frame.context,settings.analysisRect);
+  const corrected=native?correctCodesNative(native,frame.context.pixels,settings,frame.context.reference,frame.context.span,16):correctCodes(frame.context.pixels,settings,frame.context.reference,frame.context.span,16);
+  const ranges=native?analyzePrescanNative(native,corrected,frame.context,rect):analyzePrescan(corrected,frame.context,rect);
   const parameters=deriveParameters(assets,frame.context,ranges);
-  const renderedTables=buildRenderedTables(assets,frame.context,parameters);
+  const renderedTables=native?buildRenderedTablesNative(native,assets,frame.context,parameters):buildRenderedTables(assets,frame.context,parameters);
   const selectedExposures=parameters.finalExposures.map(f32);
   const finalReference=frame.context.reference.map((value,index)=>frame.context.exposureBits===64
     ?value-Math.log10(selectedExposures[index]/frame.context.meterExposures[index])
@@ -328,7 +332,7 @@ function wasmPointers(base,lengths){
 
 async function prepareCml4Wasm(cml4,wasmBuffer){
   if(!wasmBuffer||typeof WebAssembly!=='object')return null;
-  const instance=(await WebAssembly.instantiate(wasmBuffer,{})).instance;
+  const instance=(await WebAssembly.instantiate(wasmBuffer,mathImports())).instance;
   const api=instance.exports;
   if(!api.memory||typeof api.allocate!=='function'||typeof api.release!=='function'||typeof api.render_cml4_rgba!=='function')throw new Error('The browser CML4 module has an invalid interface.');
   const length=cml4.buffer.byteLength,pointer=api.allocate(length);
@@ -385,7 +389,10 @@ function renderPixels(source,model,settings,context,returnCodes=false){
   const nativeMax=(1<<source.nativeBits)-1,tableLength=nativeMax+1,sourceScale=f32(nativeMax/FS16);
   let codes;
   if(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===context)codes=lastCorrectedCodes.codes;
-  else{
+  else if(nativeModule()){
+    codes=sourceCodesNative(nativeModule(),source,model,settings,context);
+    lastCorrectedCodes={source,model,context,codes};
+  }else{
     const ratios=model.selectedExposures.map((value,index)=>f32(value/source.capturedExposures[index]));
     const sourceCodes=new Uint16Array(source.pixels.length);
     for(let offset=0;offset<source.pixels.length;offset+=3)for(let channel=0;channel<3;channel++){
@@ -397,6 +404,7 @@ function renderPixels(source,model,settings,context,returnCodes=false){
   }
   const tables=model.renderedTables,pixelCount=source.width*source.height,cml4=settings.cms?cml4ByProfile.get(context.profile):null;
   if(settings.cms&&!cml4)throw new Error(`Client CML4 assets are not loaded for ${context.profile}.`);
+  if(!cml4&&nativeModule()){const rgba=tableRgbaNative(nativeModule(),codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
   const rgba=cml4?(cml4.implementation==='wasm'?renderCml4Wasm(codes,tables,tableLength,cml4,pixelCount):renderCml4(codes,tables,tableLength,cml4,pixelCount)):new Uint8ClampedArray(pixelCount*4);
   if(!cml4)for(let pixel=0;pixel<pixelCount;pixel++){
     const input=pixel*3,output=pixel*4;
@@ -407,6 +415,156 @@ function renderPixels(source,model,settings,context,returnCodes=false){
   }
   return returnCodes?{rgba,codes}:rgba;
 }
+
+// ---------------------------------------------------------- WebAssembly
+// The pixel steps above, built from Rust (browser-native/src/precal.rs;
+// user direction, 2026-11-03). The worker uses them only after checkNative
+// finds the same bytes as the JavaScript on test inputs.
+
+function mathImports(){return{math:{sin:Math.sin,cos:Math.cos,atan2:Math.atan2,hypot:Math.hypot,pow:Math.pow,cbrt:Math.cbrt,log10:Math.log10}}}
+
+let nativeState=null,nativePromise=null;
+
+function correctionParameters(settings,reference,span,bits,precision64){
+  const bounds=settings.densityBounds,spans=span||[0,0,0];
+  const values=[bits,precision64?1:0,bounds?1:0,reference[0],reference[1],reference[2],spans[0],spans[1],spans[2]];
+  for(let channel=0;channel<3;channel++)values.push(bounds?bounds[channel][0]:0,bounds?bounds[channel][1]:0);
+  for(const row of settings.matrix)values.push(row[0],row[1],row[2]);
+  for(const name of ['red','green','blue']){const points=settings.curves[name];values.push(points.length);for(const point of points)values.push(point[0],point[1])}
+  return Float64Array.from(values);
+}
+
+function correctCodesNative(native,source,settings,reference,span,bits,output=null,precision64=false){
+  if(isIdentity(settings.curves,settings.matrix))return source;
+  const parameters=correctionParameters(settings,reference,span,bits,precision64),pointer=native.put('codes',source);
+  native.api.precal_correct_codes(pointer,source.length,native.put('correction',parameters),parameters.length);
+  const target=output||new Uint16Array(source.length);target.set(native.view(Uint16Array,pointer,source.length));return target;
+}
+
+function analyzePrescanNative(native,pixels,context,rect){
+  const pointer=native.put('meter',pixels,pixels),out=native.block('ranges',96).pointer,exposure=context.analyzerExposure;
+  native.api.precal_analyze_prescan(pointer,context.width,context.height,rect[0],rect[1],rect[2],rect[3],context.variant===1?1:0,exposure[0],exposure[1],exposure[2],out);
+  const values=native.view(Float64Array,out,12).slice();
+  return{low:values.slice(0,3),high:values.slice(3,6),balancedLow:values.slice(6,9),balancedHigh:values.slice(9,12)};
+}
+
+function buildRenderedTablesNative(native,assets,context,parameters){
+  if(assets.fixed.length<65536||assets.gamma.length<65536)return buildRenderedTables(assets,context,parameters);
+  const values=[context.nativeBits,parameters.top,parameters.bottom,parameters.contrast];
+  for(let channel=0;channel<3;channel++)values.push(parameters.channelEnd[channel],parameters.channelMix[channel],parameters.densityAtTop[channel],parameters.highDensity[channel]);
+  for(const rows of [parameters.controlX,parameters.controlY])for(let channel=0;channel<3;channel++)for(let index=0;index<32;index++)values.push(rows[channel][index]);
+  const parameterValues=Float64Array.from(values),length=3<<context.nativeBits;
+  const fixed=native.put('fixed',assets.fixed,assets.fixed),gamma=native.put('gamma',assets.gamma,assets.gamma),out=native.block('rendered tables',length*2).pointer;
+  native.api.precal_rendered_tables(native.put('table parameters',parameterValues),parameterValues.length,fixed,gamma,out);
+  return native.view(Uint16Array,out,length).slice();
+}
+
+function tableRgbaNative(native,codes,tables,tableLength,pixelCount){
+  const codesPointer=native.put('table codes',codes,codes),tablesPointer=native.put('tables',tables,tables),out=native.block('rgba',pixelCount*4).pointer;
+  native.api.precal_table_rgba(codesPointer,pixelCount,tablesPointer,tableLength,out);
+  return new Uint8ClampedArray(native.view(Uint8Array,out,pixelCount*4));
+}
+
+function sourceCodesNative(native,source,model,settings,context){
+  const nativeMax=(1<<source.nativeBits)-1,sourceScale=f32(nativeMax/FS16),ratios=model.selectedExposures.map((value,index)=>f32(value/source.capturedExposures[index]));
+  const length=source.pixels.length,pointer=native.put('source pixels',source.pixels,source.pixels),codes=native.block('source codes',length*2).pointer;
+  native.api.precal_source_codes(pointer,length,sourceScale,ratios[0],ratios[1],ratios[2],nativeMax,codes);
+  if(!isIdentity(settings.curves,settings.matrix)){
+    const parameters=correctionParameters(settings,model.finalReference,context.span,source.nativeBits,context.exposureBits===64);
+    native.api.precal_correct_codes(codes,length,native.put('correction',parameters),parameters.length);
+  }
+  return native.view(Uint16Array,codes,length).slice();
+}
+
+// Test inputs for checkNative: a fixed pseudo-random sequence.
+function checkRandom(seed){let state=seed>>>0;return()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296}}
+
+function checkSettings(random,bounded,identityChannel){
+  const curve=count=>{const points=[[0,random()*.05]];for(let index=1;index<count-1;index++)points.push([index/(count-1)+(random()-.5)*.1,random()]);points.push([1,.95+random()*.05]);return points};
+  return{
+    curves:{red:curve(3),green:identityChannel?[[0,0],[1,1]]:curve(4),blue:curve(5)},
+    matrix:[[1+random()*.1,random()*.1-.05,random()*.06-.03],[random()*.04-.02,1,random()*.04-.02],[random()*.06-.03,random()*.1-.05,1+random()*.08]],
+    densityBounds:bounded?[[-.15-random()*.1,1.2+random()*.4],[-.2,1.25+random()*.3],[-.1,1.35]]:null,
+  };
+}
+
+function firstDifference(name,expected,found){
+  if(expected.length!==found.length)return`${name}: length`;
+  for(let index=0;index<expected.length;index++)if(!Object.is(expected[index],found[index]))return`${name}: value ${index}`;
+  return null;
+}
+
+// Null when every WebAssembly step gives the JavaScript result; else the
+// first difference.
+function checkNative(native){
+  const random=checkRandom(29),pixels=4096,codes=new Uint16Array(pixels*3);
+  for(let index=0;index<codes.length;index++)codes[index]=Math.floor(random()*65536);
+  codes[0]=0;codes[1]=65535;codes[2]=1;
+  for(const [bounded,bits,precision64] of [[true,16,false],[false,16,false],[true,14,true],[false,14,true],[true,14,false]]){
+    const settings=checkSettings(random,bounded,bits===14),reference=[.1+random()*.2,.12+random()*.2,.2+random()*.2],span=[.9+random()*.6,1.3+random()*.2,1.2+random()*.4];
+    const source=bits===16?codes:codes.map(value=>value>>2);
+    const difference=firstDifference(`corrected codes ${bounded?'bounded':'span'} ${bits}-bit ${precision64?'float64':'float32'}`,correctCodes(source,settings,reference,span,bits,null,precision64),correctCodesNative(native,source,settings,reference,span,bits,null,precision64));
+    if(difference)return difference;
+  }
+  for(const nativeBits of [14,16]){
+    const source={pixels:codes,width:pixels,height:1,nativeBits,capturedExposures:[110000,210000,310000]},model={selectedExposures:[125000,198000,355000].map(f32),finalReference:[.12,.21,.29]};
+    const settings=checkSettings(random,true,false),context={span:[1,1,1],exposureBits:32},nativeMax=(1<<nativeBits)-1,sourceScale=f32(nativeMax/FS16);
+    const ratios=model.selectedExposures.map((value,index)=>f32(value/source.capturedExposures[index])),expected=new Uint16Array(codes.length);
+    for(let offset=0;offset<codes.length;offset++)expected[offset]=clamp(Math.floor(f32(f32(f32(codes[offset])*sourceScale)*ratios[offset%3])),0,nativeMax);
+    let difference=firstDifference(`source codes ${nativeBits}-bit`,correctCodes(expected,settings,model.finalReference,context.span,nativeBits,expected,false),sourceCodesNative(native,source,model,settings,context));
+    if(difference)return difference;
+    const tableLength=nativeMax+1,tables=new Uint16Array(tableLength*3);
+    for(let index=0;index<tables.length;index++)tables[index]=Math.floor(random()*65536);
+    const tableCodes=codes.map(value=>value&nativeMax),expectedRgba=new Uint8ClampedArray(pixels*4);
+    for(let pixel=0;pixel<pixels;pixel++){for(let channel=0;channel<3;channel++)expectedRgba[pixel*4+channel]=Math.floor((tables[channel*tableLength+tableCodes[pixel*3+channel]]+128)/257);expectedRgba[pixel*4+3]=255}
+    difference=firstDifference(`table pixels ${nativeBits}-bit`,expectedRgba,tableRgbaNative(native,tableCodes,tables,tableLength,pixels));
+    if(difference)return difference;
+    const fixed=new Uint16Array(65536),gamma=new Uint16Array(65536);
+    for(let code=0;code<65536;code++){fixed[code]=Math.min(65535,Math.floor(Math.pow(code/65535,.8)*65535));gamma[code]=Math.floor(random()*65536)}
+    const controlX=[0,1,2].map(channel=>Array.from({length:32},(_,index)=>-.4+channel*.05+index*.11+random()*.01));
+    const controlY=[0,1,2].map(()=>Array.from({length:32},(_,index)=>3-index*.09-random()*.01));
+    const parameters={controlX,controlY,top:2.1+random()*.2,bottom:.3+random()*.1,contrast:1.4+random()*.4,channelEnd:[.21,.18,.25],channelMix:[.8,.7,.9],densityAtTop:[.5,.45,.6],highDensity:[.12,.18,.25]};
+    difference=firstDifference(`rendered tables ${nativeBits}-bit`,buildRenderedTables({fixed,gamma},{nativeBits},parameters),buildRenderedTablesNative(native,{fixed,gamma},{nativeBits},parameters));
+    if(difference)return difference;
+  }
+  for(const variant of [0,1]){
+    const width=96,height=64,meter=new Uint16Array(width*height*3);
+    for(let index=0;index<meter.length;index++)meter[index]=index%7===0?Math.floor(random()*256):Math.floor(4000+random()*30000);
+    const context={width,height,variant,analyzerExposure:[1+random(),1+random(),1+random()]};
+    for(const rect of [[0,0,height-1,width-1],[5,7,50,80]]){
+      const expected=analyzePrescan(meter,context,rect),found=analyzePrescanNative(native,meter,context,rect);
+      for(const name of ['low','high','balancedLow','balancedHigh']){const difference=firstDifference(`meter ranges variant ${variant} ${name}`,expected[name],found[name]);if(difference)return difference}
+    }
+  }
+  return null;
+}
+
+async function prepareNative(buffer){
+  const loader=globalThis.NkcolorNativeMath;
+  if(!loader)return{implementation:'javascript',error:'The WebAssembly loader is not loaded.'};
+  const started=performance.now(),native=await loader.instantiate(buffer);
+  if(!native)return{implementation:'javascript',error:'WebAssembly is unavailable.'};
+  const mismatch=checkNative(native),checkMs=performance.now()-started;
+  if(mismatch){native.release();return{implementation:'javascript',mismatch,checkMs}}
+  return{implementation:'wasm',module:native,checkMs};
+}
+
+function settleNative(promise){
+  nativePromise=promise.then(state=>{nativeState=state;return state},error=>{nativeState={implementation:'javascript',error:error&&error.message?error.message:String(error)};return nativeState});
+  return nativePromise;
+}
+
+// The worker loads the module itself the first time a render needs it.
+function nativeMath(){
+  if(nativePromise)return nativePromise;
+  const loader=globalThis.NkcolorNativeMath;
+  if(!loader||typeof fetch!=='function')return settleNative(Promise.resolve({implementation:'javascript',error:'WebAssembly loading is unavailable here.'}));
+  return settleNative(fetch(loader.WASM_URL).then(response=>{if(!response.ok)throw new Error(`The WebAssembly module did not load (${response.status}).`);return response.arrayBuffer()}).then(prepareNative));
+}
+
+function nativeModule(){return nativeState?.module||null}
+
+function nativeStatus(){return{implementation:nativeState?.implementation||'javascript',mismatch:nativeState?.mismatch||null,error:nativeState?.error||null,checkMs:nativeState?.checkMs??null}}
 
 async function gpuState(){
   if(gpuStatePromise)return gpuStatePromise;
@@ -519,18 +677,21 @@ function legacyRender(data){
 
 async function handle(data){
   if(!data.action){const rgba=legacyRender(data);return{job:data.job,width:data.width,height:data.height,rgba:rgba.buffer,transfer:[rgba.buffer]}}
+  if(data.action==='load-native'){const state=await settleNative(prepareNative(data.wasmBuffer));return{job:data.job,loaded:'native',...nativeStatus(),module:undefined,implementation:state.implementation}}
+  if(data.action==='native-status'){await nativeMath();return{job:data.job,...nativeStatus()}}
   if(data.action==='load-assets'){loadAssets(data);return{job:data.job,loaded:'assets',profile:data.profile}}
   if(data.action==='load-cml4-assets'){const benchmark=await loadCml4Assets(data),cml4=cml4ByProfile.get(data.profile);return{job:data.job,loaded:'cml4-assets',profile:data.profile,...benchmark,wasmError:cml4?.wasmError||null}}
   if(data.action==='load-context'){loadContext(data);return{job:data.job,loaded:'context',captureKey:data.captureKey}}
   if(data.action==='load-source'){loadSource(data);return{job:data.job,loaded:'source',sourceKey:data.sourceKey}}
   if(data.action==='clear'){lastCorrectedCodes=null;for(const frame of frames.values())for(const source of frame.sources.values())source.gpuBuffer?.destroy();for(const cml4 of cml4ByProfile.values())if(cml4.wasm)cml4.wasm.api.release(cml4.wasm.pointer,cml4.wasm.length);frames.clear();assetsByProfile.clear();cml4ByProfile.clear();return{job:data.job,cleared:true}}
   if(data.action==='render'){
+    await nativeMath();
     const frame=frames.get(data.captureKey),source=frame?.sources.get(data.sourceKey);
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
     const settings={curves:data.curves,matrix:data.matrix,densityBounds:data.densityBounds,analysisRect:data.analysisRect,cms:Boolean(data.cms)};
     const buildStarted=performance.now(),model=buildModel(frame,settings),modelMs=performance.now()-buildStarted;
     const renderStarted=performance.now(),useGpu=!settings.cms&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rendered=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context,Boolean(data.returnCodes)),rgba=rendered.rgba||rendered,renderMs=performance.now()-renderStarted;
-    const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs,renderMs};
+    const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs,renderMs,pixelMath:nativeStatus().implementation};
     const transfer=[rgba.buffer];
     if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}
     if(data.returnCodes&&!useGpu){const codes=rendered.codes.slice();response.codes=codes.buffer;transfer.push(codes.buffer)}
@@ -538,6 +699,7 @@ async function handle(data){
     return{...response,transfer};
   }
   if(data.action==='render-model'){
+    await nativeMath();
     const frame=frames.get(data.captureKey),source=frame?.sources.get(data.sourceKey);
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
     const model={renderedTables:new Uint16Array(data.tableBuffer),selectedExposures:data.selectedExposures,finalReference:data.finalReference};

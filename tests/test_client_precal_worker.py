@@ -16,7 +16,7 @@ WORKER = (
     / "static"
     / "precal-worker.js"
 )
-WASM = WORKER.with_name("cml4.wasm")
+WASM = WORKER.with_name("nkcolor-native.wasm")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is required to run the browser worker")

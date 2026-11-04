@@ -106,9 +106,11 @@ and run `./build-windows-test.sh`. This produces a Windows x86-64 executable
 with an embedded Python runtime. Validate the final release with the native
 PowerShell build on Windows.
 
-After changing `browser-native/src/lib.rs`, install Rust's
-`wasm32-unknown-unknown` target and run `./build-browser-native.sh` before
-packaging.
+After changing `browser-native/src`, install Rust's `wasm32-unknown-unknown`
+target and run `./build-browser-native.sh` before packaging. It writes
+`static/nkcolor-native.wasm`: the browser pixel math (CML4, the Edit tab and
+the pre-calibration steps). The page and the worker use it only after it
+matches the JavaScript on test inputs.
 
 The same test build also produces one large EXE. It extracts its runtime once
 to `%LOCALAPPDATA%\nkcolor` and reuses that cache on later starts. This avoids
