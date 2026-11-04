@@ -11,12 +11,11 @@ color chart detection is removed (user direction, 2026-11-03: "remove auto
 chart detection"); test charts are marked by hand (``chart_mark_service``).
 
 "Auto neutralize" is the first automatic step. It finds the roll's grey
-scale from the daylight frames only (``nkcolor.roll_grey``), in the
-pre-calibration density domain: each image's density on the editor's
-density axis (the roll film base, scanner exposure adjusted, once it is
-measured), between the global dmin and dmax. Greys are the pixels
-that Nikon's inversion renders close to neutral; rendering is computation on
-the frame and reads no new roll data.
+scale (``nkcolor.roll_grey``) in the pre-calibration density domain: each
+image's density on the editor's density axis (the roll film base, scanner
+exposure adjusted, once it is measured), between the global dmin and dmax.
+Greys are the pixels Nikon Scan's own analyzer takes as neutral, in one pass
+(user direction, 2026-11-03).
 """
 
 from __future__ import annotations
@@ -452,30 +451,24 @@ class RollAnalysisService:
 
     @staticmethod
     def neutralize(frames, bounds, *, open_editor, precalibration=None) -> dict:
-        """Find the grey scale of the daylight frames from their saved data.
+        """Find the roll's grey scale from the given frames' saved data.
 
-        ``frames`` holds (path, reference, pixel sample) per daylight frame.
+        ``frames`` holds (path, reference, pixel sample) per frame.
         ``precalibration`` holds the shared light conversion and crosstalk
-        matrix, which act around the curves in the render. Each pass renders
-        every frame through Nikon's inversion, weighs each sampled pixel by
-        how grey it comes out, and finds the grey scale with those weights.
+        matrix. The grey pixels are the ones Nikon Scan's analyzer takes as
+        neutral (``roll_grey.nikon_neutral_mask``, user direction
+        2026-11-03), read after the light conversion as Nikon reads its
+        meter. One pass, no render: until 2026-11-03 every frame was rendered
+        through Nikon's inversion four times to weigh its pixels.
         """
         bounds = np.asarray(bounds, dtype=np.float64).reshape(3, 2)
         shared = dict(precalibration or {})
         light = str(shared.get("light", "tungsten"))
-        matrix = shared.get("matrix", np.eye(3).tolist())
-
-        def settings(curves) -> EditSettings:
-            return EditSettings.from_mapping({
-                "cms": False, "light": light, "matrix": matrix,
-                "curves": curves, "density_bounds": bounds.tolist(),
-            })
-
-        # Each frame is opened once and kept for every pass; its full scan is
-        # released at once. Each pass renders only the saved sample, which
-        # gives the same values as the sample of a full display render
-        # (2026-11-03: was five opens and four full renders per frame).
-        prepared = []
+        settings = EditSettings.from_mapping({
+            "cms": False, "light": light, "matrix": shared.get("matrix", np.eye(3).tolist()),
+            "curves": IDENTITY, "density_bounds": bounds.tolist(),
+        })
+        densities, weights = [], []
         for path, _reference, rows in frames:
             # The curves act after the light conversion, on the editor's
             # density axis (the roll film base once it is measured), so
@@ -483,25 +476,30 @@ class RollAnalysisService:
             editor = open_editor(path)
             editor.release_full_source()
             rows = np.asarray(rows, dtype=np.uint16)
-            converted = editor.light_source(rows, settings(IDENTITY))
+            converted = editor.light_source(rows, settings)
             _tables, reference = editor.density_view(light)
+            context = editor.frame_context
+            neutral = roll_grey.nikon_neutral_mask(
+                converted,
+                roll_grey.nikon_gate_exposure(
+                    context.captured_exposures, context.meter_exposures,
+                    context.startup_exposures, context.profile,
+                ),
+                variant=context.profile.variant,
+            )
             keep = readable(converted)
-            prepared.append((editor, rows, keep, -np.log10(converted[keep] / roll_grey.FS16) - reference))
-        if not prepared:
-            raise ValueError("the roll has no daylight images to neutralize")
-        curves = IDENTITY
-        scale = None
-        for _pass in range(roll_grey.PASSES):
-            weights = []
-            for editor, rows, keep, _density in prepared:
-                rendered = editor.render_pixels(rows, settings(curves))
-                weights.append(roll_grey.neutral_weights_codes(rendered)[keep])
-            scale = roll_grey.grey_scale([density for *_rest, density in prepared], weights=weights)
-            curves = roll_grey.neutralizing_curves(scale, bounds[:, 0], bounds[:, 1])
+            densities.append(-np.log10(converted[keep] / roll_grey.FS16) - reference)
+            weights.append(neutral[keep].astype(np.float64))
+        if not densities:
+            raise ValueError("the roll has no images to neutralize")
+        scale = roll_grey.grey_scale(densities, weights=weights)
         result = scale.to_mapping()
         result["bounds"] = bounds.tolist()
-        result["curves"] = curves
+        result["curves"] = roll_grey.neutralizing_curves(scale, bounds[:, 0], bounds[:, 1])
         result["light"] = light
+        result["neutral_share"] = float(
+            sum(float(w.sum()) for w in weights) / max(1, sum(w.size for w in weights))
+        )
         return result
 
 
