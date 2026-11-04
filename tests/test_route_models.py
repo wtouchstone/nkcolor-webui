@@ -77,6 +77,7 @@ def test_scan_settings_defaults_match_current_scan_request_defaults():
         "dpi": None,
         "preview_dpi": 500,
         "overscan": 0,
+        "full_width": False,
         "samples": 1,
         "superfine": False,
         "ir_dust_removal": "during_scan",

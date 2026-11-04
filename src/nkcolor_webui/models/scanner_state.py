@@ -46,6 +46,7 @@ _SCAN_FIELDS = (
     "dpi",
     "preview_dpi",
     "overscan",
+    "full_width",
     "samples",
     "superfine",
     "ir_dust_removal",
@@ -163,6 +164,7 @@ class ScanSettings:
     dpi: Optional[int] = None
     preview_dpi: int = 500
     overscan: int = 0
+    full_width: bool = False
     samples: int = 1
     superfine: bool = False
     ir_dust_removal: str = "during_scan"
@@ -236,6 +238,7 @@ class ScanSettings:
             overscan=_bounded_integer(
                 data.get("overscan", 0), "scan overscan", 0, 0xFFFFFFFF
             ),
+            full_width=boolean(data.get("full_width", False), "scan full width"),
             samples=_bounded_integer(data.get("samples", 1), "scan samples", 1, 16),
             superfine=boolean(data.get("superfine", False), "scan superfine"),
             ir_dust_removal=_choice(
@@ -306,6 +309,7 @@ class ScanSettings:
                 "dpi": self.dpi,
                 "preview_dpi": self.preview_dpi,
                 "overscan": self.overscan,
+                "full_width": self.full_width,
                 "samples": self.samples,
                 "superfine": self.superfine,
                 "ir_dust_removal": self.ir_dust_removal,

@@ -79,6 +79,7 @@ def test_scan_command_covers_nkscan_controls():
             "film": "negative",
             "dpi": 4000,
             "overscan": 315,
+            "full_width": True,
             "samples": 4,
             "frames": [1, 3],
             "format": "135",
@@ -106,7 +107,7 @@ def test_scan_command_covers_nkscan_controls():
         "--dpi", "--overscan", "--samples", "--frames", "--format", "--unlock-wb", "--lock-ae",
         "--meter", "--nikon-meter", "--superfine", "--clean", "--no-eject",
         "--thumbnail", "--focus", "--refocus-before-scan", "--frame-offset", "--frame-offset-for",
-        "--clean-quality",
+        "--clean-quality", "--full-width",
     ):
         assert flag in command
     assert "1:4:-6" in command

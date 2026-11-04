@@ -5,6 +5,10 @@
   const CALIBRATE_HELP = 'Calibrate light source, for correcting streaking along film travel direction';
   const CALIBRATE_UNAVAILABLE = 'This scanner does not offer calibration.';
   const CALIBRATING = 'Calibrating scanner';
+  // Toggle label from the user (2026-11-04). The two reasons wait for copy approval.
+  const FULL_WIDTH_UNAVAILABLE = 'This scanner cannot read past the holder opening.';
+  const FULL_WIDTH_SMALL_FORMAT = 'Choose a 120 format, or From holder.';
+  const SMALL_FORMATS = Object.freeze(['135', 'half', 'IX240', '16']);
 
   const ACTIVE_JOB_STATES = Object.freeze(['queued', 'starting', 'scanning', 'processing', 'cancelling']);
 
@@ -34,6 +38,7 @@
     'dpi',
     'previewDpi',
     'overscan',
+    'fullWidth',
     'samples',
     'superfine',
     'irDustRemoval',
@@ -258,6 +263,7 @@
       this._nameSuggestionGeneration = 0;
       this._overwriteExisting = false;
       this._autofocusOffered = true;
+      this._fullWidthOffered = false;
       this._focusRange = [0, 65535];
     }
 
@@ -429,6 +435,7 @@
         dpi: Number(this._control('dpi').value),
         preview_dpi: Number(this._control('previewDpi').value),
         overscan: this._overscanRawUnits(),
+        full_width: this.syncFullWidthControl(),
         samples: Number(this._control('samples').value),
         superfine: this._control('superfine').checked,
         ir_dust_removal: this._control('irDustRemoval').value,
@@ -683,6 +690,20 @@
       return !control.disabled;
     }
 
+    // Scan 120 with film border: the whole sensor width, past the holder
+    // opening. Offered where nkscan reports a wider read than the opening
+    syncFullWidthControl(caps = null) {
+      const control = this._controls.fullWidth;
+      if (!control) return false;
+      if (caps) this._fullWidthOffered = Number(caps.full_width) > Number(caps.x_boundary);
+      const format = this._controls.format ? String(this._controls.format.value) : '';
+      const smallFormat = SMALL_FORMATS.includes(format);
+      control.disabled = !this._fullWidthOffered || smallFormat;
+      const label = control.closest('label') || control;
+      label.title = !this._fullWidthOffered ? FULL_WIDTH_UNAVAILABLE : smallFormat ? FULL_WIDTH_SMALL_FORMAT : '';
+      return !control.disabled && control.checked;
+    }
+
     populateDevices(devices) {
       const available = Array.isArray(devices) ? devices : [];
       const select = this._control('device');
@@ -715,6 +736,7 @@
       const caps = capabilities || {};
       this._model = String(caps.product || caps.model || '');
       this.syncOverscanControls(caps.framing);
+      this.syncFullWidthControl(caps);
       const exactNikon = Boolean(caps.exact_nikon);
       const nikonCms = Boolean(caps.nikon_cms);
       const nikonMeter = Boolean(caps.nikon_negative_meter);
@@ -1159,6 +1181,9 @@
         this.syncDustControls();
         this.syncOverscanControls();
       });
+      if (this._controls.format) {
+        this._listen(this._controls.format, 'change', () => this.syncFullWidthControl());
+      }
       this._listen(this._controls.irDustRemoval, 'change', () => this.syncDustControls());
       if (this._controls.nikonMeter) {
         this._listen(this._controls.nikonMeter, 'change', () => this.syncWhiteBalanceControl());
@@ -1171,6 +1196,7 @@
         this._safe(() => this.savePreset(), 'scan-preset');
       });
       this.syncOverscanControls();
+      this.syncFullWidthControl();
       this.syncFocusControls();
       if (this._controls.nameExample && this._controls.startingIndex) this._renderNameExample();
       return this;

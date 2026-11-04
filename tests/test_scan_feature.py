@@ -67,6 +67,12 @@ def browser():
                   dpi: input('number', '4000'),
                   previewDpi: input('number', '500'),
                   overscan: input('number', '0'),
+                  fullWidth: (() => {
+                    const label = document.createElement('label');
+                    const box = input('checkbox', false);
+                    label.append(box);
+                    return box;
+                  })(),
                   samples: input('number', '1'),
                   superfine: input('checkbox', false),
                   irDustRemoval: select(['during_scan', 'after_scan', 'none'], 'during_scan'),
@@ -1743,3 +1749,45 @@ def test_a_poll_requested_during_a_poll_runs_after_it(browser):
     )
 
     assert result["left"] == 0
+
+
+def test_full_width_needs_a_wider_sensor_and_a_120_format(browser):
+    """User: "implement this ... have it be a toggle (scan 120 with film border)" (2026-11-04)."""
+    result = browser.evaluate(
+        """
+        (() => {
+          const {ScanFeature} = globalThis.NkcolorScanFeature;
+          const controls = makeScanFeatureControls();
+          controls.fullWidth.checked = true;
+          const controller = new ScanFeature({
+            controls,
+            request: async () => ({}),
+            frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
+          });
+          controller.bind();
+          const state = () => [controls.fullWidth.disabled, controller.settings().full_width,
+            controls.fullWidth.closest('label').title];
+          const before = state();
+          controller.applyCapabilities({product: 'LS-50 ED', framing: 'perforation', full_width: 0, x_boundary: 3946});
+          const narrow = state();
+          controller.applyCapabilities({product: 'LS-8000 ED', framing: 'thumbnail', full_width: 9996, x_boundary: 8964});
+          const wide = state();
+          controls.format.value = '135';
+          controls.format.dispatchEvent(new Event('change'));
+          const small = state();
+          controls.format.value = '67';
+          controls.format.dispatchEvent(new Event('change'));
+          const medium = state();
+          controller.dispose();
+          return {before, narrow, wide, small, medium};
+        })()
+        """
+    )
+    unavailable = "This scanner cannot read past the holder opening."
+    assert result == {
+        "before": [True, False, unavailable],
+        "narrow": [True, False, unavailable],
+        "wide": [False, True, ""],
+        "small": [True, False, "Choose a 120 format, or From holder."],
+        "medium": [False, True, ""],
+    }

@@ -225,6 +225,7 @@ def build_scan_command(
         ("nikon_meter", "--nikon-meter"),
         ("superfine", "--superfine"),
         ("superfine_pair", "--superfine-pair"),
+        ("full_width", "--full-width"),
         ("no_eject", "--no-eject"),
         ("thumbnail", "--thumbnail"),
         ("force_autofocus", "--refocus-before-scan"),
@@ -512,6 +513,7 @@ class DirectNkscan:
             result = {name: getattr(caps, name) for name in names}
             result["x_boundary"] = int(getattr(caps, "x_boundary", 0))
             result["y_boundary"] = int(getattr(caps, "y_boundary", 0))
+            result["full_width"] = int(getattr(caps, "full_width", 0))
             result["exposure_range"] = getattr(caps, "exposure_range", (1, 0x3FFFFFF))
             result["calibrate"] = bool(getattr(caps, "calibrate", False))
             result["exact_nikon"] = supports_scanner_model(caps.product)
@@ -671,6 +673,7 @@ class DirectNkscan:
         dpi: int,
         film: str,
         overscan: int = 0,
+        full_width: bool = False,
     ) -> np.ndarray:
         if not self.available:
             raise RuntimeError("Install the nkscan Python package with Python 3.13 to use previews")
@@ -696,6 +699,7 @@ class DirectNkscan:
                     ),
                     frame_offset=y,
                     overscan=_number(overscan, 0, 0xFFFFFFFF, "overscan"),
+                    full_width=bool(full_width),
                 )
 
             result = self._use(location, run)
