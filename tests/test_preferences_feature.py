@@ -241,7 +241,8 @@ def test_row_moves_and_save_preserve_visible_order_without_old_memory_limit(brow
     }
 
 
-def test_real_catalog_orders_sidebar_histogram_then_crop_then_color(browser):
+def test_real_catalog_keeps_the_histogram_first_then_quick_actions_then_modules(browser):
+    """User direction, 2026-11-04: the main histogram "ALWAYS ALWAYS ALWAYS sits at the top of the bar"."""
     result = browser.evaluate(
         """
         (() => {
@@ -255,13 +256,14 @@ def test_real_catalog_orders_sidebar_histogram_then_crop_then_color(browser):
           };
           const editPanel = make('div');
           const quick = make('div');
-          const histogram = make('section', 'histogram');
+          const histogram = make('section');
+          const inversion = make('details');
           const geometry = make('details', 'crop-rotate');
           const color = make('div');
           const curves = make('details', 'curves');
           const output = make('section', 'output');
           color.append(curves);
-          editPanel.append(quick, histogram, geometry, color, output);
+          editPanel.append(quick, inversion, histogram, geometry, color, output);
           const elements = {
             dialog: make('dialog'),
             fileMenu: null,
@@ -271,9 +273,10 @@ def test_real_catalog_orders_sidebar_histogram_then_crop_then_color(browser):
             saveButton: make('button'),
             editPanel,
             quickActionsHost: quick,
+            histogram,
             colorSection: color,
-            moduleRoots: [histogram, geometry, color, curves, output],
-            topModuleRoots: [histogram, geometry, color, output],
+            moduleRoots: [geometry, color, curves, output],
+            topModuleRoots: [geometry, color, output],
           };
           const feature = new api.PreferencesFeature({
             elements,
@@ -286,14 +289,15 @@ def test_real_catalog_orders_sidebar_histogram_then_crop_then_color(browser):
           feature.apply({
             editPreviewPixels: 1800,
             modules: [
-              'histogram', 'crop-rotate', 'curves',
+              'output', 'crop-rotate', 'curves',
               'color-balance', 'lch', 'basic-adjustments', 'color-grading',
               'output',
             ],
             quickActions: [],
           });
           const top = [...editPanel.children].map(element => (
-            element.dataset.controlModule || (element === quick ? 'quick' : '?')
+            element.dataset.controlModule
+              || (element === quick ? 'quick' : element === histogram ? 'histogram' : element === inversion ? 'inversion' : '?')
           ));
           const nested = [...color.children].map(element => element.dataset.controlModule);
           feature.dispose();
@@ -303,7 +307,8 @@ def test_real_catalog_orders_sidebar_histogram_then_crop_then_color(browser):
     )
 
     assert "enhancement" not in result["catalog"]
-    assert result["top"] == ["quick", "histogram", "crop-rotate", "?", "output"]
+    assert "histogram" not in result["catalog"]
+    assert result["top"] == ["histogram", "quick", "inversion", "output", "crop-rotate", "?"]
     assert result["nested"] == ["curves"]
 
 

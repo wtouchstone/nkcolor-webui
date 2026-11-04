@@ -52,8 +52,7 @@
   <main id="mainLayout" class="scan-mode">
     <aside id="preCalibrationPanel" class="panel"></aside>
     <aside id="editPanel" class="panel">
-      <section id="quickActions" class="quick-actions" aria-label="Quick actions"></section>
-      <section class="edit-histograms" data-control-module="histogram">
+      <section id="editHistogram" class="edit-histograms">
         <div class="histogram-wrap">
           <canvas id="histogramCombined" width="360" height="180" aria-label="Crop histogram"></canvas>
           <span id="shadowClipping" class="clipping-indicator clipping-shadow" role="img" tabindex="0" aria-label="No shadow clipping" data-glyph="shadowClipping"></span>
@@ -61,6 +60,7 @@
         </div>
         <div id="histogramReadout" class="histogram-readout"></div>
       </section>
+      <section id="quickActions" class="quick-actions" aria-label="Quick actions"></section>
       <section id="preCalibration" class="precalibration-controls">
         <h2>Pre-calibration</h2>
         <label class="toggle" title="Convert tungsten film shot in sunlight to match its daylight counterpart (a virtual 85 filter). Runs on the negative before Nikon's builder."><input id="sunlightConversion" type="checkbox" title="Convert tungsten film shot in sunlight to match its daylight counterpart (a virtual 85 filter). Runs on the negative before Nikon's builder."><span>Shot in sunlight (tungsten film)</span></label>
@@ -144,15 +144,14 @@
         <label id="cmsControl" class="toggle cms-control unavailable" title="Nikon CMS availability is not known until a scan is open."><input id="cms" type="checkbox" disabled><span>Nikon CMS</span></label>
         <div id="exactModeStatus" class="exact-mode-status">Exact Nikon</div>
         <label id="highlightRecoveryControl" class="toggle deviation-control" title="Changes Nikon output. It keeps black fixed. Small dust and thin scratches do not set the white point. Automatic recovery is limited to 15%."><input id="highlightRecovery" type="checkbox"><span>Recover clipped highlights</span></label>
-        <details id="inversionBalanceSection" class="subtool" open>
-          <summary>Color balance</summary>
+        <div id="inversionBalanceSection">
           <label class="toggle"><input id="nikonColorBalance" type="checkbox" checked><span>Nikon color balance</span></label>
           <div id="inversionBalanceControls" class="color-balance-controls hidden">
             <div class="slider-row"><label class="slider-label" for="inversionBalanceRed">Red</label><input id="inversionBalanceRed" type="range" min="-0.5" max="0.5" step="0.001" value="0"><input id="inversionBalanceRedValue" class="slider-value" type="number" min="-0.5" max="0.5" step="0.001" value="0" aria-label="Inversion red balance value"></div>
             <div class="slider-row"><label class="slider-label" for="inversionBalanceBlue">Blue</label><input id="inversionBalanceBlue" type="range" min="-0.5" max="0.5" step="0.001" value="0"><input id="inversionBalanceBlueValue" class="slider-value" type="number" min="-0.5" max="0.5" step="0.001" value="0" aria-label="Inversion blue balance value"></div>
             <p class="field-help">These start at Nikon's values for this image. Higher values add red or blue.</p>
           </div>
-        </details>
+        </div>
       </details>
       <details id="colorSection" class="tool-group" open>
         <summary>Color</summary>

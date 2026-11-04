@@ -15,8 +15,9 @@
     editPreviewPixels: 1800,
     openZoom: 'buffer',
     hotkeys: Object.freeze({}),
+    // The histogram is not a module: it is always first in the Edit bar
+    // (user direction, 2026-11-04), so Preferences can neither hide nor move it.
     modules: Object.freeze([
-      'histogram',
       'crop-rotate',
       'curves',
       'color-balance',
@@ -29,7 +30,6 @@
   });
 
   const DEFAULT_MODULES = Object.freeze([
-    Object.freeze(['histogram', 'Histogram']),
     Object.freeze(['crop-rotate', 'Crop and rotate']),
     Object.freeze(['curves', 'Curves']),
     Object.freeze(['color-balance', 'Color balance']),
@@ -341,6 +341,7 @@
       this._openButtons = Array.from(elements.openButtons || []);
       this._editPanel = elements.editPanel || null;
       this._quickActionsHost = elements.quickActionsHost || null;
+      this._histogram = elements.histogram || null;
       this._colorSection = elements.colorSection || null;
       this._moduleRoots = Array.from(elements.moduleRoots || []);
       this._topModuleRoots = Array.from(elements.topModuleRoots || []);
@@ -510,11 +511,10 @@
         }
         this._quickActionsHost.replaceChildren(...buttons);
         this._quickActionsHost.classList.toggle('hidden', buttons.length === 0);
-        if (
-          this._editPanel
-          && this._editPanel.firstElementChild !== this._quickActionsHost
-        ) this._editPanel.prepend(this._quickActionsHost);
+        if (this._editPanel) this._editPanel.prepend(this._quickActionsHost);
       }
+      // Always first, above the quick actions and everything else
+      if (this._editPanel && this._histogram) this._editPanel.prepend(this._histogram);
       return this.preferences;
     }
 

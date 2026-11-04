@@ -236,7 +236,7 @@ projectFeature=new ProjectFeature({
   notify:handleProjectFeature,
 }).bind();
 const preferencesFeature=new PreferencesFeature({
-  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),defaultHighlightRecovery:$('preferenceDefaultHighlightRecovery'),defaultBandingCorrection:$('preferenceDefaultBandingCorrection'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),colorSection:$('colorSection'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[document.querySelector('[data-control-module="histogram"]'),$('geometrySection'),$('colorSection'),document.querySelector('[data-control-module="output"]')]},
+  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),defaultHighlightRecovery:$('preferenceDefaultHighlightRecovery'),defaultBandingCorrection:$('preferenceDefaultBandingCorrection'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),histogram:$('editHistogram'),colorSection:$('colorSection'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[$('geometrySection'),$('colorSection'),document.querySelector('[data-control-module="output"]')]},
   defaults:preferenceDefaults,
   modules:moduleCatalog,
   quickActionSpecs:[

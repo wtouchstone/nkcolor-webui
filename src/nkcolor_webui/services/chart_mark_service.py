@@ -170,9 +170,10 @@ class ChartMarkService:
 
         ``patches`` None finds the patches inside the corners. A list keeps
         those patches: a saved patch with the same id and the same corners
-        keeps its measured value; any other is measured from its rectangle
-        (``rect_transform`` is the map it was drawn under, so new corners move
-        it with the chart).
+        keeps its measured value; any other is measured again: its rectangle
+        picks its histogram peak and the value is that peak's statistic over
+        the chart (``test_chart.patch_colour``). ``rect_transform`` is the map
+        the rectangle was drawn under, so new corners move it with the chart.
         """
         if self._folder is None:
             raise RuntimeError("open a roll before identifying its test charts")
@@ -208,7 +209,7 @@ class ChartMarkService:
                     continue
                 if editor is None:
                     editor = open_editor(path)
-                code, pixels = test_chart.patch_mean(np.asarray(editor.sources["editor"])[..., :3], transform, patch["rect"])
+                code, pixels = test_chart.patch_colour(np.asarray(editor.sources["editor"])[..., :3], ordered, patch["rect"])
                 measured.append({**patch, "code": [float(v) for v in code], "pixels": pixels})
         if editor is not None:
             reference = [float(v) for v in NikonFrameContext.from_capture(editor.bundle).scan_density_reference()]
