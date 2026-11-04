@@ -1703,3 +1703,49 @@ def test_sunlight_toggle_writes_light_rebuilds_and_syncs(browser):
     assert result["repeated"] == 1
     assert result["synced"] is False
     assert result["afterDispose"] == {"writes": ["sunlight"]}
+
+
+@pytest.mark.parametrize("preview_delay", [0, 40])
+def test_a_late_gpu_thumbnail_never_replaces_the_exact_one(browser, preview_delay):
+    """User, 2026-11-03: render requests carry time stamps, so a GPU image
+    that comes in late never replaces the exact image; an exact image from
+    the same or a later request always takes priority."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const panel=document.createElement('aside'),controls=document.createElement('section');
+          const grid=document.createElement('div'),status=document.createElement('span');
+          const toggle=document.createElement('input');toggle.type='checkbox';panel.append(grid);document.body.append(panel);
+          const shown=[],calls=[];
+          const controller=makePrecalibrationFeature({
+            elements:{panel,controls,grid,status,clientToggle:toggle},
+            components:{FrameCard:NkcolorFrameCard.FrameCard,KeyedList:NkcolorBrowserState.KeyedList,
+              createPrecalModeAdapter:NkcolorFrameCard.createPrecalModeAdapter},
+            thumbnails:{load:()=>{},release:()=>{},whenVisible:(_image,action)=>{action();return()=>{}}},
+            services:{
+              captureForFrame:(frame,model)=>model.libraryItems.find(item=>item.id===frame.captureId),
+              clientEdit:item=>({capture:item.id}),clientEligible:()=>true,thumbnailSource:item=>`server:${item.id}`,
+              renderClientThumbnail:(item,_edit,_generation,options)=>new Promise(resolve=>{calls.push(item.id);
+                setTimeout(()=>options.onPreview('client:gpu'),__DELAY__);
+                setTimeout(()=>resolve('client:exact'),20);
+              }),
+              selectItem:()=>{},loadHistogram:()=>{},
+            },
+            initialClientEnabled:true,
+          });
+          controller.update({scanFrames:[{index:1,frame:1,captureId:'a'}],
+            libraryItems:[{id:'a',process:'ready',cache_ready:true,nikon_available:true}]});
+          controller.setActive(true);
+          const image=controller.card('frame:1').element.querySelector('img');
+          const observer=new MutationObserver(()=>shown.push(image.dataset.clientPrecalSource||''));
+          observer.observe(image,{attributes:true,attributeFilter:['src']});
+          await new Promise(resolve=>setTimeout(resolve,150));
+          observer.disconnect();
+          const answer={shown,calls,connected:image.isConnected};controller.dispose();panel.remove();return answer;
+        })()
+        """.replace("__DELAY__", str(preview_delay))
+    )
+
+    assert result["shown"][-1] == "client:exact", result
+    if preview_delay == 0:
+        assert "client:gpu" in result["shown"], result

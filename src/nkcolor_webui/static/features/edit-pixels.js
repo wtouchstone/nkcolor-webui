@@ -484,8 +484,14 @@
       this.liveLimit = Math.max(1, Number(options.liveLimit) || 1200);
       // The exact image follows a GPU image when the edits pause this long.
       this.settleMs = Math.max(0, Number(options.settleMs ?? 120));
-      this._liveGeneration = 0;
-      this._shownGeneration = 0;
+      // Render requests carry a time stamp (user direction, 2026-11-03). A
+      // GPU image shows only when its request is newer than the image on
+      // screen; an exact image from the same or a later request always
+      // shows. One record for the base, one for the live image.
+      this._lastStamp = -Infinity;
+      this._baseShown = {stamp: -Infinity, exact: true};
+      this._liveShown = {stamp: -Infinity, exact: true};
+      this._lastLiveRequest = -Infinity;
       this._gpuInFlight = false;
       this._gpuWanted = false;
       this._exactTimer = null;
@@ -564,18 +570,17 @@
 
       const generation = ++this._baseGeneration;
       const promise = (async () => {
-        const started = this.services.now();
+        const started = this.services.now(), requestedAt = this.requestStamp();
         // A fast GPU image of the base may arrive first; the exact base
         // replaces it below.
         const onPreview = preview => {
           if (this.disposed || generation !== this._baseGeneration || !preview?.rgba) return;
-          this.acceptClientBase(preview, key);
-          this.renderLive();
+          if (this.acceptClientBase(preview, key, {requestedAt, exact: false})) this.renderLive();
         };
         const response = await this._requestBase(payload, {onPreview});
         if (response?.clientPixels) {
           if (this.disposed || generation !== this._baseGeneration) return false;
-          this.acceptClientBase(response.clientPixels, key);
+          if (!this.acceptClientBase(response.clientPixels, key, {requestedAt, exact: true})) return false;
           this.services.recordTiming(
             'editor client base',
             this.services.now() - started,
@@ -597,6 +602,8 @@
           throw error;
         }
         if (this.disposed || generation !== this._baseGeneration) return false;
+        if (!EditPixelsFeature.supersedes(this._baseShown, requestedAt, true)) return false;
+        this._baseShown = {stamp: requestedAt, exact: true};
         this._baseImage = image;
         this._baseUrl = url;
         this._baseCacheKey = key;
@@ -658,8 +665,23 @@
       const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
     }
 
-    acceptClientBase(result, key = '') {
+    // A strictly rising request time in milliseconds.
+    requestStamp() {
+      this._lastStamp = Math.max(Number(this.services.now()) || 0, this._lastStamp + 1e-3);
+      return this._lastStamp;
+    }
+
+    static supersedes(shown, stamp, exact) {
+      return exact ? stamp >= shown.stamp : stamp > shown.stamp;
+    }
+
+    // `render`: {requestedAt, exact}. Without it the base counts as an exact
+    // image requested now.
+    acceptClientBase(result, key = '', render = {}) {
       if (this.disposed || !result || !(result.rgba instanceof ArrayBuffer)) return false;
+      const stamp = Number.isFinite(render.requestedAt) ? render.requestedAt : this.requestStamp();
+      const exact = render.exact !== false;
+      if (!EditPixelsFeature.supersedes(this._baseShown, stamp, exact)) return false;
       const width = Number(result.width), height = Number(result.height);
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
         throw new RangeError('The client editor base has an invalid shape.');
@@ -675,6 +697,7 @@
       const imageData = context.createImageData(width, height);
       imageData.data.set(pixels);
       context.putImageData(imageData, 0, 0);
+      this._baseShown = {stamp, exact};
       this._baseImage = canvas;
       this._baseUrl = null;
       this._baseCacheKey = String(key);
@@ -703,22 +726,23 @@
       }
       const started = this.services.now(), output = this.services.output(), base = this.basePixels, imageData = this.liveImageData;
       const luts = this.math.outputLuts(output), offsets = this.math.gradingOffsets(output);
+      const stamp = this.requestStamp();
       const pending = this.services.gpuRender(base, luts, offsets, output);
       if (!pending) {
         this._clearExactTimer();
-        return this._renderExact(started);
+        return this._renderExact(started, stamp);
       }
-      const generation = ++this._liveGeneration;
+      this._lastLiveRequest = stamp;
       this._gpuInFlight = true;
       const finish = rgba => {
         this._gpuInFlight = false;
         if (this.disposed) return;
-        if (rgba && generation > this._shownGeneration && base === this.basePixels && imageData === this.liveImageData
-          && rgba.length === imageData.data.length) {
+        if (rgba && EditPixelsFeature.supersedes(this._liveShown, stamp, false) && base === this.basePixels
+          && imageData === this.liveImageData && rgba.length === imageData.data.length) {
           imageData.data.set(rgba);
           this.liveCanvas.getContext('2d').putImageData(imageData, 0, 0);
           this.liveContainer?.classList.add('live');
-          this._shownGeneration = generation;
+          this._liveShown = {stamp, exact: false};
           this.services.recordTiming('live color frame GPU', this.services.now() - started, imageData.data.length);
         }
         if (this._gpuWanted) {
@@ -726,16 +750,18 @@
           this.renderLive();
           return;
         }
-        this._scheduleExact(this._liveGeneration);
+        this._scheduleExact(this._lastLiveRequest);
       };
       Promise.resolve(pending).then(finish, () => finish(null));
       this.queueHistograms();
       return true;
     }
 
-    _renderExact(started = this.services.now()) {
+    _renderExact(started = this.services.now(), stamp = this.requestStamp()) {
       if (this.disposed || !this.basePixels || !this.liveImageData) return false;
-      this._shownGeneration = ++this._liveGeneration;
+      if (!EditPixelsFeature.supersedes(this._liveShown, stamp, true)) return false;
+      this._lastLiveRequest = Math.max(this._lastLiveRequest, stamp);
+      this._liveShown = {stamp, exact: true};
       const output = this.services.output(), luts = this.math.outputLuts(output);
       this.math.editPixels(this.basePixels, this.liveImageData.data, luts, this.math.gradingOffsets(output), output);
       this.liveCanvas.getContext('2d').putImageData(this.liveImageData, 0, 0);
@@ -745,11 +771,12 @@
       return true;
     }
 
-    _scheduleExact(generation) {
+    // The exact image after a pause; skipped when a newer request came.
+    _scheduleExact(request) {
       this._clearExactTimer();
       this._exactTimer = root.setTimeout(() => {
         this._exactTimer = null;
-        if (!this.disposed && generation === this._liveGeneration) this._renderExact();
+        if (!this.disposed && request === this._lastLiveRequest) this._renderExact();
       }, this.settleMs);
     }
 
@@ -878,7 +905,7 @@
       this.liveImageData = null;
       this.livePending = false;
       this.histogramPending = false;
-      this._liveGeneration += 1;
+      this._lastLiveRequest = this.requestStamp();
       this._gpuWanted = false;
       this._clearExactTimer();
       this.liveCanvas.width = 0;

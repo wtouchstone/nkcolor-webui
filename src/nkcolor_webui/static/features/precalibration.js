@@ -400,6 +400,9 @@
       this._clientImages = new Set();
       this._clientUrlKeys = new WeakMap();
       this._objectUrlSequence = 0;
+      // The request time of the image on each card, and whether it is exact.
+      this._cardShown = new WeakMap();
+      this._lastStamp = -Infinity;
       this._requestSequence = 0;
       this._analysisEnabled = analysisEnabled;
       this._analysisElements = analysisElements;
@@ -1410,6 +1413,13 @@
       this._clientImages.delete(image);
     }
 
+    // A strictly rising request time in milliseconds.
+    _requestStamp() {
+      const now = root.performance ? root.performance.now() : Date.now();
+      this._lastStamp = Math.max(now, this._lastStamp + 1e-3);
+      return this._lastStamp;
+    }
+
     _clientSource(value, image) {
       if (typeof value === 'string') return {source: value, owned: false};
       if (value && typeof value === 'object' && typeof value.source === 'string') {
@@ -1458,10 +1468,19 @@
         && request.generation === this.generation
         && image.isConnected
       );
-      // A fast GPU image may come first; the exact image replaces it.
+      // A fast GPU image may come first; the exact image replaces it. The
+      // request's time stamp decides (user direction, 2026-11-03): a GPU
+      // image shows only when its request is newer than the image on the
+      // card; an exact image from the same or a later request always shows.
+      // The preview is encoded on its own, so it can finish after the exact
+      // image of the same request.
       let shown = null;
-      const show = value => {
+      const requestedAt = this._requestStamp();
+      const show = (value, exact) => {
         if (!current()) return;
+        const previous = this._cardShown.get(image) || {stamp: -Infinity, exact: true};
+        if (exact ? requestedAt < previous.stamp : requestedAt <= previous.stamp) return;
+        this._cardShown.set(image, {stamp: requestedAt, exact});
         const resolved = this._clientSource(value, image);
         if (!current()) {
           this._releaseResolvedClientUrl(image, resolved);
@@ -1480,8 +1499,8 @@
           item.sourceItem,
           item.clientEdit,
           item.clientGeneration,
-          {signal: abort?.signal, onPreview: show},
-        )).then(show).catch(error => {
+          {signal: abort?.signal, onPreview: value => show(value, false)},
+        )).then(value => show(value, true)).catch(error => {
           if (!current()) return;
           this.services.onError(error, 'client-thumbnail');
           this._loadThumbnail(image, item.serverSource);

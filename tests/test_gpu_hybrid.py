@@ -124,3 +124,66 @@ def test_the_view_follows_a_drag_when_each_gpu_image_takes_longer_than_a_step():
 
     lags = [step - shown for step, shown in log[10:]]
     assert max(lags) <= 6, log
+
+
+STAMP_SETUP = """
+  const identity = () => [[0, 0], [1, 1]];
+  const output = {curves: {master: identity(), red: identity(), green: identity(), blue: identity()},
+    curve_gamma: {master: 1, red: 1, green: 1, blue: 1}, brightness: 0, contrast: 0, balance: [0, 0, 0], temperature: 0,
+    luminance: 0, saturation: 0, vibrance: 0, hue: 0, lch: {lightness: identity(), chroma: identity(), hue: [], hue_offset: 0},
+    grading: {shadows: [0, 0], midtones: [0, 0], highlights: [0, 0]}};
+  const canvas = document.createElement('canvas');
+  let release = null;
+  const feature = new NkcolorEditPixelsFeature.EditPixelsFeature({
+    elements: {liveCanvas: canvas}, settleMs: 100000,
+    curves: {evaluate: (p, x) => NkcolorCurveEditor.evaluateCurve(p, x), curveIsIdentity: () => true, hueCurveIsIdentity: () => true},
+    services: {baseImage: () => null, output: () => output, geometry: () => ({}), cropGeometry: () => null,
+      outputSize: (w, h) => [w, h], createCanvas: () => document.createElement('canvas'), activeId: () => 'a',
+      densityBounds: () => null, requestProbe: async () => ({}), schedule: callback => setTimeout(callback, 0),
+      gpuRender: pixels => new Promise(resolve => { release = () => { const image = new Uint8ClampedArray(pixels.length);
+        for (let i = 0; i < image.length; i += 4) image.set([7, 7, 7, 255], i); resolve(image); }; })},
+  });
+  const base = colour => { const rgba = new Uint8ClampedArray(16 * 8 * 4); for (let i = 0; i < rgba.length; i += 4) rgba.set([colour, colour, colour, 255], i); return rgba.buffer; };
+  const read = () => canvas.getContext('2d').getImageData(0, 0, 1, 1).data[0];
+"""
+
+
+def _stamp_page(script):
+    sources = [STATIC / "curve-editor.js", STATIC / "hue-curve.js", STATIC / "features" / "edit-pixels.js"]
+    with running_blank_browser(profile_prefix="nkcolor-gpu-stamps-") as page:
+        page.evaluate(f"(0, eval)({json.dumps(chr(10).join(path.read_text() for path in sources))})")
+        return page.evaluate("(async () => {" + STAMP_SETUP + script + "})()")
+
+
+def test_a_late_gpu_live_image_never_replaces_a_later_exact_image():
+    """User, 2026-11-03: a CPU render from the same or a later time stamp
+    always takes priority over a GPU render."""
+    result = _stamp_page("""
+      feature.acceptClientBase({rgba: base(100), width: 16, height: 8}, 'key');
+      feature.renderLive();                       // GPU request at t1, in flight
+      feature._renderExact();                     // exact request at t2 > t1
+      const exact = read();
+      release();                                  // the t1 GPU image arrives late
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return {exact, afterLateGpu: read()};
+    """)
+
+    assert result["exact"] != 7
+    assert result["afterLateGpu"] == result["exact"]
+
+
+def test_the_exact_base_of_a_request_wins_over_its_gpu_base_in_any_order():
+    result = _stamp_page("""
+      const requestedAt = feature.requestStamp();
+      const exactFirst = feature.acceptClientBase({rgba: base(50), width: 16, height: 8}, 'key', {requestedAt, exact: true});
+      const lateGpu = feature.acceptClientBase({rgba: base(90), width: 16, height: 8}, 'key', {requestedAt, exact: false});
+      const kept = feature.basePixels[0];
+      const newer = feature.requestStamp();
+      const newerGpu = feature.acceptClientBase({rgba: base(90), width: 16, height: 8}, 'key', {requestedAt: newer, exact: false});
+      const sameExact = feature.acceptClientBase({rgba: base(60), width: 16, height: 8}, 'key', {requestedAt: newer, exact: true});
+      const olderExact = feature.acceptClientBase({rgba: base(70), width: 16, height: 8}, 'key', {requestedAt, exact: true});
+      return {exactFirst, lateGpu, kept, newerGpu, sameExact, olderExact, final: feature.basePixels[0]};
+    """)
+
+    assert result == {"exactFirst": True, "lateGpu": False, "kept": 50, "newerGpu": True, "sameExact": True,
+                      "olderExact": False, "final": 60}

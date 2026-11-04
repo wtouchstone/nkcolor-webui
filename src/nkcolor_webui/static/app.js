@@ -328,10 +328,10 @@ async function refreshClientEditorBase(original=false){
   const edit=editPayload('display',original);
   if(!precalibrationClientRenderer.editorEligible(item,edit))return false;
   try{
-    const key=editPixelsFeature.baseKeyFor(edit,original);
-    const result=await precalibrationClientRenderer.renderEditor(item,edit,{onPreview:preview=>{if(item.id!==activeCapture())return;editPixelsFeature.acceptClientBase(preview,key);editPixelsFeature.renderLive()}});
+    const key=editPixelsFeature.baseKeyFor(edit,original),requestedAt=editPixelsFeature.requestStamp();
+    const result=await precalibrationClientRenderer.renderEditor(item,edit,{onPreview:preview=>{if(item.id!==activeCapture())return;if(editPixelsFeature.acceptClientBase(preview,key,{requestedAt,exact:false}))editPixelsFeature.renderLive()}});
     if(!result||result.serverFallback)return false;
-    editPixelsFeature.acceptClientBase(result,key);
+    if(!editPixelsFeature.acceptClientBase(result,key,{requestedAt,exact:true}))return false;
     editPixelsFeature.renderLive();
     $('emptyPreview').style.display='none';
     $('viewLabel').textContent=original?'Original Nikon output':'Edited Nikon output';
