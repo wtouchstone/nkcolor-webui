@@ -149,11 +149,16 @@ class GreyLineRequest:
 
 @dataclass(frozen=True)
 class TestChartMarksRequest:
-    """One frame's hand-marked test chart: 4 corners and patch rectangles."""
+    """One frame's test chart: 4 corners, and the patches to keep.
+
+    ``patches`` None asks the server to find the patches inside the corners
+    (user direction, 2026-11-03). A list keeps only those saved patches, as
+    when the user removes one.
+    """
 
     capture_id: str
     corners: Tuple[Tuple[float, float], ...]
-    patches: Tuple[Mapping[str, object], ...]
+    patches: Optional[Tuple[Mapping[str, object], ...]]
     rect_transform: Optional[Tuple[Tuple[float, float, float], ...]] = None
 
     __test__ = False  # not a pytest test class
@@ -170,12 +175,12 @@ class TestChartMarksRequest:
             corners.append(tuple(finite_float(v, "test chart corner") for v in corner))
         if corners and len(corners) != 4:
             raise ValueError("a test chart needs 4 corners")
-        patches = []
-        for patch in data.get("patches", ()) or ():
+        patches = None if data.get("patches") is None else []
+        for patch in data.get("patches") or ():
             source = require_mapping(patch, "test chart patch")
             kind = text(source.get("kind"), "test chart patch kind")
-            if kind not in ("grey", "red", "green", "blue"):
-                raise ValueError("a test chart patch must be grey, red, green, or blue")
+            if kind not in ("grey", "color", "red", "green", "blue"):
+                raise ValueError("a test chart patch must be grey, color, red, green, or blue")
             rect = source.get("rect")
             if not isinstance(rect, (list, tuple)) or len(rect) != 4:
                 raise ValueError("a test chart patch needs a rectangle")
@@ -189,11 +194,13 @@ class TestChartMarksRequest:
                 raise ValueError("a test chart rect transform must be 3 by 3")
             matrix = tuple(tuple(finite_float(v, "test chart rect transform") for v in row) for row in matrix)
         return cls(capture_id=text(data["capture_id"], "test chart capture id"),
-                   corners=tuple(corners), patches=tuple(patches), rect_transform=matrix)
+                   corners=tuple(corners), patches=None if patches is None else tuple(patches),
+                   rect_transform=matrix)
 
     def to_mapping(self) -> dict:
-        result = {"capture_id": self.capture_id, "corners": [list(c) for c in self.corners],
-                  "patches": [dict(p) for p in self.patches]}
+        result = {"capture_id": self.capture_id, "corners": [list(c) for c in self.corners]}
+        if self.patches is not None:
+            result["patches"] = [dict(p) for p in self.patches]
         if self.rect_transform is not None:
             result["rect_transform"] = [list(row) for row in self.rect_transform]
         return result

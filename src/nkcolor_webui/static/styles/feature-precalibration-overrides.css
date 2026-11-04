@@ -73,8 +73,8 @@ body.density-popup-body{height:100vh;min-height:0;padding:16px;overflow:hidden;b
 .chart-corner-outline{fill:none;stroke:#f2c14e;stroke-width:1.5;stroke-dasharray:4 3}
 .chart-corner-handle{fill:#161616;stroke:#f2c14e;stroke-width:2;pointer-events:auto;cursor:move}
 .chart-patch{fill:none;stroke-width:2}
-.chart-patch.pending{stroke-dasharray:4 3}
 .chart-patch-grey{stroke:#f2f2f2}
+.chart-patch-color{stroke:#7a7a7a;stroke-width:1}
 .chart-patch-red{stroke:var(--red)}
 .chart-patch-green{stroke:var(--green)}
 .chart-patch-blue{stroke:var(--blue)}

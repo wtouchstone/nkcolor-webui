@@ -1,25 +1,26 @@
 (function (root) {
   'use strict';
 
-  // Identify a test chart by hand (user direction, 2026-10-30). The popout
-  // shows one frame large. The user clicks the 4 corners of the chart; the
-  // server fits a perspective map from them (nkcolor/test_chart.py) and
-  // renders the chart cropped and straightened, so it fills the popout and
-  // the patches are big. Grey, red, green, and blue patches are drag
-  // rectangles on that chart view; the server averages the scan pixels
-  // inside each one through the inverse map. A corner can be dragged to
-  // adjust it, or all corners reset and clicked again: the rectangles move
-  // with the new map and stay on their patches. Every patch has a delete
-  // control.
+  // Identify a test chart (user direction, 2026-10-30). The popout shows one
+  // frame large. The user clicks the 4 corners of the chart; the server fits
+  // a perspective map from them (nkcolor/test_chart.py), renders the chart
+  // cropped and straightened, and finds its patches from colour histograms
+  // (user direction, 2026-11-03: no hand-drawn patch boxes). The chart view
+  // shows each found patch; grey ones are the ones Auto neutralize uses.
+  // Every patch has a remove control. A corner can be dragged to adjust it,
+  // or all corners reset and clicked again; new corners find the patches
+  // again.
   const SVG = 'http://www.w3.org/2000/svg';
-  const TOOLS = Object.freeze(['corners', 'grey', 'red', 'green', 'blue']);
-  const KINDS = Object.freeze(['grey', 'red', 'green', 'blue']);
+  const TOOLS = Object.freeze(['corners']);
+  // "color" is a found patch that is not grey; red, green and blue are the
+  // hand-drawn kinds saved before 2026-11-03.
+  const KINDS = Object.freeze(['grey', 'color', 'red', 'green', 'blue']);
   const COPY = Object.freeze({
     hint: 'Click the 4 corners of the chart.',
-    needsCorners: 'Mark the 4 corners of the chart first.',
+    found: count => (count === 1 ? 'Found 1 grey patch.' : `Found ${count} grey patches.`),
+    noneFound: 'No grey patches found. Check the corners.',
   });
-  //: The smallest drag, in screen pixels, that makes a patch; a shorter
-  //: press is a click.
+  //: A press that moves less than this, in screen pixels, is a click.
   const MIN_DRAG = 4;
   const noAction = () => {};
 
@@ -70,10 +71,9 @@
       }
       this.elements = e;
       this.tools = Array.from(e.tools || []);
-      // Optional: the reset button, the hint line, and the patch tools' wrapper
+      // Optional: the reset button and the hint line
       this.resetButton = e.reset || null;
       this.hintElement = e.hint || null;
-      this.patchToolsHost = e.patchTools || null;
       const services = options.services || {};
       for (const name of ['imageUrl', 'read', 'save']) {
         if (typeof services[name] !== 'function') throw new TypeError(`TestChartIdentifier needs a ${name} service.`);
@@ -89,7 +89,7 @@
       const Viewport = options.ImageViewport || root.NkcolorImageViewport?.ImageViewport;
       this.viewport = new Viewport({
         viewer: e.viewer, stage: e.stage, frame: e.frame, image: e.layer, layers: [e.marks],
-        canPan: () => !(this.view === 'chart' && this.tool),
+        canPan: () => true,
         onLayout: () => this._draw(),
       });
       this.captureId = null;
@@ -126,10 +126,7 @@
       return !this.elements.dialog.classList.contains('hidden');
     }
 
-    /**
-     * True when the chart has its 4 corners and a chart view. Not during a
-     * reset: patches need the corners first.
-     */
+    /** True when the chart has its 4 corners and a chart view. Not during a reset. */
     hasChart() {
       return Boolean(this.marks.transform) && this.marks.corners.length === 4;
     }
@@ -154,7 +151,7 @@
       this.captureId = null;
     }
 
-    /** Pick a tool. Corners show the whole frame; the others the chart view. */
+    /** Corners show the whole frame; no tool shows the chart view and its patches. */
     setTool(tool) {
       let next = TOOLS.includes(tool) ? tool : null;
       if (!this.hasChart() && next !== 'corners') next = 'corners';
@@ -178,21 +175,21 @@
         const active = button.dataset.tool === this.tool;
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', String(active));
-        if (KINDS.includes(button.dataset.tool)) button.disabled = !this.hasChart();
       }
-      if (this.patchToolsHost) this.patchToolsHost.title = this.hasChart() ? '' : COPY.needsCorners;
       const placing = this.view === 'frame' && this.marks.corners.length < 4;
       if (this.resetButton) this.resetButton.classList.toggle('hidden', this.view !== 'frame' || !this.marks.corners.length);
       if (this.hintElement) {
-        this.hintElement.textContent = placing ? COPY.hint : '';
-        this.hintElement.classList.toggle('hidden', !placing);
+        const greys = this.marks.patches.filter(patch => patch.kind === 'grey').length;
+        const text = placing ? COPY.hint
+          : this.view === 'chart' && this.hasChart() ? (greys ? COPY.found(greys) : COPY.noneFound) : '';
+        this.hintElement.textContent = text;
+        this.hintElement.classList.toggle('hidden', !text);
       }
-      this.elements.viewer.classList.toggle('drawing', placing || (this.view === 'chart' && Boolean(this.tool)));
+      this.elements.viewer.classList.toggle('drawing', placing);
     }
 
     // A local corner edit makes the reply to an older save stale, so the
-    // reply cannot put back the corners the user is changing. The marks
-    // sent next carry their own map, so the server still moves each patch.
+    // reply cannot put back the corners the user is changing.
     _editCorners() {
       this.saveVersion += 1;
     }
@@ -234,27 +231,13 @@
     _down(event) {
       if (event.button !== 0 || !this.captureId) return;
       if (event.target.closest?.('[data-mark-action]')) return;
-      if (this.view === 'frame') {
-        // A click places a corner; a drag pans
-        this.press = {pointerId: event.pointerId, x: event.clientX, y: event.clientY};
-        return;
-      }
-      if (!this.tool) return;
-      event.preventDefault();
-      const start = this._point(event);
-      this.drag = {pointerId: event.pointerId, kind: this.tool, start, end: start, x: event.clientX, y: event.clientY};
-      try { this.elements.viewer.setPointerCapture(event.pointerId); } catch {}
-      this._draw();
+      // On the frame a click places a corner; anywhere a drag pans
+      if (this.view === 'frame') this.press = {pointerId: event.pointerId, x: event.clientX, y: event.clientY};
     }
 
     _move(event) {
       if (!this.drag || event.pointerId !== this.drag.pointerId) return;
-      const point = this._point(event);
-      if (this.drag.corner !== undefined) {
-        this.marks.corners[this.drag.corner] = point.map(value => Math.min(1, Math.max(0, value)));
-      } else {
-        this.drag.end = point;
-      }
+      this.marks.corners[this.drag.corner] = this._point(event).map(value => Math.min(1, Math.max(0, value)));
       this._draw();
     }
 
@@ -270,22 +253,8 @@
       if (!drag || event.pointerId !== drag.pointerId) return;
       this.drag = null;
       try { this.elements.viewer.releasePointerCapture(event.pointerId); } catch {}
-      if (drag.corner !== undefined) {
-        if (this.marks.corners.length === 4) this._save({cornersChanged: true});
-        else this._draw();
-        return;
-      }
-      if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < MIN_DRAG) {
-        this._draw();
-        return;
-      }
-      const [x0, y0] = drag.start, [x1, y1] = drag.end;
-      this.marks.patches.push({
-        id: `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-        kind: drag.kind,
-        rect: [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)],
-      });
-      this._save();
+      if (this.marks.corners.length === 4) this._save({cornersChanged: true});
+      else this._draw();
     }
 
     _addCorner([x, y]) {
@@ -305,32 +274,35 @@
       this._draw();
     }
 
+    /** Remove one found patch; the others keep their measured values. */
     remove(index) {
       this.marks.patches.splice(index, 1);
-      this._save();
+      this._save({keepPatches: true});
     }
 
     /**
-     * Save the marks. ``cornersChanged`` makes the chart view out of date;
-     * ``openChart`` then shows the new chart view with the grey patch tool.
+     * Save the marks. Without ``keepPatches`` the server finds the patches
+     * inside the corners again. ``cornersChanged`` makes the chart view out
+     * of date; ``openChart`` then shows the new chart view.
      */
-    async _save({cornersChanged = false, openChart = false} = {}) {
+    async _save({cornersChanged = false, openChart = false, keepPatches = false} = {}) {
       if (!this.captureId) return false;
       const version = ++this.saveVersion;
       const captureId = this.captureId;
       const marks = {
         capture_id: captureId,
         corners: this.marks.corners.length === 4 ? this.marks.corners : [],
-        patches: this.marks.patches,
       };
-      // Rectangles go with the map they were drawn under
-      if (this.marks.transform) marks.rect_transform = this.marks.transform;
+      if (keepPatches) {
+        marks.patches = this.marks.patches;
+        if (this.marks.transform) marks.rect_transform = this.marks.transform;
+      }
       this._draw();
       try {
         const chart = await this.services.save(captureId, marks);
         if (captureId !== this.captureId || !this.sync(chart, version)) return true;
         if (openChart && this.hasChart()) {
-          this.tool = 'grey';
+          this.tool = null;
           this._showView('chart', true);
           this._drawControls();
         } else if (cornersChanged && this.view === 'chart') {
@@ -415,15 +387,6 @@
           x: x0 * width, y: y0 * height, width: (x1 - x0) * width, height: (y1 - y0) * height,
         }), this._removeButton(x1 * width, y0 * height, index, size));
       });
-      const drag = this.drag;
-      if (drag && drag.corner === undefined) {
-        const [x0, y0] = drag.start, [x1, y1] = drag.end;
-        svg.append(node('rect', {
-          class: `chart-patch chart-patch-${drag.kind} pending`,
-          x: Math.min(x0, x1) * width, y: Math.min(y0, y1) * height,
-          width: Math.abs(x1 - x0) * width, height: Math.abs(y1 - y0) * height,
-        }));
-      }
     }
 
     _draw() {

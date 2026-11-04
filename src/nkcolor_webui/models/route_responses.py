@@ -434,7 +434,9 @@ class RollAnalysisStatusResponse:
             source = require_mapping(chart, "test chart")
             text(source.get("capture_id"), "test chart capture id")
             for patch in source.get("patches", ()):
-                if require_mapping(patch, "test chart patch").get("kind") not in ("grey", "red", "green", "blue"):
+                if require_mapping(patch, "test chart patch").get("kind") not in (
+                    "grey", "color", "red", "green", "blue"
+                ):
                     raise ValueError("test chart patch kind is invalid")
             charts.append(freeze_mapping(source, "test chart"))
         grey_line = data.get("grey_line")

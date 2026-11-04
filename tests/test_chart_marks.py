@@ -282,7 +282,6 @@ POPOUT = """
 (() => {
   document.body.innerHTML = `<div id="d" class="hidden" tabindex="-1"><h2 id="t"></h2><span id="h"></span>
     <button data-tool="corners"></button><button id="reset"></button>
-    <span id="pt"><button data-tool="grey"></button><button data-tool="red"></button></span>
     <button id="x"></button>
     <div id="v" style="position:relative;width:400px;height:300px;overflow:hidden">
       <div id="s" style="position:relative"><div id="f" style="position:absolute">
@@ -304,13 +303,15 @@ POPOUT = """
   globalThis.identifier = new NkcolorTestChartIdentifier.TestChartIdentifier({
     elements: {dialog: $('d'), title: $('t'), close: $('x'), viewer: $('v'), stage: $('s'), frame: $('f'),
       layer: $('l'), image: $('i'), marks: $('m'), tools: document.querySelectorAll('[data-tool]'),
-      reset: $('reset'), hint: $('h'), patchTools: $('pt')},
+      reset: $('reset'), hint: $('h')},
     services: {
       imageUrl: (id, view) => { urls.push(view); return 'data:image/gif;base64,R0lGODlhAQABAAAAACw='; },
       read: () => globalThis.chart,
       save: async (id, marks) => { saves.push(JSON.parse(JSON.stringify(marks)));
         if (globalThis.gate) await globalThis.gate;
-        return marks.corners.length ? {corners: marks.corners, transform: boxMap(marks.corners), patches: marks.patches} : null; },
+        // Without patches the server finds them inside the corners
+        const found = [{id: 'g1', kind: 'grey', rect: [0.1, 0.1, 0.2, 0.2]}, {id: 'c1', kind: 'color', rect: [0.4, 0.1, 0.5, 0.2]}];
+        return marks.corners.length ? {corners: marks.corners, transform: boxMap(marks.corners), patches: marks.patches || found} : null; },
       name: id => `Frame ${id}`,
     },
   });
@@ -345,20 +346,21 @@ def _settle(page):
 
 
 @needs_chrome
-def test_the_popout_takes_four_corners_then_patches_on_the_chart_view(page):
+def test_the_popout_takes_four_corners_then_shows_the_found_patches(page):
     """User direction (2026-10-30): select the 4 corners of the chart; crop
-    and skew it so the patches are big targets."""
+    and skew it so the patches are big. User direction (2026-11-03): no
+    patch boxes; the server finds the patches."""
     page.evaluate(POPOUT)
     page.evaluate("identifier.open({id: '7'}); identifier.viewport.setSource({width: 300, height: 200});")
-    copy = page.evaluate("NkcolorTestChartIdentifier.COPY")
+    copy = page.evaluate("({hint: NkcolorTestChartIdentifier.COPY.hint, one: NkcolorTestChartIdentifier.COPY.found(1)})")
     state = page.evaluate(
         "({title: document.getElementById('t').textContent, hint: document.getElementById('h').textContent,"
         "corners: document.querySelector('[data-tool=corners]').getAttribute('aria-pressed'),"
-        "grey: document.querySelector('[data-tool=grey]').disabled, why: document.getElementById('pt').title,"
+        "tools: document.querySelectorAll('[data-tool]').length,"
         "reset: document.getElementById('reset').classList.contains('hidden'), urls: [...urls]})")
     # Without corners the popout shows the whole frame and asks for them
-    assert state == {"title": "Frame 7", "hint": copy["hint"], "corners": "true", "grey": True,
-                     "why": copy["needsCorners"], "reset": True, "urls": ["frame"]}
+    assert state == {"title": "Frame 7", "hint": copy["hint"], "corners": "true", "tools": 1,
+                     "reset": True, "urls": ["frame"]}
     # A drag pans and places nothing; clicks place corners
     _drag(page, [0.2, 0.2], [0.6, 0.6])
     _settle(page)
@@ -367,32 +369,29 @@ def test_the_popout_takes_four_corners_then_patches_on_the_chart_view(page):
         _click(page, point)
     assert page.evaluate("document.querySelectorAll('#m .chart-corner-handle').length") == 3
     assert page.evaluate("saves.length") == 0
-    assert not page.evaluate("document.getElementById('reset').classList.contains('hidden')")
     _click(page, [0.3, 0.8])
     _settle(page)
     first = page.evaluate("saves[0]")
-    assert first["patches"] == [] and "rect_transform" not in first
+    # The corners go alone: the server finds the patches
+    assert "patches" not in first and "rect_transform" not in first
     assert np.allclose(first["corners"], [[0.3, 0.2], [0.7, 0.2], [0.7, 0.8], [0.3, 0.8]], atol=0.01)
-    # The 4th corner opens the chart view with the grey patch tool
-    state = page.evaluate(
-        "({view: identifier.view, tool: identifier.tool, urls: [...urls], grey: document.querySelector('[data-tool=grey]').disabled,"
-        "hint: document.getElementById('h').classList.contains('hidden'), why: document.getElementById('pt').title})")
-    assert state == {"view": "chart", "tool": "grey", "urls": ["frame", "chart"], "grey": False, "hint": True, "why": ""}
-    # Patches are rectangles in chart view coordinates
+    # The 4th corner opens the chart view with the found patches
     page.evaluate("identifier.viewport.setSource({width: 400, height: 600})")
-    _drag(page, [0.5, 0.6], [0.4, 0.5])
-    _settle(page)
-    second = page.evaluate("saves[1]")
-    assert second["patches"][0]["kind"] == "grey"
-    assert second["patches"][0]["rect"] == pytest.approx([0.4, 0.5, 0.5, 0.6], abs=0.01)
-    assert second["rect_transform"] == page.evaluate("identifier.marks.transform")
-    # Saving a patch does not render the chart view again
-    assert page.evaluate("urls.length") == 2
-    # Each patch has a circled x that deletes it
-    assert page.evaluate("document.querySelectorAll('#m [data-mark-action=remove]').length") == 1
+    state = page.evaluate(
+        "({view: identifier.view, tool: identifier.tool, urls: [...urls], hint: document.getElementById('h').textContent,"
+        "grey: document.querySelectorAll('#m rect.chart-patch-grey').length,"
+        "color: document.querySelectorAll('#m rect.chart-patch-color').length,"
+        "remove: document.querySelectorAll('#m [data-mark-action=remove]').length})")
+    assert state == {"view": "chart", "tool": None, "urls": ["frame", "chart"], "hint": copy["one"],
+                     "grey": 1, "color": 1, "remove": 2}
+    # Removing a found patch keeps the others as saved, without a new render
     page.evaluate("document.querySelector('#m [data-mark-action=remove]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
     _settle(page)
-    assert page.evaluate("saves[2].patches.length") == 0 and len(page.evaluate("saves[2].corners")) == 4
+    second = page.evaluate("saves[1]")
+    assert [p["id"] for p in second["patches"]] == ["c1"] and len(second["corners"]) == 4
+    assert second["rect_transform"] == page.evaluate("identifier.marks.transform")
+    assert page.evaluate("urls.length") == 2
+    assert page.evaluate("document.getElementById('h').textContent") == page.evaluate("NkcolorTestChartIdentifier.COPY.noneFound")
     page.evaluate("identifier.close()")
     assert page.evaluate("document.getElementById('d').classList.contains('hidden')")
 
@@ -411,7 +410,7 @@ def test_a_corner_drags_and_the_corners_reset(page):
     # The frame view shows the corners and where the patches are
     assert page.evaluate("document.querySelectorAll('#m .chart-corner-handle').length") == 4
     assert page.evaluate("document.querySelectorAll('#m polygon.chart-patch-grey').length") == 1
-    # Drag one corner: the marks save with the old map so the rectangles follow
+    # Drag one corner: the new corners go alone, so the server finds the patches again
     start, end = _at(page, [0.7, 0.8]), _at(page, [0.75, 0.85])
     page.evaluate(
         "(([a,b])=>{const h=document.querySelectorAll('#m .chart-corner-handle')[2],v=document.getElementById('v');"
@@ -422,21 +421,20 @@ def test_a_corner_drags_and_the_corners_reset(page):
     _settle(page)
     moved = page.evaluate("saves[0]")
     assert moved["corners"][2] == pytest.approx([0.75, 0.85], abs=0.01)
-    assert moved["rect_transform"] == [[2.3, 0, -0.65], [0, 1.53, -0.267], [0, 0, 1]]
+    assert "patches" not in moved and "rect_transform" not in moved
     assert page.evaluate("identifier.view") == "frame"
-    # Reset clears the corners; 4 new clicks save them, and the patches go along
+    # Reset clears the corners; 4 new clicks save them
     page.evaluate("document.getElementById('reset').click()")
     assert page.evaluate("[identifier.marks.corners.length, document.getElementById('h').textContent !== '']") == [0, True]
-    # Until then the patch tools wait for the corners
-    assert page.evaluate("document.querySelector('[data-tool=grey]').disabled") is True
-    page.evaluate("identifier.setTool('grey')")
+    # Until then the chart view waits for the corners
+    page.evaluate("identifier.setTool(null)")
     assert page.evaluate("[identifier.view, identifier.tool]") == ["frame", "corners"]
     for point in ([0.2, 0.1], [0.8, 0.1], [0.8, 0.9], [0.2, 0.9]):
         _click(page, point)
     _settle(page)
     again = page.evaluate("saves[1]")
-    assert len(again["corners"]) == 4 and len(again["patches"]) == 1 and "rect_transform" in again
-    assert page.evaluate("[identifier.view, identifier.tool, urls[urls.length - 1]]") == ["chart", "grey", "chart"]
+    assert len(again["corners"]) == 4 and "patches" not in again
+    assert page.evaluate("[identifier.view, identifier.tool, urls[urls.length - 1]]") == ["chart", None, "chart"]
     page.evaluate("identifier.close()")
 
 
@@ -707,3 +705,32 @@ def test_the_test_chart_window_keeps_one_frame_open_without_its_full_scan(tmp_pa
     frame.write_bytes(b"changed")
     assert app_module.State._test_chart_editor(state, frame) is not first
     assert opened == [False, False]
+
+
+def test_the_server_finds_the_patches_and_a_removal_keeps_the_rest(service, tmp_path):
+    """User direction (2026-11-03): no patch boxes; the patches come from the
+    colour histogram inside the corners. Removing one keeps the others as
+    measured, without opening the frame again."""
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "nkcolor/tests"))
+    from test_test_chart import _synthetic_chart
+
+    image, corners, greys = _synthetic_chart(np.random.default_rng(5))
+
+    class Editor:
+        bundle = None
+        sources = {"editor": image}
+
+    opened = []
+    path = _frame(tmp_path)
+    service.set_chart(path, corners, None, open_editor=lambda p: opened.append(p) or Editor())
+    chart = service.status([path])[0]
+    found = [p for p in chart["patches"] if p["kind"] == "grey"]
+    assert len(chart["patches"]) == 24 and len(found) == 6 and service.grey_count([path]) == 6
+    assert np.allclose([p["density"] for p in found], greys, atol=0.01)
+    keep = [p for p in chart["patches"] if p["id"] != found[0]["id"]]
+    service.set_chart(path, chart["corners"], keep, open_editor=lambda p: opened.append(p) or Editor())
+    after = service.status([path])[0]
+    assert len(opened) == 1 and service.grey_count([path]) == 5
+    assert [p["density"] for p in after["patches"]] == [p["density"] for p in keep]

@@ -559,11 +559,14 @@
     const result = {
       capture_id: captureId,
       corners: (source.corners || []).map(corner => numbers(corner, 2, 'test chart corner')),
-      patches: (source.patches || []).map(patch => {
-        if (!['grey', 'red', 'green', 'blue'].includes(patch.kind)) throw new RangeError('test chart patch kind is invalid');
-        return {id: String(patch.id || ''), kind: patch.kind, rect: numbers(patch.rect, 4, 'test chart patch rectangle')};
-      }),
     };
+    // No patches: the server finds them inside the corners (2026-11-03)
+    if (source.patches !== undefined && source.patches !== null) {
+      result.patches = source.patches.map(patch => {
+        if (!['grey', 'color', 'red', 'green', 'blue'].includes(patch.kind)) throw new RangeError('test chart patch kind is invalid');
+        return {id: String(patch.id || ''), kind: patch.kind, rect: numbers(patch.rect, 4, 'test chart patch rectangle')};
+      });
+    }
     if (result.corners.length !== 0 && result.corners.length !== 4) throw new RangeError('test chart needs 4 corners');
     if (source.rect_transform) {
       if (!Array.isArray(source.rect_transform) || source.rect_transform.length !== 3) {

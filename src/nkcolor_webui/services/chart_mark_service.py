@@ -1,18 +1,20 @@
-"""Project-scoped test charts that the user marks by hand.
+"""Project-scoped test charts: 4 corners from the user, patches found.
 
 User direction (2026-10-30): "Identify test charts" opens a frame in a
 popout. The user clicks the 4 corners of the chart; a perspective map crops
-and straightens the chart into a large view, where the user drags one
-rectangle per patch: grey patches and the red, green, and blue primaries.
-This service saves the marks of each frame with the roll and measures every
-patch from the frame's scan pixels when the marks change
-(``nkcolor.test_chart``). Marking is itself a data collection: automatic
-steps read the saved patch values. When a roll has test charts, Auto
-neutralize uses only their grey patches.
+and straightens the chart into a large view. The patches inside the corners
+are found from colour histograms (``test_chart.find_patches``; user
+direction, 2026-11-03: "no point in having user specifiable boxes on the
+test chart"); the user can remove a found patch. This service saves the
+marks of each frame with the roll and their measured scan values. Marking is
+itself a data collection: automatic steps read the saved patch values. When
+a roll has test charts, Auto neutralize uses their grey patches.
 
-Saved format v2 stores the corners. Format v1 stored level guides and the
-map they made; it is read and moved to corners around its patches, over the
-same scan pixels (``test_chart.corners_around``).
+Saved format v3 stores found patches ("grey" or "color"). Format v2 stored
+the corners and hand-drawn rectangles (grey, red, green, blue); it still
+reads, and its rectangles stay until the corners change. Format v1 stored
+level guides and the map they made; it is read and moved to corners around
+its patches, over the same scan pixels (``test_chart.corners_around``).
 """
 
 from __future__ import annotations
@@ -32,7 +34,8 @@ from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
 
 
-FORMAT = "nkcolor-test-charts-v2"
+FORMAT = "nkcolor-test-charts-v3"
+FORMAT_V2 = "nkcolor-test-charts-v2"
 FORMAT_V1 = "nkcolor-test-charts-v1"
 FS16 = 65535.0
 IDENTITY = {name: [[0.0, 0.0], [1.0, 1.0]] for name in ("red", "green", "blue")}
@@ -76,7 +79,7 @@ def _patches(value) -> List[dict]:
     for patch in value or []:
         kind = str(patch.get("kind", ""))
         if kind not in test_chart.KINDS:
-            raise ValueError("a patch kind must be grey, red, green, or blue")
+            raise ValueError("a patch kind must be grey, color, red, green, or blue")
         rect = [float(v) for v in patch.get("rect", ())]
         if len(rect) != 4 or not all(np.isfinite(rect)):
             raise ValueError("a patch needs a rectangle of four finite numbers")
@@ -98,7 +101,7 @@ class ChartMarkService:
         charts = {}
         try:
             value = json.loads((folder / "test-charts.json").read_text(encoding="utf-8"))
-            if value.get("format") == FORMAT:
+            if value.get("format") in (FORMAT, FORMAT_V2):
                 charts = dict(value.get("charts", {}))
             elif value.get("format") == FORMAT_V1:
                 # Saved as format v2 at the next change
@@ -162,17 +165,19 @@ class ChartMarkService:
                 for chart in self._current(eligible).values() for patch in chart["patches"]
             )
 
-    def set_chart(self, path: Path, corners, patches, *, open_editor, rect_transform=None) -> None:
-        """Save one frame's marks and measure its patches. No marks removes it.
+    def set_chart(self, path: Path, corners, patches=None, *, open_editor, rect_transform=None) -> None:
+        """Save one frame's corners and its patches. No corners removes it.
 
-        ``rect_transform`` is the chart view map the rectangles were drawn
-        under. When new corners change it, each rectangle moves to the new
-        map (the box around its corners), so it stays on its patch.
+        ``patches`` None finds the patches inside the corners. A list keeps
+        those patches: a saved patch with the same id and the same corners
+        keeps its measured value; any other is measured from its rectangle
+        (``rect_transform`` is the map it was drawn under, so new corners move
+        it with the chart).
         """
         if self._folder is None:
             raise RuntimeError("open a roll before identifying its test charts")
         path = Path(path)
-        corners, patches = _corners(corners), _patches(patches)
+        corners = _corners(corners)
         if not corners and not patches:
             with self._lock:
                 if self._charts.pop(str(path), None) is not None:
@@ -180,22 +185,40 @@ class ChartMarkService:
             return
         if not corners:
             raise ValueError("mark the 4 corners of the chart first")
+        ordered = [[float(x), float(y)] for x, y in test_chart.order_corners(corners)]
         transform = test_chart.corner_map(corners)
-        if rect_transform is not None:
-            patches = [{**patch, "rect": test_chart.move_rect(patch["rect"], rect_transform, transform)}
-                       for patch in patches]
-        editor = open_editor(path)
-        source = np.asarray(editor.sources["editor"])[..., :3]
-        measured = []
-        for patch in patches:
-            code, pixels = test_chart.patch_mean(source, transform, patch["rect"])
-            measured.append({**patch, "code": [float(v) for v in code], "pixels": pixels})
-        reference = NikonFrameContext.from_capture(editor.bundle).scan_density_reference()
+        with self._lock:
+            saved = self._charts.get(str(path))
+        same = saved is not None and saved.get("corners") == ordered
+        editor = None
+        if patches is None:
+            editor = open_editor(path)
+            source = np.asarray(editor.sources["editor"])[..., :3]
+            measured = [{**patch, "id": uuid.uuid4().hex[:12]} for patch in test_chart.find_patches(source, ordered)]
+        else:
+            patches = _patches(patches)
+            if rect_transform is not None:
+                patches = [{**patch, "rect": test_chart.move_rect(patch["rect"], rect_transform, transform)}
+                           for patch in patches]
+            kept = {patch["id"]: patch for patch in saved["patches"]} if same else {}
+            measured = []
+            for patch in patches:
+                if patch["id"] in kept:
+                    measured.append(kept[patch["id"]])
+                    continue
+                if editor is None:
+                    editor = open_editor(path)
+                code, pixels = test_chart.patch_mean(np.asarray(editor.sources["editor"])[..., :3], transform, patch["rect"])
+                measured.append({**patch, "code": [float(v) for v in code], "pixels": pixels})
+        if editor is not None:
+            reference = [float(v) for v in NikonFrameContext.from_capture(editor.bundle).scan_density_reference()]
+        else:
+            reference = list(saved["reference"])
         with self._lock:
             self._charts[str(path)] = {
                 **_signature(path),
-                "reference": [float(v) for v in reference],
-                "corners": [[float(x), float(y)] for x, y in test_chart.order_corners(corners)],
+                "reference": reference,
+                "corners": ordered,
                 "transform": [[float(v) for v in row] for row in transform],
                 "patches": measured,
             }
@@ -242,4 +265,4 @@ class ChartMarkService:
                 "master": assets.master, "templates": assets.templates}
 
 
-__all__ = ("ChartMarkService", "FORMAT", "FORMAT_V1")
+__all__ = ("ChartMarkService", "FORMAT", "FORMAT_V1", "FORMAT_V2")
