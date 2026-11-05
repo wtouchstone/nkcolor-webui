@@ -1,4 +1,9 @@
-"""Project-scoped roll film base, slope-match mode, and test chart grey line.
+"""Project-scoped roll film base and test chart grey line.
+
+The film base is measured as the first step of a roll analysis run, never
+on open (user direction, 2026-11-04). A roll with no analysis renders as
+plain Nikon. The slope match is removed (2026-11-04); a saved roll that
+holds it opens without it.
 
 The grey line (``nkcolor.nikon.grey_line``, user direction 2026-10-30) moves
 the roll's test chart greys and film base onto Nikon's grey line. Auto
@@ -20,23 +25,24 @@ import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
 from nkcolor.nikon import grey_line, roll_negative
-from nkcolor.nikon.assets import DEFAULT_ASSET_CACHE
 from nkcolor.nikon.pipeline import scanner_pipeline
 
 
-FORMAT = "nkcolor-roll-negative-v1"
-#: Base readings use every second pixel; the slope pool uses every sixth.
+FORMAT = "nkcolor-roll-negative-v2"
+#: v1 also measured the film base when a roll opened, with no analysis run.
+FORMAT_V1 = "nkcolor-roll-negative-v1"
+#: Base readings use every second pixel.
 BASE_STEP = 2
-POOL_STEP = 6
+#: Shown before the film base is measured (copy waits for approval, 2026-11-04).
+IDLE_MESSAGE = "The film base is measured when you analyze or neutralize the roll."
 
 
 class RollNegativeService:
-    """Own one roll's measured film base, slope factors, and slope mode."""
+    """Own one roll's measured film base and test chart grey line."""
 
     def __init__(self):
         self._lock = threading.RLock()
         self._path: Optional[Path] = None
-        self._mode = "off"
         self._calibration: Optional[roll_negative.RollCalibration] = None
         self._grey_line: Optional[grey_line.GreyPath] = None
         self._grey_line_on = False
@@ -47,28 +53,32 @@ class RollNegativeService:
         self._image_count = 0
         self._message = "Open a roll to measure its film base."
 
-    def bind(self, project_cache: Path) -> None:
-        """Load the saved state for one project cache folder."""
+    def bind(self, project_cache: Path, *, analyzed: bool = False) -> None:
+        """Load the saved state for one project cache folder.
+
+        ``analyzed``: the roll has a saved analysis. A v1 file also holds a
+        film base measured on open; it is kept only when the roll has an
+        analysis or a grey line, so a roll with no analysis renders as plain
+        Nikon.
+        """
         path = Path(project_cache) / "roll-negative.json"
-        mode = "off"
         calibration = None
         path_value, path_on, path_summary = None, False, None
         state = "idle"
-        message = "Select Measure roll to read the roll's film base and slope."
+        message = IDLE_MESSAGE
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-            if value.get("format") != FORMAT:
+            if value.get("format") not in (FORMAT, FORMAT_V1):
                 raise ValueError("unsupported roll measurement format")
             if value.get("calibration") is not None:
                 calibration = roll_negative.RollCalibration.from_mapping(value["calibration"])
-            # 2026-10-29: the roll grey-scale analysis replaced the slope
-            # match. A roll saved with the match on opens with it off.
-            mode = "off"
             saved_line = value.get("grey_line")
             if saved_line is not None:
                 path_value = grey_line.GreyPath.from_mapping(saved_line["path"])
                 path_on = bool(saved_line.get("on", True))
                 path_summary = dict(saved_line.get("summary") or {})
+            if value.get("format") == FORMAT_V1 and not analyzed and path_value is None:
+                calibration = None
             if calibration is not None:
                 state = "ready"
                 message = self._ready_message(calibration)
@@ -79,7 +89,6 @@ class RollNegativeService:
             message = f"Could not read the saved roll measurement: {error}"
         with self._lock:
             self._path = path
-            self._mode = mode
             self._calibration = calibration
             self._grey_line, self._grey_line_on, self._grey_line_summary = path_value, path_on, path_summary
             self._revision += 1
@@ -91,7 +100,6 @@ class RollNegativeService:
     def clear(self) -> None:
         with self._lock:
             self._path = None
-            self._mode = "off"
             self._calibration = None
             self._grey_line, self._grey_line_on, self._grey_line_summary = None, False, None
             self._revision += 1
@@ -117,7 +125,6 @@ class RollNegativeService:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         value = {
             "format": FORMAT,
-            "mode": self._mode,
             "calibration": None if self._calibration is None else self._calibration.to_mapping(),
             "grey_line": None if self._grey_line is None else {
                 "path": self._grey_line.to_mapping(),
@@ -140,16 +147,11 @@ class RollNegativeService:
             calibration = self._calibration
             return {
                 "available": self._path is not None,
-                "mode": self._mode,
                 "measured": calibration is not None,
                 "state": self._state,
                 "image_count": int(eligible_images),
                 "measured_image_count": 0 if calibration is None else calibration.frame_count,
                 "base_frames": [0, 0, 0] if calibration is None else list(calibration.base_frames),
-                "factors": None if calibration is None else {
-                    light: [round(float(v), 4) for v in values]
-                    for light, values in calibration.factors.items()
-                },
                 "revision": self._revision,
                 "message": self._message,
                 "grey_line": self._grey_line_status_locked(),
@@ -201,13 +203,11 @@ class RollNegativeService:
         """Return what edit sessions need, or None before a measurement."""
         with self._lock:
             calibration = self._calibration
-            mode = self._mode
             path = self._grey_line if self._grey_line_on else None
         if calibration is None:
             return None
         return roll_negative.RollConversion(
             base=calibration.base_array(),
-            factors=dict(calibration.factors) if mode == "roll" else None,
             grey_line=path,
             # With the test chart correction every frame shares the roll's
             # black point (2026-10-30). Nikon's per-frame balance still runs
@@ -219,27 +219,9 @@ class RollNegativeService:
         conversion = self.conversion()
         return "off" if conversion is None else conversion.fingerprint()
 
-    def set_mode(self, mode: str) -> bool:
-        requested = roll_negative.normalize_slope_mode(mode)
-        with self._lock:
-            if requested == "roll":
-                raise ValueError(
-                    "the slope match was replaced by Auto neutralize in Pre-calibration"
-                )
-            if requested == self._mode:
-                return False
-            previous = self._mode
-            self._mode = requested
-            try:
-                self._write_locked()
-            except Exception:
-                self._mode = previous
-                raise
-            self._revision += 1
-            return True
-
     @staticmethod
     def _read_frame(path: Path):
+        """One frame's film base reading, scan exposures, and scanner."""
         bundle = CaptureBundle.load(path, verify=False)
         manifest = bundle.manifest
         scan = manifest["scan"]
@@ -249,46 +231,37 @@ class RollNegativeService:
             source = np.asarray(tifffile.imread(bundle.path(scan["file"])))
         if source.ndim != 3 or source.shape[2] < 3 or source.dtype != np.uint16:
             raise ValueError(f"{path.name} must contain 16-bit RGB pixels")
-        rgb = source[..., :3]
         exposures = np.asarray(
             [float(scan["exposures"][name]) for name in ("red", "green", "blue")]
         )
         profile = scanner_pipeline(manifest.get("scanner", {}).get("model"))
         if profile is None:
             raise ValueError(f"{path.name} comes from an unsupported scanner")
-        assets = DEFAULT_ASSET_CACHE.get(profile)
         # The scan as Nikon Scan's exposures (`scan.exposures`) would give it.
         # The rescale is per pixel, so it runs after subsampling.
         reading = roll_negative.find_film_base(
             np.asarray(
-                to_nikon_exposures(rgb[::BASE_STEP, ::BASE_STEP], manifest),
+                to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest),
                 dtype=np.float64,
             )
             / 65535.0
         )
-        frame = roll_negative.RollFrame(
-            name=path.name,
-            source16=np.ascontiguousarray(
-                to_nikon_exposures(rgb[::POOL_STEP, ::POOL_STEP], manifest)
-            ),
-            scan_exposures=exposures,
-            nikon_slopes=roll_negative.nikon_slopes(assets.master, assets.templates),
-        )
-        return frame, reading
+        return reading, exposures, profile
 
     def measure(self, paths: Iterable[Path]) -> roll_negative.RollCalibration:
         """Measure paths without changing the saved state."""
-        frames, readings = [], []
+        names, readings, exposures, profiles = [], [], [], set()
         for path in paths:
-            frame, reading = self._read_frame(Path(path))
-            frames.append(frame)
+            reading, scan_exposures, profile = self._read_frame(Path(path))
+            names.append(Path(path).name)
             readings.append(reading)
-        if not frames:
+            exposures.append(scan_exposures)
+            profiles.add(profile.name)
+        if not readings:
             raise ValueError("the roll has no Nikon captures to measure")
-        slopes = {tuple(np.round(frame.nikon_slopes, 6)) for frame in frames}
-        if len(slopes) != 1:
+        if len(profiles) != 1:
             raise ValueError("the roll mixes scanners; measure one scanner's frames at a time")
-        return roll_negative.measure_roll(frames, readings)
+        return roll_negative.measure_roll(names, readings, exposures)
 
     def begin_measurement(self, image_count: int) -> int:
         with self._lock:
@@ -338,9 +311,5 @@ class RollNegativeService:
             self._message = str(error)
             return True
 
-    def needs_initial_measurement(self) -> bool:
-        with self._lock:
-            return self._path is not None and self._calibration is None and self._state == "idle"
 
-
-__all__ = ("RollNegativeService", "FORMAT")
+__all__ = ("RollNegativeService", "FORMAT", "FORMAT_V1", "IDLE_MESSAGE")

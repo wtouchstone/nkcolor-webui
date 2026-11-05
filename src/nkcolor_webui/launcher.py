@@ -13,12 +13,14 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import List, Optional
 
 from nkcolor.native_core import get_native_core
 
+from . import perf_trace
 from .app import serve
 from .runtime_logging import configure_logging
 
@@ -194,6 +196,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project", type=Path, help="roll folder to open at startup")
     parser.add_argument("--browser", dest="browser", action="store_true", default=False)
     parser.add_argument("--no-browser", dest="browser", action="store_false")
+    parser.add_argument(
+        "--trace", action="store_true", default=False,
+        help="write a verbose performance trace beside the server log (also NKCOLOR_TRACE=1)",
+    )
     return parser
 
 
@@ -213,10 +219,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     LOGGER.info("server log: %s", log_path)
     LOGGER.debug("nkscan executable: %s", nkscan)
     print(f"Server log: {log_path}", flush=True)
+    if args.trace or perf_trace.requested():
+        trace = perf_trace.start(log_path.parent)
+        LOGGER.info("performance trace: %s", trace)
+        print(f"Performance trace: {trace}", flush=True)
+        entry = os.environ.get("NKCOLOR_ENTRY_EPOCH", "")
+        perf_trace.event(
+            "startup", data_folder=str(data_folder), log=str(log_path), nkscan=str(nkscan),
+            project=str(args.project or ""),
+            seconds_since_entry=round(time.time() - float(entry), 3) if entry else None,
+        )
 
-    native = get_native_core()
+    with perf_trace.span("startup.native-core"):
+        native = get_native_core()
+    perf_trace.event(
+        "native-core", path=str(getattr(native, "path", "")) or None,
+        cpu_threads=getattr(native, "cpu_threads", None),
+    )
     if native is not None:
-        acceleration = native.configure_acceleration()
+        with perf_trace.span("startup.acceleration-benchmark"):
+            acceleration = native.configure_acceleration()
+        perf_trace.event("acceleration", result=acceleration)
         LOGGER.info(
             "acceleration cpu_threads=%s gpu=%s choices=%s",
             native.cpu_threads,

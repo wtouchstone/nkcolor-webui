@@ -251,7 +251,7 @@ class ChartMarkService:
             if not greys:
                 continue
             editor = open_editor(Path(path))
-            editor.set_roll_conversion(roll_negative.RollConversion(base=base, factors=None))
+            editor.set_roll_conversion(roll_negative.RollConversion(base=base))
             codes = np.array([[min(FS16, max(1.0, round(v))) for v in patch["code"]] for patch in greys])
             converted = editor.light_only_source(codes.astype(np.uint16), light)
             exposures = np.maximum(np.asarray(editor.frame_context.captured_exposures, dtype=np.float64), 1.0)

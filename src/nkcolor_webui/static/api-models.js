@@ -526,13 +526,6 @@
     return adaptSavePrecalPresetRequest(value);
   }
 
-  function serializeRollNegativeModeRequest(value) {
-    const source = record(value, 'roll slope mode request');
-    const mode = String(source.mode || '');
-    if (!['off', 'roll'].includes(mode)) throw new RangeError('roll slope mode must be off or roll');
-    return {mode};
-  }
-
   function serializeRollFrameLightRequest(value) {
     const source = record(value, 'roll frame light request');
     const light = String(source.light || '');
@@ -1056,7 +1049,6 @@
     serializeLevelRequest,
     adaptSavePrecalPresetRequest,
     serializeSavePrecalPresetRequest,
-    serializeRollNegativeModeRequest,
     serializeRollFrameLightRequest,
     serializeGreyLineRequest,
     serializeNeutralizeRequest,

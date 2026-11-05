@@ -379,3 +379,26 @@ def test_the_test_chart_correction_switch_shows_and_switches_the_grey_line(page)
                                "title": copy["greyLineHelp"], "on": True, "changed": 1}
     assert result["off"] == {"pressed": "false", "on": False, "changed": 2}
     assert result["calls"] == [False]
+
+
+@needs_chrome
+def test_the_end_of_an_analysis_run_refreshes_the_roll_film_base(page):
+    """2026-11-04: an analysis run measures the roll film base first, so its
+    end can change every Nikon render."""
+    result = page.evaluate(
+        "(async()=>{" + SETUP +
+        "let saved={available:true,state:'running',task:'collect',image_count:2,analyzed:false,frames:[],result:null,message:'',chart_greys:0,grey_line:null};"
+        "let changed=0;const polls=[];"
+        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
+        "elements:{neutralize,neutralizeHost:host,status,chart,lines,inputs},"
+        "services:{requestStatus:async()=>saved,requestNeutralize:async()=>saved,storage,"
+        "requestLight:async()=>saved,applyCurves:()=>{},schedule:callback=>{polls.push(callback);return polls.length},cancel:()=>{},"
+        "onRollConversionChanged:()=>changed++}});"
+        "await feature.refresh();const running=changed;"
+        "saved={...saved,state:'idle',task:'',analyzed:true};await polls[polls.length-1]();const ended=changed;"
+        "await feature.refresh();const idle=changed;"
+        "feature.dispose();[host,status,chart,lines].forEach(n=>n.remove());"
+        "return {running,ended,idle};})()"
+    )
+
+    assert result == {"running": 0, "ended": 1, "idle": 1}

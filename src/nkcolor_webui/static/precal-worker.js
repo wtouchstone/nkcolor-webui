@@ -748,13 +748,25 @@ async function handle(data){
   throw new Error(`Unknown client processing action: ${data.action}`);
 }
 
+// Performance trace (user request, 2026-11-04): when the server's trace is
+// on (perf_trace.py), the worker times each job and sends it to /api/trace.
+const workerTrace={on:typeof fetch==='function'&&typeof setInterval==='function'&&typeof performance!=='undefined'?null:false,events:[]};
+if(workerTrace.on===null){
+fetch('/api/trace').then(response=>response.json()).then(value=>{workerTrace.on=Boolean(value&&value.on);if(!workerTrace.on)workerTrace.events.length=0}).catch(()=>{workerTrace.on=false;workerTrace.events.length=0});
+setInterval(()=>{if(!workerTrace.on||!workerTrace.events.length)return;const events=workerTrace.events.splice(0,2000);fetch('/api/trace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({events})}).catch(()=>{})},2000);
+}
+function traceJob(name,started,data,error){
+  if(workerTrace.on===false||workerTrace.events.length>=20000)return;
+  workerTrace.events.push({source:'precal-worker',kind:'job',name:String(name),epoch:performance.timeOrigin+started,ms:Math.round((performance.now()-started)*1000)/1000,job:data?.job??null,error:error?String(error&&error.message||error).slice(0,200):undefined});
+}
 self.onmessage=event=>{
+  const started=workerTrace.on===false?0:performance.now();
   if(!event.data?.action){
-    try{const rgba=legacyRender(event.data);self.postMessage({job:event.data.job,width:event.data.width,height:event.data.height,rgba:rgba.buffer},[rgba.buffer])}
-    catch(error){self.postMessage({job:event.data?.job,error:error&&error.message?error.message:String(error)})}
+    try{const rgba=legacyRender(event.data);self.postMessage({job:event.data.job,width:event.data.width,height:event.data.height,rgba:rgba.buffer},[rgba.buffer]);traceJob('legacy render',started,event.data)}
+    catch(error){traceJob('legacy render',started,event.data,error);self.postMessage({job:event.data?.job,error:error&&error.message?error.message:String(error)})}
     return;
   }
   Promise.resolve().then(()=>handle(event.data)).then(result=>{
-    const transfer=result.transfer||[];delete result.transfer;self.postMessage(result,transfer);
-  }).catch(error=>self.postMessage({job:event.data?.job,error:error&&error.message?error.message:String(error)}));
+    const transfer=result.transfer||[];delete result.transfer;self.postMessage(result,transfer);traceJob(event.data.action,started,event.data);
+  }).catch(error=>{traceJob(event.data.action,started,event.data,error);self.postMessage({job:event.data?.job,error:error&&error.message?error.message:String(error)})});
 };

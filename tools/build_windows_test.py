@@ -4,6 +4,10 @@
 This package is for hardware testing before a target-native Windows release.
 It uses Microsoft's Windows libraries through cargo-xwin and prebuilt Windows
 Python wheels. Run the final release build on Windows with build-standalone.ps1.
+
+``--trace`` builds a package that always writes the verbose performance trace
+(``nkcolor_webui.perf_trace``, user request 2026-11-04). Its files carry
+``-trace`` in their names, so the normal package stays as it is.
 """
 
 from __future__ import annotations
@@ -87,6 +91,8 @@ def copy_package(source: Path, destination: Path) -> None:
 
 
 def main() -> int:
+    trace = "--trace" in sys.argv[1:]
+    suffix = "trace" if trace else "test"
     if sys.version_info < (3, 8):
         raise SystemExit("Run this builder with Python 3.8 or newer.")
     cargo_xwin = shutil.which("cargo-xwin")
@@ -195,13 +201,19 @@ def main() -> int:
         OUTPUT / "nkcolor-server.exe",
     )
     shutil.copy2(WEBUI / "packaging" / "standalone_entry.py", runtime / "server.py")
+    if trace:
+        entry = runtime / "server.py"
+        entry.write_text(
+            'import os\n\nos.environ.setdefault("NKCOLOR_TRACE", "1")\n' + entry.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
     shutil.copy2(WEBUI / "packaging" / "README-windows-test.txt", OUTPUT / "README.txt")
     shutil.copy2(WEBUI / "THIRD_PARTY.md", OUTPUT / "THIRD_PARTY.md")
     for dll in runtime.glob("vcruntime*.dll"):
         shutil.copy2(dll, OUTPUT / dll.name)
         shutil.copy2(dll, binary / dll.name)
 
-    archive = WEBUI / "dist" / "nkcolor-server-windows-x86_64-test.zip"
+    archive = WEBUI / "dist" / f"nkcolor-server-windows-x86_64-{suffix}.zip"
     if archive.exists():
         archive.unlink()
     archive = Path(shutil.make_archive(str(archive.with_suffix("")), "zip", root_dir=OUTPUT))
@@ -232,7 +244,7 @@ def main() -> int:
         cwd=WEBUI / "packaging" / "windows-onefile",
         env=onefile_environment,
     )
-    onefile = WEBUI / "dist" / "nkcolor-server-windows-x86_64-test.exe"
+    onefile = WEBUI / "dist" / f"nkcolor-server-windows-x86_64-{suffix}.exe"
     shutil.copy2(
         onefile_target
         / TARGET

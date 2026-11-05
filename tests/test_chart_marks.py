@@ -628,30 +628,55 @@ def test_the_chain_needs_two_grey_patches(tmp_path, monkeypatch):
         state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
 
 
-def test_the_chain_waits_for_a_film_base_measurement_under_way(tmp_path, monkeypatch):
-    """Seen in the real app (2026-10-30): on a new roll the chain reached the
-    film base 0.3 s before its measurement finished and failed."""
-    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
-    readings = iter([None, None, np.zeros(3)])
-    state.roll_negative_service.base = lambda: next(readings)
-    state.roll_negative_service.status = lambda **kw: {"state": "measuring"}
-    state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
-    assert ("fit", "neutralize", True) in calls
+def _unmeasured(state, calls):
+    from types import SimpleNamespace
 
-
-def test_the_chain_measures_the_film_base_when_none_was_measured(tmp_path, monkeypatch):
-    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
     negative = state.roll_negative_service
     measured = []
     negative.base = lambda: np.zeros(3) if measured else None
-    negative.status = lambda **kw: {"state": "idle"}
     negative.begin_measurement = lambda count: calls.append(("measure base", count)) or 7
     negative.mark_measuring = lambda token: token == 7
-    negative.measure = lambda paths: "calibration"
-    negative.commit_measurement = lambda token, calibration: measured.append(calibration) or True
-    state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
-    assert ("measure base", 2) in calls and measured == ["calibration"]
-    assert ("fit", "neutralize", True) in calls
+    negative.measure = lambda paths: SimpleNamespace(frame_count=len(paths), base_frames=(2, 2, 2))
+    negative.commit_measurement = lambda token, calibration: measured.append(calibration.frame_count) or True
+    return measured
+
+
+@pytest.mark.parametrize("inputs", [
+    {"daylight": True, "tungsten": False, "charts": True},
+    {"daylight": False, "tungsten": False, "charts": True},
+    {"daylight": True, "tungsten": False, "charts": False},
+])
+def test_every_analysis_run_measures_the_film_base_first(tmp_path, monkeypatch, inputs):
+    """User direction (2026-11-04): the film base is measured as the first
+    step of an analysis run, and never on open."""
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
+    state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
+    monkeypatch.setattr(state.roll_analysis_service, "neutralize",
+                        lambda frames, bounds, **kw: calls.append("neutralize") or {"curves": {}})
+    measured = _unmeasured(state, calls)
+    state.queue_roll_neutralize(**inputs)
+    assert calls[0] == ("measure base", 2) and calls[1] == "rebuild"
+    assert measured == [2]
+
+
+def test_analyze_roll_measures_the_film_base_first_and_only_once(tmp_path, monkeypatch):
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
+    measured = _unmeasured(state, calls)
+    state.queue_roll_analysis()
+    assert calls[:3] == [("measure base", 2), "rebuild", ("collect", "running")]
+    state.queue_roll_analysis()
+    assert calls.count(("measure base", 2)) == 1 and measured == [2]
+
+
+def test_the_roll_status_measures_nothing(tmp_path, monkeypatch):
+    """User report (2026-11-04): opening a roll said it was measuring film
+    base and slope. The status request started the measurement."""
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
+    _unmeasured(state, calls)
+    state.roll_negative_service.status = lambda **kw: {"state": "idle", **kw}
+    monkeypatch.setattr(state, "_roll_negative_paths", lambda: [tmp_path / "f0.tiff"], raising=False)
+    assert state.roll_negative_status() == {"state": "idle", "eligible_images": 1}
+    assert calls == [] and state.work_queue.labels == []
 
 
 def test_the_test_chart_window_keeps_one_frame_open_without_its_full_scan(tmp_path, monkeypatch):

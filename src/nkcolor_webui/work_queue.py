@@ -13,6 +13,8 @@ import time
 import uuid
 from typing import Callable, Dict, Optional
 
+from . import perf_trace
+
 
 def worker_limits(available_workers: int, requested_workers: Optional[int] = None) -> tuple[int, int]:
     """Return total and background worker limits for image work."""
@@ -131,6 +133,7 @@ class PriorityWorkQueue:
             heapq.heappush(self.pending, task)
             self.condition.notify()
         self._event("work.queued", self._task_details(task))
+        perf_trace.event("work.queued", task=task.name, key=task.key, queued=len(self.pending))
         return future
 
     def run(self, name: str, priority: WorkPriority, function, **options):
@@ -270,7 +273,11 @@ class PriorityWorkQueue:
                 },
             )
             try:
-                result = task.function(WorkContext(self, task.id))
+                with perf_trace.span(
+                    f"work {task.name}", key=task.key, category=task.category, group=task.group,
+                    priority=task.priority, wait_ms=round((started - task.queued_at) * 1000.0, 1),
+                ):
+                    result = task.function(WorkContext(self, task.id))
             except BaseException as error:
                 task.future.set_exception(error)
                 outcome = {"error": str(error)}

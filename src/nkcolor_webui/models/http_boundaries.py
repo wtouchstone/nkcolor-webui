@@ -62,6 +62,7 @@ STATIC_ASSETS = (
     "histogram-view.js",
     "latest-request.js",
     "precal-worker.js",
+    "perf-trace.js",
     "nkcolor-native.wasm",
     "native-math.js",
     "gpu-math.js",

@@ -384,6 +384,7 @@
     _apply(value, requestVersion = this.requestVersion) {
       if (this.disposed || requestVersion !== this.requestVersion) return false;
       const before = this.value.frames;
+      const wasBusy = this._busy();
       this.value = normalizedStatus(value);
       this._draw();
       if (this._busy()) this._schedulePoll(requestVersion);
@@ -399,7 +400,10 @@
       // A new or switched grey line changes every Nikon render.
       const line = this.value.greyLine;
       const key = line ? JSON.stringify([line.on, line.summary]) : '';
-      if (this._greyLineKey !== undefined && key !== this._greyLineKey) this.services.onRollConversionChanged();
+      // An analysis run measures the roll film base first (2026-11-04), so
+      // the end of a run can change every Nikon render too.
+      const lineChanged = this._greyLineKey !== undefined && key !== this._greyLineKey;
+      if (lineChanged || (wasBusy && !this._busy())) this.services.onRollConversionChanged();
       this._greyLineKey = key;
       return true;
     }

@@ -52,24 +52,6 @@ SCAN_PRESET_SETTING_KEYS = (
 
 
 @dataclass(frozen=True)
-class RollNegativeModeRequest:
-    mode: str
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "RollNegativeModeRequest":
-        data = require_mapping(value, "roll slope mode request")
-        if "mode" not in data:
-            raise ValueError("roll slope mode request needs mode")
-        mode = text(data["mode"], "roll slope mode")
-        if mode not in ("off", "roll"):
-            raise ValueError("roll slope mode must be off or roll")
-        return cls(mode=mode)
-
-    def to_mapping(self) -> dict:
-        return {"mode": self.mode}
-
-
-@dataclass(frozen=True)
 class RollFrameLightRequest:
     """The user's light for one analyzed frame (user request, 2026-10-29)."""
 
@@ -728,6 +710,26 @@ class DebugEventRequest:
             }
         )
         return result
+
+
+@dataclass(frozen=True)
+class TraceEventsRequest:
+    """Browser events for the performance trace (``perf_trace``)."""
+
+    events: Tuple[Mapping[str, object], ...] = ()
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "TraceEventsRequest":
+        data = require_mapping(value, "trace events")
+        events = data.get("events", ())
+        if not isinstance(events, (list, tuple)):
+            raise ValueError("trace events must be a list")
+        return cls(tuple(
+            require_mapping(item, "trace event") for item in events[:5000]
+        ))
+
+    def to_mapping(self) -> dict:
+        return {"events": [dict(item) for item in self.events]}
 
 
 @dataclass(frozen=True)

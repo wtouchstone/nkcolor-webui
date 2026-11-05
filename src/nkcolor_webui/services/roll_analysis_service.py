@@ -118,6 +118,11 @@ class RollAnalysisService:
             self._error = error
             self._last_result = None
 
+    def has_record(self) -> bool:
+        """True when the open roll has a saved analysis."""
+        with self._lock:
+            return self._record is not None
+
     def clear(self) -> None:
         with self._lock:
             self._folder = None
@@ -422,7 +427,7 @@ class RollAnalysisService:
         densities = []
         for path, _reference, rows in frames:
             editor = open_editor(Path(path))
-            editor.set_roll_conversion(roll_negative.RollConversion(base=base, factors=None))
+            editor.set_roll_conversion(roll_negative.RollConversion(base=base))
             converted = editor.light_only_source(np.asarray(rows, dtype=np.uint16), light)
             keep = readable(converted)
             exposures = np.maximum(np.asarray(editor.frame_context.captured_exposures, dtype=np.float64), 1.0)

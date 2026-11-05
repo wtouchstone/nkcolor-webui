@@ -38,6 +38,7 @@ ROUTES = (
     RouteBoundary(
         "GET", "/api/debug-log.txt", "EmptyRequest", "TextResponseMetadata", "text"
     ),
+    RouteBoundary("GET", "/api/trace", "EmptyRequest", "TraceStatusResponse", "json"),
     RouteBoundary(
         "GET",
         "/api/histograms",
@@ -127,13 +128,6 @@ ROUTES = (
     RouteBoundary("POST", "/api/render", "RenderRequest", "PngResponseMetadata", "image"),
     RouteBoundary(
         "POST",
-        "/api/precalibration/roll-negative/measure",
-        "EmptyJsonRequest",
-        "RollNegativeStatusResponse",
-        "json",
-    ),
-    RouteBoundary(
-        "POST",
         "/api/precalibration/roll-analysis/collect",
         "EmptyJsonRequest",
         "RollAnalysisStatusResponse",
@@ -165,13 +159,6 @@ ROUTES = (
         "/api/precalibration/grey-line",
         "GreyLineRequest",
         "RollAnalysisStatusResponse",
-        "json",
-    ),
-    RouteBoundary(
-        "POST",
-        "/api/precalibration/roll-negative/mode",
-        "RollNegativeModeRequest",
-        "RollNegativeStatusResponse",
         "json",
     ),
     RouteBoundary(
@@ -251,6 +238,7 @@ ROUTES = (
         "json",
     ),
     RouteBoundary("POST", "/api/debug-log", "DebugEventRequest", "OkResponse", "json"),
+    RouteBoundary("POST", "/api/trace", "TraceEventsRequest", "OkResponse", "json"),
     RouteBoundary(
         "POST", "/api/debug-log/clear", "EmptyJsonRequest", "DebugLogResponse", "json"
     ),

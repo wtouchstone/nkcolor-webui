@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Union
 
+from nkcolor_webui import perf_trace
 from nkcolor_webui.services.export_service import export_format_availability
 from nkcolor_webui.models import (
     DebugEventRequest,
@@ -17,6 +18,8 @@ from nkcolor_webui.models import (
     SharedStateUpdateEnvelope,
     StaticAssetQuery,
     StatusResponse,
+    TraceEventsRequest,
+    TraceStatusResponse,
 )
 
 from .primitives import HttpRequest, HttpResponse, HttpStatusResponse, NOT_FOUND
@@ -67,6 +70,7 @@ _STATIC_TYPES = {
     "histogram-view.js": "text/javascript; charset=utf-8",
     "latest-request.js": "text/javascript; charset=utf-8",
     "precal-worker.js": "text/javascript; charset=utf-8",
+    "perf-trace.js": "text/javascript; charset=utf-8",
     "nkcolor-native.wasm": "application/wasm",
     "native-math.js": "text/javascript; charset=utf-8",
     "gpu-math.js": "text/javascript; charset=utf-8",
@@ -196,6 +200,11 @@ def get(
         response = DebugLogResponse.from_mapping(state.debug_log())
         return _json(response)
 
+    if request.path == "/api/trace":
+        EmptyRequest.from_mapping(request.query)
+        path = perf_trace.trace_path()
+        return _json(TraceStatusResponse(on=path is not None, path="" if path is None else str(path)))
+
     if request.path == "/api/debug-log.txt":
         EmptyRequest.from_mapping(request.query)
         response = DebugLogResponse.from_mapping(state.debug_log())
@@ -225,6 +234,10 @@ def post(request: HttpRequest, state) -> RouteResponse:
             client_id=event.client_id,
         )
         return _json(OkResponse.from_mapping({"ok": True}))
+
+    if request.path == "/api/trace":
+        written = perf_trace.client_events(TraceEventsRequest.from_mapping(request.json).events)
+        return _json(OkResponse.from_mapping({"ok": True, "written": written}))
 
     if request.path == "/api/debug-log/clear":
         EmptyJsonRequest.from_mapping(request.json)

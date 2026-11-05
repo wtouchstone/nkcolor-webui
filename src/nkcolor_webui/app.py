@@ -136,6 +136,7 @@ from .render import (
     StageCache,
 )
 from .runtime_logging import default_log_path
+from . import perf_trace
 from .status_logging import log_status
 from .routes import (
     HttpRequest,
@@ -2333,7 +2334,7 @@ class State:
         return PreparedImageStore(Path(item["metadata"]) / "nkcolor"), "cache"
 
     def _roll_conversion_for_item(self, item: Mapping[str, object]):
-        """Return the roll film base and slope state for a Nikon negative."""
+        """Return the roll film base and grey line for a Nikon negative."""
         if item.get("process") != "negative" or not item.get("nikon_available"):
             return None
         return self.roll_negative_service.conversion()
@@ -2531,8 +2532,10 @@ class State:
         with self.capture_lock:
             opened = self.project_service.replace_project_records(project, records)
             project_generation = opened.generation
-            self.roll_negative_service.bind(project.sidecar)
             self.roll_analysis_service.bind(project.sidecar)
+            self.roll_negative_service.bind(
+                project.sidecar, analyzed=self.roll_analysis_service.has_record()
+            )
             self.chart_mark_service.bind(project.sidecar)
             self.persisted_image_signatures.clear()
             self.thumbnail_service.clear()
@@ -2719,71 +2722,9 @@ class State:
             ]
 
     def roll_negative_status(self) -> Dict[str, object]:
-        paths = self._roll_negative_paths()
-        if paths and self.roll_negative_service.needs_initial_measurement():
-            try:
-                self.queue_roll_negative_measurement()
-            except (RuntimeError, ValueError):
-                pass
-        return self.roll_negative_service.status(eligible_images=len(paths))
-
-    def set_roll_negative_mode(self, mode: str) -> Dict[str, object]:
-        generation = self.project_generation
-        changed = self.roll_negative_service.set_mode(mode)
-        if changed:
-            self._rebuild_derived_pixels(generation)
-            log_status(
-                LOGGER, "NKCOLOR_ROLL_NEGATIVE", "mode",
-                mode=mode, revision=self.roll_negative_service.status()["revision"],
-            )
-        return self.roll_negative_service.status(
-            eligible_images=len(self._roll_negative_paths())
-        )
-
-    def queue_roll_negative_measurement(self) -> Dict[str, object]:
-        generation = self.project_generation
-        paths = self._roll_negative_paths()
-        token = self.roll_negative_service.begin_measurement(len(paths))
-
-        def measure(_context) -> None:
-            if not self.roll_negative_service.mark_measuring(token):
-                return
-            started = time.perf_counter()
-            log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measuring", images=len(paths))
-            try:
-                calibration = self.roll_negative_service.measure(paths)
-                with self.capture_lock:
-                    if generation != self.project_generation:
-                        return
-                if not self.roll_negative_service.commit_measurement(token, calibration):
-                    return
-                self._rebuild_derived_pixels(generation)
-                log_status(
-                    LOGGER, "NKCOLOR_ROLL_NEGATIVE", "ready",
-                    images=calibration.frame_count,
-                    base_frames=list(calibration.base_frames),
-                    factors=json.dumps(
-                        {k: [round(v, 4) for v in f] for k, f in calibration.factors.items()}
-                    ),
-                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
-                )
-            except Exception as error:
-                self.roll_negative_service.fail_measurement(token, error)
-                log_status(
-                    LOGGER, "NKCOLOR_ROLL_NEGATIVE", "failed", level=logging.ERROR,
-                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
-                    error=str(error),
-                )
-                raise
-
-        self.work_queue.submit(
-            "Measure roll film base and slope",
-            WorkPriority.VISIBLE,
-            measure,
-            category="image",
-            key=f"roll-negative:{generation}:{token}",
-        )
-        return self.roll_negative_service.status(eligible_images=len(paths))
+        # The film base is measured by an analysis run, never here (user
+        # direction, 2026-11-04: it ran on every open of an unmeasured roll).
+        return self.roll_negative_service.status(eligible_images=len(self._roll_negative_paths()))
 
     def _roll_analysis_paths(self) -> List[Path]:
         # Every Nikon negative on the roll: the pre-calibration domain needs
@@ -2863,6 +2804,9 @@ class State:
             started = time.perf_counter()
             log_status(LOGGER, "NKCOLOR_ROLL_ANALYSIS", "running", task=task, images=len(paths))
             try:
+                # The film base is the first step of every analysis run
+                if self._ensure_roll_base(generation) is None:
+                    return
                 work(token, generation)
                 log_status(
                     LOGGER, "NKCOLOR_ROLL_ANALYSIS", "ready", task=task, images=len(paths),
@@ -2961,41 +2905,43 @@ class State:
                 raise ValueError("unknown image")
             return Path(item["path"])
 
-    #: How long the test chart chain waits for a film base measurement under way.
-    CHART_BASE_WAIT_SECONDS = 300.0
+    def _ensure_roll_base(self, generation: int):
+        """The roll film base; measure it first when the roll has none.
 
-    def _chart_roll_base(self, generation: int):
-        """The roll film base for the test chart neutralize.
-
-        A new roll measures its film base on its own task; the chain can
-        reach this step first (seen 2026-10-30: the base was ready 0.3 s
-        later). Wait for a measurement under way; when none has run, measure
-        the base here. None when the roll changed meanwhile.
+        Only an analysis run measures it (user direction, 2026-11-04). None
+        when the roll changed meanwhile.
         """
-        deadline = time.monotonic() + self.CHART_BASE_WAIT_SECONDS
-        while True:
-            base = self.roll_negative_service.base()
-            if base is not None:
-                return base
-            state = self.roll_negative_service.status()["state"]
-            if state not in ("queued", "measuring"):
-                break
-            if time.monotonic() > deadline:
-                raise ValueError("the roll film base is not measured yet")
-            time.sleep(0.1)
+        base = self.roll_negative_service.base()
+        if base is not None:
+            return base
         paths = self._roll_analysis_paths()
         token = self.roll_negative_service.begin_measurement(len(paths))
         if not self.roll_negative_service.mark_measuring(token):
-            raise ValueError("the roll film base is not measured yet")
+            return None
+        started = time.perf_counter()
+        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measuring", images=len(paths))
         try:
             calibration = self.roll_negative_service.measure(paths)
         except Exception as error:
             self.roll_negative_service.fail_measurement(token, error)
+            log_status(
+                LOGGER, "NKCOLOR_ROLL_NEGATIVE", "failed", level=logging.ERROR,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                error=str(error),
+            )
             raise
         with self.capture_lock:
             if generation != self.project_generation:
                 return None
-        self.roll_negative_service.commit_measurement(token, calibration)
+        if not self.roll_negative_service.commit_measurement(token, calibration):
+            return None
+        log_status(
+            LOGGER, "NKCOLOR_ROLL_NEGATIVE", "ready",
+            images=calibration.frame_count, base_frames=list(calibration.base_frames),
+            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        )
+        # Every frame's density axis now starts at the roll film base
+        self._rebuild_derived_pixels(generation)
         return self.roll_negative_service.base()
 
     def _queue_chart_neutralize(self, eligible: List[Path], lights, *, collect: bool = False) -> Dict[str, object]:
@@ -3011,9 +2957,7 @@ class State:
                 return
             shared = self.shared_state_service.snapshot().state or {}
             light = str(shared.get("pre_calibration", {}).get("light", "tungsten"))
-            base = self._chart_roll_base(generation)
-            if base is None:
-                return
+            base = self.roll_negative_service.base()
             measured = self.chart_mark_service.grey_above_base(
                 eligible, open_editor=self._roll_analysis_editor, light=light, base=base
             )
@@ -4506,7 +4450,7 @@ class State:
         variant = editor.light_variant(settings.light) if hasattr(editor, "light_variant") else None
         if variant is not None and variant.source_tables is not None:
             raise ValueError(
-                "client Pre-cal previews do not support the sunlight conversion or the roll slope match"
+                "client Pre-cal previews do not support the sunlight conversion or the test chart correction"
             )
         if hasattr(editor, "precalibration_model"):
             model = editor.precalibration_model(settings)
@@ -4648,7 +4592,10 @@ def serve(
             request = urlparse(self.path)
             started = time.perf_counter()
             try:
-                self._do_GET(request)
+                with perf_trace.span(f"http GET {request.path}", query=request.query[:200]) as traced:
+                    self._do_GET(request)
+                    if traced is not None:
+                        traced["status"] = getattr(self, "_response_status", None)
             except Exception as error:
                 status = _request_error_status(error)
                 if status == HTTPStatus.BAD_REQUEST:
@@ -4683,8 +4630,16 @@ def serve(
 
         def do_POST(self):  # noqa: N802
             started = time.perf_counter()
+            path = urlparse(self.path).path
             try:
-                self._do_POST()
+                if path == "/api/trace" or not perf_trace.enabled():
+                    self._do_POST()
+                    return
+                with perf_trace.span(
+                    f"http POST {path}", bytes=int(self.headers.get("Content-Length", "0") or 0)
+                ) as traced:
+                    self._do_POST()
+                    traced["status"] = getattr(self, "_response_status", None)
             finally:
                 log_slow_request(
                     "POST", urlparse(self.path).path, started,

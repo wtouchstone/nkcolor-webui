@@ -22,47 +22,36 @@ def browser():
         yield page
 
 
-def test_measure_polls_shows_factors_and_mode_change_invalidates(browser):
+def test_status_polls_while_measuring_and_a_new_measurement_invalidates(browser):
+    """The film base is measured by an analysis run (2026-11-04). The
+    feature shows its status, polls while it runs, and reports a change."""
     result = browser.evaluate(
         """
         (async()=>{
-          const mode=document.createElement('select');
-          for(const value of ['off','roll']){const o=document.createElement('option');o.value=value;mode.append(o)}
-          const measure=document.createElement('button');
-          const status=document.createElement('p');const factors=document.createElement('p');
-          document.body.append(mode,measure,status,factors);
-          const calls={measure:0,mode:[],changed:0,scheduled:[]};
-          let response={available:true,mode:'off',measured:false,state:'idle',image_count:3,
-            measured_image_count:0,base_frames:[0,0,0],factors:null,revision:1,message:'Ready.'};
+          const status=document.createElement('p');document.body.append(status);
+          const calls={changed:0,scheduled:[]};
+          let response={available:true,measured:false,state:'measuring',image_count:3,
+            measured_image_count:0,base_frames:[0,0,0],revision:1,message:'Measuring 3 roll images.'};
           const controller=new NkcolorRollNegativeFeature.RollNegativeFeature({
-            elements:{mode,measure,status,factors},services:{
+            elements:{status},services:{
               requestStatus:async()=>response,
-              requestMeasure:async()=>{calls.measure++;return{...response,state:'queued',message:'Queued.'}},
-              requestMode:async value=>{calls.mode.push(value);response={...response,mode:value,revision:response.revision+1};return response},
               onChanged:()=>{calls.changed++},
               schedule:callback=>{calls.scheduled.push(callback);return calls.scheduled.length},cancel:()=>{},
             }});
           controller.setContext('/roll',[{id:'a',process:'negative'}]);
           await new Promise(resolve=>setTimeout(resolve,0));
-          const disabledBefore=mode.disabled;
-          measure.click();await new Promise(resolve=>setTimeout(resolve,0));
+          const busyText=status.textContent,polls=calls.scheduled.length;
           response={...response,measured:true,state:'ready',measured_image_count:3,base_frames:[3,3,3],
-            factors:{tungsten:[0.929,1,1.149],sunlight:[0.874,1,1.297]},revision:2,message:'Measured.'};
-          await calls.scheduled.at(-1)();
-          const factorText=factors.textContent;const activeBefore=controller.slopeActive();
-          mode.value='roll';mode.dispatchEvent(new Event('change'));
-          await new Promise(resolve=>setTimeout(resolve,0));
-          const answer={calls:{measure:calls.measure,mode:calls.mode,changed:calls.changed},
-            disabledBefore,factorText,activeBefore,activeAfter:controller.slopeActive(),
-            title:measure.title};
-          controller.dispose();mode.remove();measure.remove();status.remove();factors.remove();
+            revision:2,message:'Measured.'};
+          await calls.scheduled[calls.scheduled.length-1]();
+          const answer={busyText,polls,changed:calls.changed,text:status.textContent,
+            after:calls.scheduled.length,keys:Object.keys(NkcolorRollNegativeFeature)};
+          controller.dispose();status.remove();
           return answer;
         })()
         """
     )
-    assert result["disabledBefore"] is True
-    assert result["calls"]["measure"] == 1
-    assert result["calls"]["mode"] == ["roll"]
-    assert result["calls"]["changed"] == 2
-    assert "blue x1.15" in result["factorText"] and "blue x1.30" in result["factorText"]
-    assert result["activeBefore"] is False and result["activeAfter"] is True
+    assert result["busyText"] == "Measuring 3 roll images." and result["polls"] == 1
+    assert result["changed"] == 1 and result["text"] == "Measured."
+    assert result["after"] == 1
+    assert result["keys"] == ["RollNegativeFeature", "normalizedStatus"]

@@ -305,13 +305,11 @@ class PrecalPresetListResponse:
 @dataclass(frozen=True)
 class RollNegativeStatusResponse:
     available: bool
-    mode: str
     measured: bool
     state: str
     image_count: int
     measured_image_count: int
     base_frames: Tuple[int, int, int]
-    factors: Optional[Mapping[str, Tuple[float, float, float]]]
     revision: int
     message: str
 
@@ -319,41 +317,24 @@ class RollNegativeStatusResponse:
     def from_mapping(cls, value: object) -> "RollNegativeStatusResponse":
         data = require_mapping(value, "roll negative status")
         required = (
-            "available", "mode", "measured", "state", "image_count",
-            "measured_image_count", "base_frames", "factors", "revision", "message",
+            "available", "measured", "state", "image_count",
+            "measured_image_count", "base_frames", "revision", "message",
         )
         if any(name not in data for name in required):
             raise ValueError("roll negative status is missing a required field")
-        mode = text(data["mode"], "roll slope mode")
-        if mode not in ("off", "roll"):
-            raise ValueError("roll slope mode is invalid")
         state = text(data["state"], "roll measurement state")
         if state not in ("idle", "queued", "measuring", "ready", "failed"):
             raise ValueError("roll measurement state is invalid")
         frames = tuple(integer(v, "roll base frame count") for v in data["base_frames"])
         if len(frames) != 3:
             raise ValueError("roll base frame counts need three channels")
-        factors = data["factors"]
-        if factors is not None:
-            source = require_mapping(factors, "roll slope factors")
-            parsed = {}
-            for light, values in source.items():
-                if light not in ("tungsten", "sunlight"):
-                    raise ValueError("roll slope factor light is invalid")
-                items = tuple(finite_float(v, "roll slope factor") for v in values)
-                if len(items) != 3:
-                    raise ValueError("roll slope factors need three channels")
-                parsed[light] = items
-            factors = freeze_mapping(parsed, "roll slope factors")
         return cls(
             available=boolean(data["available"], "roll measurement availability"),
-            mode=mode,
             measured=boolean(data["measured"], "roll measured"),
             state=state,
             image_count=integer(data["image_count"], "roll image count"),
             measured_image_count=integer(data["measured_image_count"], "roll measured image count"),
             base_frames=frames,
-            factors=factors,
             revision=integer(data["revision"], "roll measurement revision"),
             message=text(data["message"], "roll measurement message"),
         )
@@ -361,15 +342,11 @@ class RollNegativeStatusResponse:
     def to_mapping(self) -> dict:
         return {
             "available": self.available,
-            "mode": self.mode,
             "measured": self.measured,
             "state": self.state,
             "image_count": self.image_count,
             "measured_image_count": self.measured_image_count,
             "base_frames": list(self.base_frames),
-            "factors": None if self.factors is None else {
-                light: list(values) for light, values in self.factors.items()
-            },
             "revision": self.revision,
             "message": self.message,
         }

@@ -525,6 +525,24 @@ class LibraryDeleteResponse:
 
 
 @dataclass(frozen=True)
+class TraceStatusResponse:
+    """Whether the performance trace is on (``perf_trace``)."""
+
+    on: bool
+    path: str = ""
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "TraceStatusResponse":
+        data = require_mapping(value, "trace status")
+        if "on" not in data:
+            raise ValueError("trace status needs on")
+        return cls(boolean(data["on"], "trace on"), text(data.get("path", ""), "trace path"))
+
+    def to_mapping(self) -> dict:
+        return {"on": self.on, "path": self.path}
+
+
+@dataclass(frozen=True)
 class OkResponse:
     ok: bool
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
