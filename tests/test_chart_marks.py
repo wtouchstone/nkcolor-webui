@@ -705,7 +705,8 @@ def test_the_test_chart_window_keeps_one_frame_open_without_its_full_scan(tmp_pa
     frame = tmp_path / "frame.tiff"
     frame.write_bytes(b"one")
     state = SimpleNamespace(_test_chart_session=None, _test_chart_lock=threading.Lock(),
-                            _packed_cache_root=lambda path: tmp_path / "cache")
+                            _packed_cache_root=lambda path: tmp_path / "cache",
+                            _prepared_previews=lambda path: None)
     state._roll_analysis_editor = lambda path: app_module.State._roll_analysis_editor(state, path)
     first = app_module.State._test_chart_editor(state, frame)
     assert app_module.State._test_chart_editor(state, frame) is first
@@ -713,6 +714,46 @@ def test_the_test_chart_window_keeps_one_frame_open_without_its_full_scan(tmp_pa
     frame.write_bytes(b"changed")
     assert app_module.State._test_chart_editor(state, frame) is not first
     assert opened == [False, False]
+
+
+def test_the_analysis_opens_a_frame_from_its_saved_previews(tmp_path, monkeypatch):
+    """Performance trace (2026-11-05): an analysis of 14 frames read each full
+    375 MB scan again, 529 s of 534 s. The previews saved when the folder
+    opened hold the same pixels; the full scan is read only without them."""
+    import threading
+    from types import SimpleNamespace
+
+    import nkcolor_webui.app as app_module
+    from nkcolor_webui.prepared_image import PreparedImageStore
+
+    opened = []
+
+    class Session:
+        def __init__(self, path, **options):
+            opened.append(options)
+
+    monkeypatch.setattr(app_module, "NikonEditSession", Session)
+    frame = tmp_path / "frame.tiff"
+    frame.write_bytes(b"scan")
+    item = {"path": str(frame), "image": str(frame), "metadata": str(tmp_path / "meta")}
+    state = SimpleNamespace(capture_lock=threading.RLock(), captures={"a": item},
+                            _packed_cache_root=lambda path: tmp_path / "cache")
+    state._prepared_store_for = lambda record: app_module.State._prepared_store_for(state, record)
+    state._prepared_previews = lambda path: app_module.State._prepared_previews(state, path)
+    app_module.State._roll_analysis_editor(state, frame)
+    assert opened[-1]["preview_qualities"] == () and "preview_sources" not in opened[-1]
+    previews = {name: np.full((4 * size, 6 * size, 3), size, np.uint16)
+                for name, size in (("draft", 1), ("display", 2), ("editor", 3))}
+    PreparedImageStore(tmp_path / "meta" / "nkcolor").save(
+        "cache", frame, previews, np.zeros((3, 2), np.float32), (40, 60, 3), None,
+    )
+    app_module.State._roll_analysis_editor(state, frame)
+    sources = opened[-1]["preview_sources"]
+    assert {name: np.asarray(sources[name]).tolist() for name in sources} == {
+        name: value.tolist() for name, value in previews.items()
+    }
+    assert opened[-1]["preview_infrared_sources"] is None
+    assert app_module.State._prepared_previews(state, tmp_path / "other.tiff") is None
 
 
 def test_the_server_finds_the_patches_and_a_removal_keeps_the_rest(service, tmp_path):

@@ -319,8 +319,15 @@ def _memory_text() -> str:
 
             counters = Counters()
             counters.cb = ctypes.sizeof(Counters)
-            process = ctypes.windll.kernel32.GetCurrentProcess()
-            if ctypes.windll.psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+            # The process handle is pointer-sized; the default int return
+            # cut it on 64-bit Windows, so no memory was written (2026-11-05)
+            kernel32 = ctypes.WinDLL("kernel32")
+            psapi = ctypes.WinDLL("psapi")
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD)
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            process = kernel32.GetCurrentProcess()
+            if psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
                 return f" working-set {counters.WorkingSetSize / 1048576:.0f}MB page-faults {counters.PageFaultCount}"
         except Exception:
             pass

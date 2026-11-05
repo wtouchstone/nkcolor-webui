@@ -2764,9 +2764,33 @@ class State:
         # No preview size is built until a step reads one (2026-11-03). No
         # hash of the whole scan file either, as the Edit tab opens a frame:
         # it took 0.8 s for each 144 MB frame on each open (2026-11-03).
+        # The frame's prepared previews, saved when the folder opened, are
+        # the same pixels, so the full scan is not read again (performance
+        # trace, 2026-11-05: reading 14 full scans took 529 s of a 534 s run).
+        prepared = self._prepared_previews(Path(path))
+        if prepared is None:
+            return NikonEditSession(
+                path, cache_root=self._packed_cache_root(path), preview_qualities=(), verify=False
+            )
         return NikonEditSession(
-            path, cache_root=self._packed_cache_root(path), preview_qualities=(), verify=False
+            path,
+            cache_root=self._packed_cache_root(path),
+            preview_sources=prepared.sources,
+            preview_infrared_sources=prepared.infrared_sources or None,
+            verify=False,
         )
+
+    def _prepared_previews(self, path: Path):
+        """The stored-pixel previews saved for a capture, or None."""
+        with self.capture_lock:
+            item = next(
+                (dict(item) for item in self.captures.values() if str(item.get("path")) == str(path)),
+                None,
+            )
+        if item is None or not item.get("image") or not item.get("metadata"):
+            return None
+        store, key = self._prepared_store_for(item)
+        return store.load(key, Path(item["image"]))
 
     def _test_chart_editor(self, path: Path):
         """The frame open in the test chart window, kept for its next request.
