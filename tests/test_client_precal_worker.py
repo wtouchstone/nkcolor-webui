@@ -115,10 +115,9 @@ process.stdout.write(JSON.stringify(Array.from(new Uint8ClampedArray(answer.rgba
 @pytest.mark.parametrize(
     "capture",
     [
-        Path(__file__).resolve().parents[2] / "nkcolor" / "captures" / "complete-20260902",
+        Path(__file__).resolve().parents[2] / "images/verification/ls50/complete-20260902",
         Path(__file__).resolve().parents[2]
-        / "rolls"
-        / "Packed Nikon Captures"
+        / "images/verification/ls8000/Packed Nikon Captures"
         / "LS-8000 Frame 2 - packed.tiff",
     ],
     ids=["ls5000", "ls8000"],

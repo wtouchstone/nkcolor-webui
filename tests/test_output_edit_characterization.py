@@ -165,7 +165,7 @@ def test_output_renderer_native_backend_matches_the_python_backend():
 
 
 def test_output_stage_runs_after_the_unchanged_nikon_post_cms_pixels():
-    capture = Path(__file__).resolve().parents[2] / "nkcolor/captures/complete-20260902"
+    capture = Path(__file__).resolve().parents[2] / "images/verification/ls50/complete-20260902"
     session = NikonEditSession(capture)
     identity = EditSettings.from_mapping({"cms": False})
     edited_payload = {"cms": False, "output": COMBINED_OUTPUT}

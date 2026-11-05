@@ -11,7 +11,7 @@ from nkcolor_webui.routes.dispatcher import GET_HANDLERS, POST_HANDLERS
 from nkcolor_webui.services.roll_negative_service import FORMAT, RollNegativeService
 
 REPO = Path(__file__).resolve().parents[2]
-ROLL_250D = REPO / "captures/vision3 250d london roll"
+ROLL_250D = REPO / "images/nikon-capture/ls50/vision3 250d london roll"
 
 
 def calibration():

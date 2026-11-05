@@ -1,6 +1,6 @@
 # Autocrop validation
 
-Source image: `nkcolor/captures/complete-20260902/scan.tiff`
+Source image: `images/verification/ls50/complete-20260902/scan.tiff`
 
 NegPy source: commit `ed7cc6fc9cf510c71e451e7fcc81bc167c436298`
 

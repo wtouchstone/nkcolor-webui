@@ -27,7 +27,7 @@ from nkcolor_webui.services.roll_analysis_service import FORMAT, STRIDE, RollAna
 
 REPO = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parents[1] / "src/nkcolor_webui/static"
-AMSTERDAM = REPO / "images/fuji 400 ecn amsterdam"
+AMSTERDAM = REPO / "images/nikon-capture/ls50/fuji 400 ecn amsterdam"
 needs_chrome = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is required")
 
 RESULT = {

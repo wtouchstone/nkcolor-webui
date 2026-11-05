@@ -10,7 +10,7 @@ with ``--compare``.
 
 Run from the workspace root:
     nice -n 15 .venv/bin/python -I nkcolor-webui/tools/benchmark_roll_analysis.py \
-        "images/fuji 400 ecn amsterdam" --save /tmp/roll-before.npz
+        "images/nikon-capture/ls50/fuji 400 ecn amsterdam" --save /tmp/roll-before.npz
 """
 
 from __future__ import annotations

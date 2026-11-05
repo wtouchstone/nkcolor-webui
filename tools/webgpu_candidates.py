@@ -43,8 +43,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from browser_harness import _PLAYWRIGHT_CHROMIUM as PLAYWRIGHT_CHROMIUM, ChromePage  # noqa: E402
 
 CHROME = Path(os.environ.get("NKCOLOR_WEBGPU_CHROME") or (PLAYWRIGHT_CHROMIUM[0] if PLAYWRIGHT_CHROMIUM else "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
-DEFAULT_CAPTURE = ROOT.parent / "nkcolor" / "captures" / "complete-20260902"
-DEFAULT_OUT = ROOT.parent / "artifacts" / "webgpu-candidates"
+DEFAULT_CAPTURE = ROOT.parent / "images" / "verification" / "ls50" / "complete-20260902"
+DEFAULT_OUT = ROOT.parent / "runtime" / "webgpu-candidates"
 
 SCRIPTS = ["curve-editor.js", "hue-curve.js", "features/edit-pixels.js", "native-math.js", "gpu-math.js", "precal-worker.js"]
 

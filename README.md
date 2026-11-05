@@ -67,7 +67,7 @@ pixels. This view does not change the saved edit.
 
 ```bash
 python -m pip install -e ../nkcolor -e .
-nkcolor-webui --capture ../nkcolor/captures/complete-20260902
+nkcolor-webui --capture ../images/verification/ls50/complete-20260902
 ```
 
 The server listens on all local interfaces by default. Open its local IP

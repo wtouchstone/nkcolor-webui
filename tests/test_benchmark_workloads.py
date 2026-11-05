@@ -13,8 +13,7 @@ SPEC.loader.exec_module(benchmark)
 
 PHASE0_CAPTURE = (
     Path(__file__).resolve().parents[2]
-    / "rolls"
-    / "Packed Nikon Captures"
+    / "images/verification/ls8000/Packed Nikon Captures"
     / "LS-8000 Frame 2 - packed.tiff"
 )
 PHASE0_OUTPUTS = {
