@@ -1660,51 +1660,6 @@ def test_selecting_another_complete_scan_keeps_the_analysis_rectangle(browser):
     assert result["emulatedMessage"] == "Open a scan with complete Nikon capture data."
 
 
-def test_sunlight_toggle_writes_light_rebuilds_and_syncs(browser):
-    result = browser.evaluate(
-        """
-        (()=>{
-          const panel=document.createElement('aside'),controls=document.createElement('section');
-          const grid=document.createElement('div'),status=document.createElement('span');
-          const toggle=document.createElement('input');toggle.type='checkbox';
-          const light=document.createElement('input');light.type='checkbox';
-          panel.append(controls,grid,status,toggle,light);document.body.append(panel);
-          const state={light:'tungsten'};
-          const calls={writes:[],custom:0,exact:0,batch:0,schedule:0,rebuild:0};
-          const controller=makePrecalibrationFeature({
-            elements:{panel,controls,grid,status,clientToggle:toggle,lightToggle:light},
-            services:{captureForFrame:()=>null,selectItem:()=>{},loadHistogram:()=>{},
-              readLight:()=>state.light,
-              writeLight:value=>{state.light=value;calls.writes.push(value)},
-              markDensityCustom:()=>{calls.custom++},updateExactMode:()=>{calls.exact++},
-              commitBatchEdits:()=>{calls.batch++},scheduleSharedState:()=>{calls.schedule++},
-              rebuild:()=>{calls.rebuild++}},
-          });
-          const initial=light.checked;
-          light.checked=true;light.dispatchEvent(new Event('change',{bubbles:true}));
-          const afterOn={light:state.light,...calls};
-          light.checked=true;light.dispatchEvent(new Event('change',{bubbles:true}));
-          const repeated=calls.rebuild;
-          state.light='tungsten';controller.syncMatrix();
-          const synced=light.checked;
-          controller.dispose();light.checked=true;light.dispatchEvent(new Event('change',{bubbles:true}));
-          const afterDispose={writes:[...calls.writes]};
-          panel.remove();
-          return{initial,afterOn,repeated,synced,afterDispose};
-        })()
-        """
-    )
-
-    assert result["initial"] is False
-    assert result["afterOn"] == {
-        "light": "sunlight", "writes": ["sunlight"], "custom": 1, "exact": 1,
-        "batch": 1, "schedule": 1, "rebuild": 1,
-    }
-    assert result["repeated"] == 1
-    assert result["synced"] is False
-    assert result["afterDispose"] == {"writes": ["sunlight"]}
-
-
 @pytest.mark.parametrize("preview_delay", [0, 40])
 def test_a_late_gpu_thumbnail_never_replaces_the_exact_one(browser, preview_delay):
     """User, 2026-11-03: render requests carry time stamps, so a GPU image

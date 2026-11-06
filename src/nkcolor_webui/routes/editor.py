@@ -20,6 +20,7 @@ from nkcolor_webui.models import (
     RollAnalysisStatusResponse,
     TestChartImageQuery,
     TestChartMarksRequest,
+    RollFilmRequest,
     RollFrameLightRequest,
     BandingCorrectionRequest,
     BandingCorrectionResponse,
@@ -193,6 +194,11 @@ def post(
             state.queue_roll_neutralize(model.daylight, model.tungsten, model.charts)
         ).to_mapping()
         return HttpResponse.json_response(value, status=202)
+
+    if request.path == "/api/precalibration/roll-film":
+        model = RollFilmRequest.from_mapping(data)
+        value = RollNegativeStatusResponse.from_mapping(state.set_roll_film(model.to_mapping())).to_mapping()
+        return HttpResponse.json_response(value)
 
     if request.path == "/api/precalibration/roll-analysis/light":
         model = RollFrameLightRequest.from_mapping(data)

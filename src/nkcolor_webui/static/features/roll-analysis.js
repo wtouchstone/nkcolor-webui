@@ -503,8 +503,14 @@
 
     /** Switch one image between daylight and tungsten. */
     toggleFrameLight(captureId) {
+      // The frame's light decides its light shift (2026-11-05), so the roll
+      // conversion may change: the roll status says when.
       return this._toggle(captureId, frame => ({light: frame.light === 'tungsten' ? 'daylight' : 'tungsten'}),
-        (key, change) => this.services.requestLight(key, change.light));
+        async (key, change) => {
+          const value = await this.services.requestLight(key, change.light);
+          this.services.onRollConversionChanged();
+          return value;
+        });
     }
 
     async _toggle(captureId, changeFor, request) {

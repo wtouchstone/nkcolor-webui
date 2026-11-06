@@ -231,11 +231,11 @@ class ChartMarkService:
             chart = self._charts.get(str(path))
             return None if chart is None else json.loads(json.dumps(chart))
 
-    def grey_above_base(self, eligible: Iterable[Path], *, open_editor, light: str, base) -> dict:
+    def grey_above_base(self, eligible: Iterable[Path], *, open_editor, base) -> dict:
         """Every grey patch as density above the roll's film base.
 
-        The density is exposure-normalized (scanner exposure adjusted) after
-        the light conversion only, the coordinate of the grey line
+        The density is exposure-normalized (scanner exposure adjusted) on the
+        negative as scanned, the coordinate of the grey line
         (``nkcolor.nikon.grey_line``). Returns the densities, the film base in
         the builder's density scale of the first chart frame, and that frame's
         Nikon curves (``master``, ``templates``).
@@ -253,7 +253,7 @@ class ChartMarkService:
             editor = open_editor(Path(path))
             editor.set_roll_conversion(roll_negative.RollConversion(base=base))
             codes = np.array([[min(FS16, max(1.0, round(v))) for v in patch["code"]] for patch in greys])
-            converted = editor.light_only_source(codes.astype(np.uint16), light)
+            converted = codes.astype(np.uint16)
             exposures = np.maximum(np.asarray(editor.frame_context.captured_exposures, dtype=np.float64), 1.0)
             density = -np.log10(np.maximum(converted.astype(np.float64), 1.0) / FS16) + np.log10(exposures)
             densities.extend((density - base).tolist())

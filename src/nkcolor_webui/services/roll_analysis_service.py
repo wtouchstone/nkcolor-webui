@@ -194,6 +194,19 @@ class RollAnalysisService:
                 "warmth": float(frame["warmth"]),
             } for frame in frames]
 
+    def frame_light(self, path: Path) -> Optional[str]:
+        """One frame's saved light (the user's override first), or None.
+
+        Read on every render of the frame (its film process correction), so
+        it checks no file signature; a changed roll needs a new analysis.
+        """
+        with self._lock:
+            record = self._record
+            if record is None:
+                return None
+            frame = next((f for f in record["frames"] if f["path"] == str(path)), None)
+            return None if frame is None else self._light(frame, record.get("overrides", {}))
+
     def _frame(self, path: Path) -> dict:
         if self._record is None:
             raise RuntimeError("analyze the roll before marking its images")
@@ -414,12 +427,12 @@ class RollAnalysisService:
         return frames, samples
 
     @staticmethod
-    def population_path(frames, *, open_editor, light: str, base) -> roll_grey.GreyScale:
+    def population_path(frames, *, open_editor, base) -> roll_grey.GreyScale:
         """The roll's near-neutral population path, as density above film base.
 
         ``frames`` holds (path, reference, pixel sample) per frame, from the
-        analysis. Each sample is read after the light conversion only, as
-        exposure-normalized density above the roll's film base: the grey
+        analysis. Each sample is read as scanned, as exposure-normalized
+        density above the roll's film base: the grey
         line's coordinate. Below the chart's black patch the grey line follows
         this path (``nkcolor.nikon.grey_line``).
         """
@@ -428,7 +441,7 @@ class RollAnalysisService:
         for path, _reference, rows in frames:
             editor = open_editor(Path(path))
             editor.set_roll_conversion(roll_negative.RollConversion(base=base))
-            converted = editor.light_only_source(np.asarray(rows, dtype=np.uint16), light)
+            converted = np.asarray(rows, dtype=np.uint16)
             keep = readable(converted)
             exposures = np.maximum(np.asarray(editor.frame_context.captured_exposures, dtype=np.float64), 1.0)
             density = -np.log10(converted[keep].astype(np.float64) / roll_grey.FS16) + np.log10(exposures)
@@ -438,7 +451,7 @@ class RollAnalysisService:
         return roll_grey.grey_scale(densities)
 
     @staticmethod
-    def neutralize_from_charts(measured: dict, *, light: str, chart_frames: int, population=None):
+    def neutralize_from_charts(measured: dict, *, chart_frames: int, population=None):
         """Fit the grey line to hand-marked test chart grey patches.
 
         User direction (2026-10-30): when a roll has test charts, only their
@@ -453,7 +466,6 @@ class RollAnalysisService:
         result = grey_line.summary(path, measured["master"], measured["templates"], measured["builder_base"])
         result["frame_count"] = int(chart_frames)
         result["curves"] = IDENTITY
-        result["light"] = light
         result["source"] = "test charts"
         return result, path
 
@@ -462,30 +474,31 @@ class RollAnalysisService:
         """Find the roll's grey scale from the given frames' saved data.
 
         ``frames`` holds (path, reference, pixel sample) per frame.
-        ``precalibration`` holds the shared light conversion and crosstalk
-        matrix. The grey pixels are the ones Nikon Scan's analyzer takes as
+        ``precalibration`` holds the shared crosstalk matrix. ``open_editor``
+        gives each frame's editor with its roll conversion (film process
+        correction), so the grey pixels are read after it, where the curves
+        act. The grey pixels are the ones Nikon Scan's analyzer takes as
         neutral (``roll_grey.nikon_neutral_mask``, user direction
-        2026-11-03), read after the light conversion as Nikon reads its
+        2026-11-03), read after the roll conversion as Nikon reads its
         meter. One pass, no render: until 2026-11-03 every frame was rendered
         through Nikon's inversion four times to weigh its pixels.
         """
         bounds = np.asarray(bounds, dtype=np.float64).reshape(3, 2)
         shared = dict(precalibration or {})
-        light = str(shared.get("light", "tungsten"))
         settings = EditSettings.from_mapping({
-            "cms": False, "light": light, "matrix": shared.get("matrix", np.eye(3).tolist()),
+            "cms": False, "matrix": shared.get("matrix", np.eye(3).tolist()),
             "curves": IDENTITY, "density_bounds": bounds.tolist(),
         })
         densities, weights = [], []
         for path, _reference, rows in frames:
-            # The curves act after the light conversion, on the editor's
+            # The curves act after the roll conversion, on the editor's
             # density axis (the roll film base once it is measured), so
             # measure there
             editor = open_editor(path)
             editor.release_full_source()
             rows = np.asarray(rows, dtype=np.uint16)
             converted = editor.light_source(rows, settings)
-            _tables, reference = editor.density_view(light)
+            _tables, reference = editor.density_view()
             context = editor.frame_context
             neutral = roll_grey.nikon_neutral_mask(
                 converted,
@@ -504,7 +517,6 @@ class RollAnalysisService:
         result = scale.to_mapping()
         result["bounds"] = bounds.tolist()
         result["curves"] = roll_grey.neutralizing_curves(scale, bounds[:, 0], bounds[:, 1])
-        result["light"] = light
         result["neutral_share"] = float(
             sum(float(w.sum()) for w in weights) / max(1, sum(w.size for w in weights))
         )

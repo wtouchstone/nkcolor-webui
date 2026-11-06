@@ -142,6 +142,13 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST",
+        "/api/precalibration/roll-film",
+        "RollFilmRequest",
+        "RollNegativeStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
         "/api/precalibration/roll-analysis/light",
         "RollFrameLightRequest",
         "RollAnalysisStatusResponse",

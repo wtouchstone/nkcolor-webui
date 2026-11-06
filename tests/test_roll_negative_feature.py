@@ -54,4 +54,66 @@ def test_status_polls_while_measuring_and_a_new_measurement_invalidates(browser)
     assert result["busyText"] == "Measuring 3 roll images." and result["polls"] == 1
     assert result["changed"] == 1 and result["text"] == "Measured."
     assert result["after"] == 1
-    assert result["keys"] == ["RollNegativeFeature", "normalizedStatus"]
+    assert result["keys"] == ["RollNegativeFeature", "normalizedStatus", "normalizedFilm", "filmCorrects"]
+
+
+def test_film_settings_post_draw_and_decide_server_renders(browser):
+    """The roll's film settings (user direction, 2026-11-05; copy approved):
+    film type, "Developed in ECN-2" under C-41 only, and the light the film is
+    balanced for. A change posts once; the response redraws the controls."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const status=document.createElement('p'),type=document.createElement('select');
+          for(const value of ['c41','ecn2']){const o=document.createElement('option');o.value=value;type.append(o)}
+          const developed=document.createElement('input');developed.type='checkbox';
+          const host=document.createElement('label');host.append(developed);
+          const balance=document.createElement('select');
+          for(const value of ['daylight','tungsten']){const o=document.createElement('option');o.value=value;balance.append(o)}
+          document.body.append(status,type,host,balance);
+          const posted=[];let film={type:'c41',ecn2_development:false,balance:'daylight'};
+          const base={available:true,measured:true,state:'ready',image_count:3,measured_image_count:3,
+            base_frames:[3,3,3],message:'Measured.'};
+          let revision=1;
+          const controller=new NkcolorRollNegativeFeature.RollNegativeFeature({
+            elements:{status,filmType:type,ecn2Development:developed,ecn2DevelopmentHost:host,filmBalance:balance},
+            services:{
+              requestStatus:async()=>({...base,revision,film}),
+              requestFilm:async value=>{posted.push(value);film=value;revision++;return{...base,revision,film}},
+              schedule:()=>0,cancel:()=>{},
+            }});
+          controller.setContext('/roll',[{id:'a',process:'negative'}]);
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const plain={hidden:host.classList.contains('hidden'),daylight:controller.corrects('daylight'),
+            tungsten:controller.corrects('tungsten'),none:controller.corrects(null)};
+          type.value='ecn2';type.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const ecn2={hidden:host.classList.contains('hidden'),corrects:controller.corrects('daylight')};
+          type.value='c41';type.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          developed.checked=true;developed.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          balance.value='tungsten';balance.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const repeat=await controller.setFilm(controller.film());
+          const answer={plain,ecn2,posted,repeat,film:controller.film()};
+          controller.dispose();
+          type.value='ecn2';type.dispatchEvent(new Event('change'));
+          answer.afterDispose=posted.length;
+          status.remove();type.remove();host.remove();balance.remove();
+          return answer;
+        })()
+        """
+    )
+    # Plain C-41: only a frame in the other light needs the server
+    assert result["plain"] == {"hidden": False, "daylight": False, "tungsten": True, "none": False}
+    assert result["ecn2"] == {"hidden": True, "corrects": True}
+    assert result["posted"] == [
+        {"type": "ecn2", "ecn2_development": False, "balance": "daylight"},
+        {"type": "c41", "ecn2_development": False, "balance": "daylight"},
+        {"type": "c41", "ecn2_development": True, "balance": "daylight"},
+        {"type": "c41", "ecn2_development": True, "balance": "tungsten"},
+    ]
+    assert result["repeat"] is False
+    assert result["film"] == {"type": "c41", "ecn2_development": True, "balance": "tungsten"}
+    assert result["afterDispose"] == 4

@@ -369,7 +369,7 @@ class FileEditSession:
             },
         }
 
-    def absolute_density_bounds(self, light: str = "tungsten") -> np.ndarray:
+    def absolute_density_bounds(self) -> np.ndarray:
         if self._absolute_density_bounds is not None:
             return self._absolute_density_bounds.copy()
         self._absolute_density_bounds, self._density_reference = shared_relative_density_bounds(
@@ -384,7 +384,7 @@ class FileEditSession:
             self.sources["display"], source_max=FS16
         )
 
-    def density_bounds_for_crop(self, crop_bounds, light: str = "tungsten") -> np.ndarray:
+    def density_bounds_for_crop(self, crop_bounds) -> np.ndarray:
         self._ensure_density_coordinate()
         bounds, _reference = shared_relative_density_bounds(
             crop_normalized(self.sources["display"], crop_bounds),
@@ -393,8 +393,7 @@ class FileEditSession:
         )
         return bounds
 
-    def histograms(self, bins: int = 128, density_bounds=None, crop_bounds=None, light: str = "tungsten") -> Dict[str, object]:
-        # The light conversion is Nikon-only; this pixels-only path has none.
+    def histograms(self, bins: int = 128, density_bounds=None, crop_bounds=None) -> Dict[str, object]:
         source = self.sources["display"]
         if crop_bounds is not None:
             source = crop_normalized(source, crop_bounds)
@@ -411,7 +410,7 @@ class FileEditSession:
             payload[name] = (shown / shown.max() if shown.max() else shown).tolist()
         return payload
 
-    def density_at(self, x: float, y: float, density_bounds, light: str = "tungsten") -> list[float]:
+    def density_at(self, x: float, y: float, density_bounds) -> list[float]:
         """Return one editor-preview pixel on the shared density axis."""
         source = self.sources["editor"]
         height, width = source.shape[:2]

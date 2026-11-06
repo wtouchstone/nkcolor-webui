@@ -63,10 +63,11 @@
       <section id="quickActions" class="quick-actions" aria-label="Quick actions"></section>
       <section id="preCalibration" class="precalibration-controls">
         <h2>Pre-calibration</h2>
-        <label class="toggle" title="Convert tungsten film shot in sunlight to match its daylight counterpart (a virtual 85 filter). Runs on the negative before Nikon's builder."><input id="sunlightConversion" type="checkbox" title="Convert tungsten film shot in sunlight to match its daylight counterpart (a virtual 85 filter). Runs on the negative before Nikon's builder."><span>Shot in sunlight (tungsten film)</span></label>
-        <p id="sunlightConversionHelp" class="field-help">Off: tungsten light. On: sunlight, converted with a virtual 85 filter so Vision3 500T matches 250D.</p>
         <details id="rollNegativeSection" open>
           <summary>Roll film base and neutralization</summary>
+          <label>Film type<select id="rollFilmType"><option value="c41">Color negative (C-41)</option><option value="ecn2">ECN-2 film</option></select></label>
+          <label id="rollEcn2DevelopmentHost" class="toggle"><input id="rollEcn2Development" type="checkbox"><span>Developed in ECN-2</span></label>
+          <label>Film balanced for<select id="rollFilmBalance"><option value="daylight">Daylight</option><option value="tungsten">Tungsten</option></select></label>
           <p id="rollNegativeStatus" class="field-help">Open a roll to measure its film base.</p>
           <fieldset id="neutralizeInputs" class="neutralize-inputs"><legend>Neutralize from</legend>
             <label id="neutralizeDaylightHost" class="toggle"><input id="neutralizeDaylight" type="checkbox" checked><span id="neutralizeDaylightLabel">Daylight frames</span></label>

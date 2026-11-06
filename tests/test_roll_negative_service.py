@@ -24,7 +24,7 @@ def test_a_new_roll_has_no_film_base_until_a_measurement(tmp_path):
     """User direction, 2026-11-04: only an analysis run measures the film base."""
     service = RollNegativeService()
     service.bind(tmp_path / "first")
-    assert service.conversion() is None and service.fingerprint() == "off"
+    assert service.conversion() is None
     assert service.status()["state"] == "idle" and service.status()["message"] == IDLE_MESSAGE
     service.commit_measurement(service.begin_measurement(3), calibration())
     assert np.allclose(service.base(), (5.244, 5.646, 5.523))
@@ -91,9 +91,42 @@ def test_routes_are_registered():
     paths = {(boundary.method, boundary.path) for boundary in ROUTES}
     assert ("GET", "/api/precalibration/roll-negative") in paths
     assert "/api/precalibration/roll-negative" in GET_HANDLERS
+    assert ("POST", "/api/precalibration/roll-film") in paths
+    assert "/api/precalibration/roll-film" in POST_HANDLERS
     # The roll measure button and the slope match are removed (2026-11-04)
     for removed in ("/api/precalibration/roll-negative/measure", "/api/precalibration/roll-negative/mode"):
         assert ("POST", removed) not in paths and removed not in POST_HANDLERS
+
+
+def test_film_settings_are_saved_and_give_each_frame_its_correction(tmp_path):
+    """User direction, 2026-11-05: film type, "Developed in ECN-2" and the
+    light the film is balanced for, with each frame's light."""
+    from nkcolor.nikon import process_correction as pc
+
+    service = RollNegativeService()
+    service.bind(tmp_path / "roll")
+    assert service.film() == {"type": "c41", "ecn2_development": False, "balance": "daylight"}
+    # Plain C-41 with no measurement renders as plain Nikon
+    assert service.conversion("daylight") is None and not service.needs_base()
+    assert service.set_film({"type": "ecn2", "ecn2_development": True, "balance": "tungsten"})
+    # ECN-2 film is not "C-41 developed in ECN-2"
+    assert service.film() == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten"}
+    assert not service.set_film(service.film())
+    # Choosing ECN-2 asks for the film base; before it, each frame uses its own
+    assert service.needs_base()
+    before = service.conversion("tungsten")
+    assert not np.isfinite(before.base).any() and before.process == pc.for_frame("ecn2", False, "tungsten", "tungsten")
+    service.commit_measurement(service.begin_measurement(3), calibration())
+    assert not service.needs_base()
+    daylight, tungsten = service.conversion("daylight"), service.conversion("tungsten")
+    assert daylight.process.shift == pc.DAYLIGHT_ON_TUNGSTEN and tungsten.process.shift == (0.0, 0.0, 0.0)
+    assert daylight.fingerprint() != tungsten.fingerprint()
+    again = RollNegativeService()
+    again.bind(tmp_path / "roll")
+    assert again.film() == service.film()
+    assert RollNegativeStatusResponse.from_mapping(again.status()).to_mapping()["film"] == service.film()
+    with pytest.raises(ValueError):
+        service.set_film({"type": "e6", "ecn2_development": False, "balance": "daylight"})
 
 
 @pytest.mark.skipif(not ROLL_250D.exists(), reason="the 250D roll captures are not present")
@@ -116,7 +149,7 @@ def test_the_grey_line_is_saved_switched_and_reaches_the_conversion(tmp_path):
     with pytest.raises(ValueError, match="test charts"):
         service.set_grey_line_on(True)
     assert service.grey_line_status() is None
-    plain = service.fingerprint()
+    plain = service.conversion().fingerprint()
     green = np.linspace(0.6, 1.6, 6)
     path = fit_path(np.column_stack((0.737 * green + 0.108, green, 1.010 * green - 0.084)))
     service.set_grey_line(path, {"lift": 0.12, "patches": 6})
@@ -125,9 +158,9 @@ def test_the_grey_line_is_saved_switched_and_reaches_the_conversion(tmp_path):
     assert service.conversion().roll_balance is True
     assert service.grey_line_status() == {"on": True, "summary": {"lift": 0.12, "patches": 6}}
     assert service.status()["grey_line"]["on"] is True
-    assert service.fingerprint() != plain
+    assert service.conversion().fingerprint() != plain
     assert service.set_grey_line_on(False) is True and service.set_grey_line_on(False) is False
-    assert service.conversion().grey_line is None and service.fingerprint() == plain
+    assert service.conversion().grey_line is None and service.conversion().fingerprint() == plain
     assert service.conversion().roll_balance is False
     again = RollNegativeService()
     again.bind(tmp_path / "roll")

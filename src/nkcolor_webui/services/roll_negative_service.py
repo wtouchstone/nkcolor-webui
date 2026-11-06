@@ -9,6 +9,12 @@ The grey line (``nkcolor.nikon.grey_line``, user direction 2026-10-30) moves
 the roll's test chart greys and film base onto Nikon's grey line. Auto
 neutralize fits it from the roll's test charts; the user can switch it off
 and on. It is saved with the roll measurement.
+
+The film settings (user direction, 2026-11-05) are the roll's film type,
+whether C-41 film was developed in ECN-2, and the light the film is
+balanced for. With each frame's light they give the frame's film process
+correction (``nkcolor.nikon.process_correction``). They are saved with the
+roll measurement.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ import numpy as np
 import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
-from nkcolor.nikon import grey_line, roll_negative
+from nkcolor.nikon import grey_line, process_correction, roll_negative
 from nkcolor.nikon.pipeline import scanner_pipeline
 
 
@@ -35,6 +41,27 @@ FORMAT_V1 = "nkcolor-roll-negative-v1"
 BASE_STEP = 2
 #: Shown before the film base is measured (copy waits for approval, 2026-11-04).
 IDLE_MESSAGE = "The film base is measured when you analyze or neutralize the roll."
+DEFAULT_FILM = {"type": "c41", "ecn2_development": False, "balance": "daylight"}
+
+
+def normalize_film(value) -> dict:
+    """Check a film settings mapping and fill in the defaults."""
+    if value is None:
+        return dict(DEFAULT_FILM)
+    if not isinstance(value, dict):
+        raise ValueError("the film settings must be an object")
+    film = {
+        "type": str(value.get("type", DEFAULT_FILM["type"])),
+        "ecn2_development": bool(value.get("ecn2_development", False)),
+        "balance": str(value.get("balance", DEFAULT_FILM["balance"])),
+    }
+    if film["type"] not in process_correction.FILM_TYPES:
+        raise ValueError("the film type must be c41 or ecn2")
+    if film["balance"] not in process_correction.LIGHTS:
+        raise ValueError("the film balance must be daylight or tungsten")
+    if film["type"] == "ecn2":
+        film["ecn2_development"] = False
+    return film
 
 
 class RollNegativeService:
@@ -47,6 +74,7 @@ class RollNegativeService:
         self._grey_line: Optional[grey_line.GreyPath] = None
         self._grey_line_on = False
         self._grey_line_summary: Optional[dict] = None
+        self._film = dict(DEFAULT_FILM)
         self._revision = 0
         self._task_token = 0
         self._state = "idle"
@@ -64,6 +92,7 @@ class RollNegativeService:
         path = Path(project_cache) / "roll-negative.json"
         calibration = None
         path_value, path_on, path_summary = None, False, None
+        film = dict(DEFAULT_FILM)
         state = "idle"
         message = IDLE_MESSAGE
         try:
@@ -77,6 +106,7 @@ class RollNegativeService:
                 path_value = grey_line.GreyPath.from_mapping(saved_line["path"])
                 path_on = bool(saved_line.get("on", True))
                 path_summary = dict(saved_line.get("summary") or {})
+            film = normalize_film(value.get("film"))
             if value.get("format") == FORMAT_V1 and not analyzed and path_value is None:
                 calibration = None
             if calibration is not None:
@@ -91,6 +121,7 @@ class RollNegativeService:
             self._path = path
             self._calibration = calibration
             self._grey_line, self._grey_line_on, self._grey_line_summary = path_value, path_on, path_summary
+            self._film = film
             self._revision += 1
             self._task_token += 1
             self._state = state
@@ -102,6 +133,7 @@ class RollNegativeService:
             self._path = None
             self._calibration = None
             self._grey_line, self._grey_line_on, self._grey_line_summary = None, False, None
+            self._film = dict(DEFAULT_FILM)
             self._revision += 1
             self._task_token += 1
             self._state = "idle"
@@ -131,6 +163,7 @@ class RollNegativeService:
                 "on": self._grey_line_on,
                 "summary": self._grey_line_summary,
             },
+            "film": self._film,
         }
         temporary = self._path.with_name(f".{self._path.name}.{uuid.uuid4().hex}.tmp")
         try:
@@ -155,6 +188,7 @@ class RollNegativeService:
                 "revision": self._revision,
                 "message": self._message,
                 "grey_line": self._grey_line_status_locked(),
+                "film": dict(self._film),
             }
 
     def _grey_line_status_locked(self) -> Optional[dict]:
@@ -199,25 +233,72 @@ class RollNegativeService:
             self._revision += 1
             return True
 
-    def conversion(self) -> Optional[roll_negative.RollConversion]:
-        """Return what edit sessions need, or None before a measurement."""
+    def film(self) -> dict:
+        with self._lock:
+            return dict(self._film)
+
+    def set_film(self, value) -> bool:
+        """Save the roll's film settings. True on change."""
+        film = normalize_film(value)
+        with self._lock:
+            if film == self._film:
+                return False
+            previous = self._film
+            self._film = film
+            try:
+                self._write_locked()
+            except Exception:
+                self._film = previous
+                raise
+            self._revision += 1
+            return True
+
+    def process_for(self, frame_light) -> process_correction.ProcessCorrection:
+        """One frame's film process correction; ``frame_light`` may be None."""
+        film = self.film()
+        return process_correction.for_frame(
+            film["type"], film["ecn2_development"], film["balance"], frame_light
+        )
+
+    def conversion(self, frame_light=None) -> Optional[roll_negative.RollConversion]:
+        """Return what one frame's edit session needs, or None for plain Nikon.
+
+        ``frame_light`` is the frame's light from the roll analysis, or None.
+        Before a measurement only the process correction can need a
+        conversion; each frame then uses its own film base reading.
+        """
+        process = self.process_for(frame_light)
         with self._lock:
             calibration = self._calibration
             path = self._grey_line if self._grey_line_on else None
-        if calibration is None:
+        if calibration is None and not process.active:
             return None
         return roll_negative.RollConversion(
-            base=calibration.base_array(),
+            base=np.full(3, np.nan) if calibration is None else calibration.base_array(),
             grey_line=path,
             # With the test chart correction every frame shares the roll's
             # black point (2026-10-30). Nikon's per-frame balance still runs
             # (2026-11-02).
             roll_balance=path is not None,
+            # The grey line, when on, replaces the process correction
+            process=process if process.active and path is None else None,
         )
 
-    def fingerprint(self) -> str:
-        conversion = self.conversion()
-        return "off" if conversion is None else conversion.fingerprint()
+    def touch(self) -> None:
+        """Mark that a frame's conversion changed (its light), so the browser
+        renders again."""
+        with self._lock:
+            self._revision += 1
+
+    def needs_base(self) -> bool:
+        """The film settings ask for the film base and the roll has none."""
+        with self._lock:
+            if self._path is None or self._calibration is not None:
+                return False
+            if self._state in ("queued", "measuring"):
+                return False
+            film = dict(self._film)
+        return film["type"] == "ecn2" or film["ecn2_development"]
 
     @staticmethod
     def _read_frame(path: Path):
@@ -312,4 +393,4 @@ class RollNegativeService:
             return True
 
 
-__all__ = ("RollNegativeService", "FORMAT", "FORMAT_V1", "IDLE_MESSAGE")
+__all__ = ("RollNegativeService", "DEFAULT_FILM", "FORMAT", "FORMAT_V1", "IDLE_MESSAGE", "normalize_film")

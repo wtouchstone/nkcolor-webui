@@ -939,7 +939,6 @@ class EditorPreviewCache:
                 for index, name in enumerate(("red", "green", "blue"))
             },
             "matrix": settings.matrix.tolist(),
-            "light": settings.light,
             "density_bounds": None
             if settings.density_bounds is None
             else settings.density_bounds.tolist(),
@@ -2317,7 +2316,7 @@ class State:
             if isinstance(edit, dict):
                 state["edit"] = {
                     key: json.loads(json.dumps(edit[key]))
-                    for key in ("curves", "matrix", "light")
+                    for key in ("curves", "matrix")
                     if key in edit
                 }
             state.pop("frame_edits", None)
@@ -2334,10 +2333,14 @@ class State:
         return PreparedImageStore(Path(item["metadata"]) / "nkcolor"), "cache"
 
     def _roll_conversion_for_item(self, item: Mapping[str, object]):
-        """Return the roll film base and grey line for a Nikon negative."""
+        """Return the roll film base, grey line and this frame's film process
+        correction (the roll's film settings with the frame's light) for a
+        Nikon negative."""
         if item.get("process") != "negative" or not item.get("nikon_available"):
             return None
-        return self.roll_negative_service.conversion()
+        return self.roll_negative_service.conversion(
+            self.roll_analysis_service.frame_light(Path(str(item["path"])))
+        )
 
     def _load_image_edits(self) -> tuple[Dict[str, object], Dict[str, object]]:
         edits = {}
@@ -2404,7 +2407,7 @@ class State:
             edit = saved.get("edit", {})
             shared_edit = {
                 key: json.loads(json.dumps(edit[key]))
-                for key in ("curves", "matrix", "light")
+                for key in ("curves", "matrix")
                 if isinstance(edit, dict) and key in edit
             }
             shared_value = SharedStateFileRecord(
@@ -2897,7 +2900,7 @@ class State:
             result = self.roll_analysis_service.neutralize(
                 self.roll_analysis_service.frames_with_light(eligible, lights),
                 self.project_density_bounds(),
-                open_editor=self._roll_analysis_editor,
+                open_editor=self._converted_roll_editor,
                 precalibration=shared.get("pre_calibration", {}),
             )
             result["inputs"] = {"daylight": bool(daylight), "tungsten": bool(tungsten), "charts": False}
@@ -2921,6 +2924,16 @@ class State:
             if generation != self.project_generation:
                 return False
         return self.roll_analysis_service.commit_collection(token, frames, samples, then="neutralize")
+
+    def _converted_roll_editor(self, path: Path):
+        """A roll analysis editor with the frame's roll conversion: the film
+        process correction acts before the curves, so the curves are measured
+        after it."""
+        editor = self._roll_analysis_editor(path)
+        editor.set_roll_conversion(self.roll_negative_service.conversion(
+            self.roll_analysis_service.frame_light(Path(path))
+        ))
+        return editor
 
     def _roll_analysis_capture_path(self, capture_id: str) -> Path:
         with self.capture_lock:
@@ -2979,11 +2992,9 @@ class State:
         def work(token: int, generation: int) -> None:
             if collect and not self._collect_for_neutralize(token, generation, eligible):
                 return
-            shared = self.shared_state_service.snapshot().state or {}
-            light = str(shared.get("pre_calibration", {}).get("light", "tungsten"))
             base = self.roll_negative_service.base()
             measured = self.chart_mark_service.grey_above_base(
-                eligible, open_editor=self._roll_analysis_editor, light=light, base=base
+                eligible, open_editor=self._roll_analysis_editor, base=base
             )
             # The shadows below the chart's black patch follow the roll's own
             # population, from the checked frames (user report, 2026-10-30;
@@ -2992,10 +3003,10 @@ class State:
             if lights:
                 population = self.roll_analysis_service.population_path(
                     self.roll_analysis_service.frames_with_light(eligible, lights),
-                    open_editor=self._roll_analysis_editor, light=light, base=base,
+                    open_editor=self._roll_analysis_editor, base=base,
                 )
             result, path = self.roll_analysis_service.neutralize_from_charts(
-                measured, light=light,
+                measured,
                 chart_frames=sum(any(p["kind"] == "grey" for p in c["patches"]) for c in charts),
                 population=population,
             )
@@ -3041,8 +3052,7 @@ class State:
         shared = self.shared_state_service.snapshot().state or {}
         precalibration = shared.get("pre_calibration", {})
         settings = EditSettings.from_mapping({
-            "cms": False, "light": str(precalibration.get("light", "tungsten")),
-            "matrix": precalibration.get("matrix", np.eye(3).tolist()),
+            "cms": False, "matrix": precalibration.get("matrix", np.eye(3).tolist()),
         })
         editor = self._test_chart_editor(path)
         rendered, _metadata = editor.render_post_cms(settings, quality="editor")
@@ -3064,8 +3074,36 @@ class State:
         return self.roll_analysis_status()
 
     def set_roll_frame_light(self, capture_id: str, light: str) -> Dict[str, object]:
-        self.roll_analysis_service.set_light(self._roll_analysis_capture_path(capture_id), light)
+        generation = self.project_generation
+        path = self._roll_analysis_capture_path(capture_id)
+        before = self.roll_negative_service.conversion(self.roll_analysis_service.frame_light(path))
+        if self.roll_analysis_service.set_light(path, light):
+            after = self.roll_negative_service.conversion(self.roll_analysis_service.frame_light(path))
+            # The frame's light decides its light shift (2026-11-05)
+            if (before is None) != (after is None) or (
+                before is not None and before.fingerprint() != after.fingerprint()
+            ):
+                self.roll_negative_service.touch()
+                self._rebuild_derived_pixels(generation)
         return self.roll_analysis_status()
+
+    def set_roll_film(self, film: Mapping[str, object]) -> Dict[str, object]:
+        """Save the roll's film settings (user direction, 2026-11-05).
+
+        Choosing an ECN-2 film type measures the roll film base at once when
+        the roll has none (the film-base step of the analysis only).
+        """
+        generation = self.project_generation
+        if self.roll_negative_service.set_film(dict(film)):
+            log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **self.roll_negative_service.film())
+            if self.roll_negative_service.needs_base():
+                self.work_queue.submit(
+                    "Measure roll film base", WorkPriority.VISIBLE,
+                    lambda _context: self._ensure_roll_base(generation),
+                    category="image", key=f"roll-film-base:{generation}",
+                )
+            self._rebuild_derived_pixels(generation)
+        return self.roll_negative_status()
 
     def _item_density_bounds(self, item: Dict[str, object]) -> np.ndarray:
         """Measure representative scan pixels for the shared density axis."""
@@ -3161,7 +3199,7 @@ class State:
                 autocrop.bounds,
                 editor.full_source_shape,
             )
-            bounds = editor.density_bounds_for_crop(crop_bounds, self._density_light())
+            bounds = editor.density_bounds_for_crop(crop_bounds)
             with context["histogram_cache"]["lock"]:
                 context["histogram_cache"]["values"].clear()
             with self.capture_lock:
@@ -3202,7 +3240,7 @@ class State:
                         active_editor.full_source_shape,
                     )
                     ranges.append(
-                        active_editor.density_bounds_for_crop(crop_bounds, self._density_light())
+                        active_editor.density_bounds_for_crop(crop_bounds)
                     )
                 else:
                     ranges.append(self._item_density_bounds(item))
@@ -3219,7 +3257,7 @@ class State:
                     else None
                 )
                 ranges = [
-                    active_editor.density_bounds_for_crop(crop_bounds, self._density_light())
+                    active_editor.density_bounds_for_crop(crop_bounds)
                     if crop_bounds is not None
                     else np.asarray(((0.0, 1.0),) * 3, dtype=np.float32)
                 ]
@@ -3265,12 +3303,6 @@ class State:
                     item["thumbnail_final"] = False
                     item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
 
-    def _density_light(self) -> str:
-        """The shared light: the density axis shows the negative in this light."""
-        edit = (self.shared_state_service.snapshot().state or {}).get("edit", {})
-        light = edit.get("light", "tungsten") if isinstance(edit, Mapping) else "tungsten"
-        return "sunlight" if light == "sunlight" else "tungsten"
-
     def current_histograms(self, wait_for_project: bool = True) -> Dict[str, object]:
         """Measure only the open frame while using the folder-wide density axis."""
         with self.capture_lock:
@@ -3288,17 +3320,19 @@ class State:
         crop_bounds = recovery_raw_bounds(
             self._saved_geometry(capture_id), autocrop.bounds, editor.full_source_shape
         )
-        light = self._density_light()
+        # The density axis shows the negative after the frame's roll conversion
+        conversion = getattr(editor, "roll_conversion", None)
+        converted = "off" if conversion is None else conversion.fingerprint()
         cache_key = np.asarray(bounds, dtype=np.float32).tobytes() + np.asarray(
             crop_bounds, dtype=np.float32
-        ).tobytes() + light.encode("utf-8")
+        ).tobytes() + converted.encode("utf-8")
         if histogram_cache is None:
-            payload = editor.histograms(density_bounds=bounds, crop_bounds=crop_bounds, light=light)
+            payload = editor.histograms(density_bounds=bounds, crop_bounds=crop_bounds)
         else:
             with histogram_cache["lock"]:
                 payload = histogram_cache["values"].get(cache_key)
                 if payload is None:
-                    payload = editor.histograms(density_bounds=bounds, crop_bounds=crop_bounds, light=light)
+                    payload = editor.histograms(density_bounds=bounds, crop_bounds=crop_bounds)
                     histogram_cache["values"][cache_key] = payload
         result = dict(payload)
         result["capture_id"] = capture_id
@@ -3335,7 +3369,7 @@ class State:
         )
         return {
             "capture_id": capture_id,
-            "density": editor.density_at(raw_x, raw_y, bounds, self._density_light()),
+            "density": editor.density_at(raw_x, raw_y, bounds),
         }
 
     def scanner_strip_thumbnail(self) -> Optional[bytes]:
@@ -3631,7 +3665,7 @@ class State:
             payload["geometry"] = geometry
         shared_edit = saved.get("edit", {})
         if isinstance(shared_edit, dict):
-            for key in ("curves", "matrix", "light"):
+            for key in ("curves", "matrix"):
                 if key in shared_edit:
                     payload[key] = shared_edit[key]
         bounds = self._prepared_density_bounds()
@@ -3648,7 +3682,8 @@ class State:
             payload["cms"] = False
         else:
             if item.get("process") == "negative":
-                payload["_roll_conversion"] = self.roll_negative_service.fingerprint()
+                conversion = self._roll_conversion_for_item(item)
+                payload["_roll_conversion"] = "off" if conversion is None else conversion.fingerprint()
             capture = Path(str(item["path"]))
             if capture.is_file():
                 stat = capture.stat()
@@ -3911,7 +3946,7 @@ class State:
                 autocrop.bounds,
                 editor.full_source_shape,
             )
-            density_bounds = editor.density_bounds_for_crop(density_crop, self._density_light())
+            density_bounds = editor.density_bounds_for_crop(density_crop)
             if prepared is not None:
                 prepared_store.update_density_bounds(prepared_key, image, density_bounds)
             if prepared is None and transform is None:
@@ -4263,7 +4298,7 @@ class State:
             payload["geometry"] = geometry
         shared_edit = saved.get("edit", {})
         if isinstance(shared_edit, dict):
-            for key in ("curves", "matrix", "light"):
+            for key in ("curves", "matrix"):
                 if key in shared_edit:
                     payload[key] = shared_edit[key]
         density_bounds = self._prepared_density_bounds()
@@ -4461,7 +4496,7 @@ class State:
                 with self.capture_lock:
                     stored = self.captures.get(capture_id, {}).get("density_bounds")
                 bounds = (
-                    editor.absolute_density_bounds(self._density_light())
+                    editor.absolute_density_bounds()
                     if stored is None
                     else np.asarray(stored, dtype=np.float32).reshape(3, 2)
                 )
@@ -4471,10 +4506,10 @@ class State:
             raise ValueError("client Pre-cal previews do not support highlight recovery")
         if settings.inversion_balance is not None:
             raise ValueError("client Pre-cal previews do not support a manual inversion balance")
-        variant = editor.light_variant(settings.light) if hasattr(editor, "light_variant") else None
+        variant = editor.light_variant() if hasattr(editor, "light_variant") else None
         if variant is not None and variant.source_tables is not None:
             raise ValueError(
-                "client Pre-cal previews do not support the sunlight conversion or the test chart correction"
+                "client Pre-cal previews do not support the film process correction or the test chart correction"
             )
         if hasattr(editor, "precalibration_model"):
             model = editor.precalibration_model(settings)

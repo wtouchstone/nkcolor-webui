@@ -52,6 +52,32 @@ SCAN_PRESET_SETTING_KEYS = (
 
 
 @dataclass(frozen=True)
+class RollFilmRequest:
+    """The roll's film settings (user direction, 2026-11-05)."""
+
+    type: str
+    ecn2_development: bool
+    balance: str
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "RollFilmRequest":
+        data = require_mapping(value, "roll film request")
+        if any(name not in data for name in ("type", "ecn2_development", "balance")):
+            raise ValueError("roll film request needs type, ecn2_development and balance")
+        film_type = text(data["type"], "film type")
+        if film_type not in ("c41", "ecn2"):
+            raise ValueError("film type must be c41 or ecn2")
+        balance = text(data["balance"], "film balance")
+        if balance not in ("daylight", "tungsten"):
+            raise ValueError("film balance must be daylight or tungsten")
+        return cls(type=film_type, ecn2_development=boolean(data["ecn2_development"], "developed in ECN-2"),
+                   balance=balance)
+
+    def to_mapping(self) -> dict:
+        return {"type": self.type, "ecn2_development": self.ecn2_development, "balance": self.balance}
+
+
+@dataclass(frozen=True)
 class RollFrameLightRequest:
     """The user's light for one analyzed frame (user request, 2026-10-29)."""
 

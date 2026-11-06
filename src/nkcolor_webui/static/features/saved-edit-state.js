@@ -157,7 +157,6 @@
       return clone({
         curves: this.state.curves,
         matrix: this.state.matrix,
-        light: this.state.light,
         analysis_rect: this.state.analysis_rect,
         output: this.state.output,
         grading_set: this.state.grading_set,
@@ -175,7 +174,6 @@
       const result = this.snapshot();
       delete result.curves;
       delete result.matrix;
-      delete result.light;
       return result;
     }
 
@@ -299,7 +297,6 @@
         edit.geometry = clone(this._cleanGeometry(clone(change.geometry)));
         delete edit.curves;
         delete edit.matrix;
-        delete edit.light;
         if (JSON.stringify(this._frameEdits[key]?.geometry) !== JSON.stringify(edit.geometry)) {
           changedKeys.push(key);
         }

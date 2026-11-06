@@ -537,7 +537,6 @@
       return JSON.stringify({
         curves: payload.curves,
         matrix: payload.matrix,
-        light: payload.light || 'tungsten',
         analysis_rect: payload.analysis_rect ?? null,
         density_bounds: payload.density_bounds,
         cms: payload.cms,

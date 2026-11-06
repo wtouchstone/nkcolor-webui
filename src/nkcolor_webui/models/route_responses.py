@@ -312,13 +312,14 @@ class RollNegativeStatusResponse:
     base_frames: Tuple[int, int, int]
     revision: int
     message: str
+    film: Tuple[str, bool, str] = ("c41", False, "daylight")
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollNegativeStatusResponse":
         data = require_mapping(value, "roll negative status")
         required = (
             "available", "measured", "state", "image_count",
-            "measured_image_count", "base_frames", "revision", "message",
+            "measured_image_count", "base_frames", "revision", "message", "film",
         )
         if any(name not in data for name in required):
             raise ValueError("roll negative status is missing a required field")
@@ -337,6 +338,7 @@ class RollNegativeStatusResponse:
             base_frames=frames,
             revision=integer(data["revision"], "roll measurement revision"),
             message=text(data["message"], "roll measurement message"),
+            film=_film(data["film"]),
         )
 
     def to_mapping(self) -> dict:
@@ -349,7 +351,17 @@ class RollNegativeStatusResponse:
             "base_frames": list(self.base_frames),
             "revision": self.revision,
             "message": self.message,
+            "film": {"type": self.film[0], "ecn2_development": self.film[1], "balance": self.film[2]},
         }
+
+
+def _film(value: object) -> Tuple[str, bool, str]:
+    data = require_mapping(value, "roll film settings")
+    film_type = text(data.get("type"), "film type")
+    balance = text(data.get("balance"), "film balance")
+    if film_type not in ("c41", "ecn2") or balance not in ("daylight", "tungsten"):
+        raise ValueError("roll film settings are invalid")
+    return film_type, boolean(data.get("ecn2_development"), "developed in ECN-2"), balance
 
 
 @dataclass(frozen=True)

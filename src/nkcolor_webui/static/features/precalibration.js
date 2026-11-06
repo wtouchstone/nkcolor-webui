@@ -196,7 +196,6 @@
         }
       }
       const matrixStateEnabled = matrixEnabled || presetEnabled;
-      const lightEnabled = Boolean(elements.lightToggle);
       const curveStateEnabled = densityEnabled || presetEnabled;
       this._FrameCard = requireFunction(components.FrameCard, 'FrameCard');
       const KeyedList = requireFunction(components.KeyedList, 'KeyedList');
@@ -334,12 +333,6 @@
         writeMatrix: matrixStateEnabled
           ? requireFunction(services.writeMatrix, 'writeMatrix')
           : optionalFunction(services.writeMatrix, 'writeMatrix'),
-        readLight: lightEnabled
-          ? requireFunction(services.readLight, 'readLight')
-          : optionalFunction(services.readLight, 'readLight', () => 'tungsten'),
-        writeLight: lightEnabled
-          ? requireFunction(services.writeLight, 'writeLight')
-          : optionalFunction(services.writeLight, 'writeLight'),
         clearDensityHistory: optionalFunction(
           services.clearDensityHistory,
           'clearDensityHistory',
@@ -427,8 +420,6 @@
       this.densityPopup = null;
       this.densityPopupWatch = 0;
       this._matrixEnabled = matrixEnabled;
-      this._lightToggle = lightEnabled ? elements.lightToggle : null;
-      this._lightChange = () => this._writeLight(this._lightToggle.checked ? 'sunlight' : 'tungsten');
       this._matrixHost = elements.matrixHost || null;
       this._matrixControls = [];
       this._matrixDragging = false;
@@ -533,10 +524,6 @@
         }
       }
       if (matrixEnabled) this._createMatrixControls(components.RangeControl);
-      if (this._lightToggle) {
-        this._lightToggle.checked = this.services.readLight(this.model) === 'sunlight';
-        this._lightToggle.addEventListener('change', this._lightChange);
-      }
       if (presetEnabled) {
         presetElements.select.onchange = () => this._applySelectedPreset();
         presetElements.save.onclick = () => this._savePreset();
@@ -1169,24 +1156,8 @@
 
     syncMatrix() {
       if (this.disposed) return false;
-      if (this._lightToggle) {
-        this._lightToggle.checked = this.services.readLight(this.model) === 'sunlight';
-      }
       if (!this._matrixEnabled) return false;
       for (const entry of this._matrixControls) entry.control.sync();
-      return true;
-    }
-
-    _writeLight(value) {
-      if (this.disposed) return false;
-      const light = value === 'sunlight' ? 'sunlight' : 'tungsten';
-      if (this.services.readLight(this.model) === light) return false;
-      this.services.writeLight(light, this.model);
-      this.services.markDensityCustom(this.model);
-      this.services.updateExactMode(this.model);
-      this.services.commitBatchEdits(this.model);
-      this.services.scheduleSharedState(this.model);
-      this.services.rebuild(this.model);
       return true;
     }
 
@@ -1689,7 +1660,6 @@
       this.active = false;
       this.panel.classList.remove('active');
       this.clientToggle.removeEventListener('change', this._clientChange);
-      this._lightToggle?.removeEventListener('change', this._lightChange);
       if (this._sourceRequest?.cancel) this._sourceRequest.cancel();
       this._sourceRequest = null;
       for (const request of this._histogramRequests.values()) request.cancel?.();

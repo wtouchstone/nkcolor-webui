@@ -93,9 +93,6 @@ class FakeEditor:
     def set_roll_conversion(self, conversion):
         self.roll_conversion = conversion
 
-    def light_only_source(self, codes, light):
-        return codes
-
     def builder_film_base(self):
         return nikon_builder.DEFAULT_DENSITIES + 0.15
 
@@ -110,7 +107,7 @@ def test_the_shadow_toe_comes_from_the_roll_population():
     rows = np.clip(np.round(65535 * 10 ** -density), 1, 65535).astype(np.uint16)
     rows = np.repeat(rows, 30, axis=0)
     population = RollAnalysisService.population_path(
-        [(Path("a.tiff"), None, rows)], open_editor=lambda p: editor, light="tungsten", base=np.full(3, 0.05))
+        [(Path("a.tiff"), None, rows)], open_editor=lambda p: editor, base=np.full(3, 0.05))
     toe_green = np.asarray(population.green) < 0.3
     assert np.all(np.asarray(population.blue)[toe_green] - np.asarray(population.green)[toe_green] > 0.03)
     greens = np.linspace(0.6, 1.4, 6)
@@ -119,7 +116,7 @@ def test_the_shadow_toe_comes_from_the_roll_population():
                 "master": editor.precalibration_builder.assets.master,
                 "templates": editor.precalibration_builder.assets.templates}
     result, path = RollAnalysisService.neutralize_from_charts(
-        measured, light="tungsten", chart_frames=1, population=population)
+        measured, chart_frames=1, population=population)
     assert result["toe"] is True and path.toe_green
 
 
@@ -183,10 +180,10 @@ def test_patches_are_measured_saved_and_used_for_the_grey_scale(service, tmp_pat
     assert json.loads((tmp_path / "cache/test-charts.json").read_text())["format"] == FORMAT
     # Density above the roll film base, scanner exposure adjusted
     base = np.array([0.05, 0.05, 0.05])
-    measured = service.grey_above_base([path], open_editor=lambda p: editor, light="tungsten", base=base)
+    measured = service.grey_above_base([path], open_editor=lambda p: editor, base=base)
     assert np.allclose(measured["densities"], np.array(editor.levels) - base, atol=1e-4)
     assert np.allclose(editor.roll_conversion.base, base)
-    result, grey_path = RollAnalysisService.neutralize_from_charts(measured, light="tungsten", chart_frames=1)
+    result, grey_path = RollAnalysisService.neutralize_from_charts(measured, chart_frames=1)
     assert result["source"] == "test charts" and result["frame_count"] == 1 and result["patches"] == 6
     # The grey line works on the raw negative, so the curves stay straight
     assert all(points == [[0.0, 0.0], [1.0, 1.0]] for points in result["curves"].values())
@@ -268,7 +265,7 @@ def test_neutralize_needs_two_grey_patches():
                 "master": editor.precalibration_builder.assets.master,
                 "templates": editor.precalibration_builder.assets.templates}
     with pytest.raises(ValueError, match="at least two grey patches"):
-        RollAnalysisService.neutralize_from_charts(measured, light="tungsten", chart_frames=1)
+        RollAnalysisService.neutralize_from_charts(measured, chart_frames=1)
 
 
 @pytest.fixture(scope="module")

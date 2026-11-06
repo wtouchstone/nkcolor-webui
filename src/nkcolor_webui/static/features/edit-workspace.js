@@ -332,7 +332,6 @@
       return {
         curves: original ? defaults.curves : this.state.curves,
         matrix: original ? defaults.matrix : this.state.matrix,
-        light: original ? 'tungsten' : (this.state.light || 'tungsten'),
         analysis_rect: original ? null : this.state.analysis_rect,
         density_bounds: this.services.readDensityBounds(),
         output: original ? defaults.output : this.state.output,

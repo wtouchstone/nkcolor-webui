@@ -97,7 +97,6 @@
         pre_calibration: {
           curves: clone(edit.curves),
           matrix: clone(edit.matrix),
-          ...(edit.light === undefined ? {} : {light: edit.light}),
         },
         frame_edits: this._savedEdits.serializeFrameEdits(),
         geometry_drafts: this._geometry.snapshotDrafts(),

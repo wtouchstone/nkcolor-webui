@@ -61,7 +61,6 @@ class PrecalibrationKey:
     matrix: tuple
     density_bounds: object
     analysis_rect: object
-    light: str = "tungsten"
     inversion_balance: object = None
 
     @classmethod
@@ -78,7 +77,6 @@ class PrecalibrationKey:
                 else _array_tuple(settings.density_bounds)
             ),
             analysis_rect=settings.analysis_rect,
-            light=settings.light,
             inversion_balance=settings.inversion_balance,
         )
 

@@ -33,6 +33,7 @@ from .http_boundaries import (
 )
 from .operations import (
     TestChartMarksRequest,
+    RollFilmRequest,
     RollFrameLightRequest,
     BandingCorrectionRequest,
     BandingCorrectionResponse,
@@ -108,6 +109,7 @@ __all__ = [
     "ApiError",
     "RollAnalysisStatusResponse",
     "TestChartMarksRequest",
+    "RollFilmRequest",
     "RollFrameLightRequest",
     "BandingCorrectionRequest",
     "BandingCorrectionResponse",

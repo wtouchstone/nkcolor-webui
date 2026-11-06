@@ -164,7 +164,6 @@
   function exactDeviations(state) {
     const changes = [];
     if (state.analysis_rect) changes.push('Analysis rectangle');
-    if ((state.light || 'tungsten') !== 'tungsten') changes.push('Sunlight conversion');
     if (
       RGB_CHANNELS.some(channel => !curveIsIdentity(state.curves[channel]))
       || state.matrix.some((row, rowIndex) => row.some(
@@ -835,7 +834,6 @@
       if (resetAll) this._listen(resetAll, 'click', () => {
         for (const channel of RGB_CHANNELS) this.state.curves[channel] = this._identity();
         this.state.matrix = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-        this.state.light = 'tungsten';
         this.state.enhancement = {
           gem: 0,
           roc: 0,

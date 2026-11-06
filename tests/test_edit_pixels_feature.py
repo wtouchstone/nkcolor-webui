@@ -330,7 +330,6 @@ def test_base_preview_cache_hit_invalidation_and_disposal(browser):
     assert json.loads(result["first"]["key"]) == {
         "curves": {"revision": 1},
         "matrix": [[1]],
-        "light": "tungsten",
         "analysis_rect": None,
         "density_bounds": [[0, 1]],
         "cms": True,

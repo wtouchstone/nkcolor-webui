@@ -535,6 +535,15 @@
     return {capture_id: captureId, light};
   }
 
+  function serializeRollFilmRequest(value) {
+    const source = record(value, 'roll film request');
+    const type = String(source.type || '');
+    if (!['c41', 'ecn2'].includes(type)) throw new RangeError('film type must be c41 or ecn2');
+    const balance = String(source.balance || '');
+    if (!['daylight', 'tungsten'].includes(balance)) throw new RangeError('film balance must be daylight or tungsten');
+    return {type, ecn2_development: type === 'c41' && Boolean(source.ecn2_development), balance};
+  }
+
   function serializeNeutralizeRequest(value) {
     const source = record(value, 'neutralize request');
     const result = {};
@@ -1049,6 +1058,7 @@
     serializeLevelRequest,
     adaptSavePrecalPresetRequest,
     serializeSavePrecalPresetRequest,
+    serializeRollFilmRequest,
     serializeRollFrameLightRequest,
     serializeGreyLineRequest,
     serializeNeutralizeRequest,

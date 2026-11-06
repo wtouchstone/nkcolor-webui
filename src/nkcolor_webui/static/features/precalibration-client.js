@@ -72,6 +72,10 @@
         ? serializers.reference
         : null;
       this._cleanGeometry = requireFunction(options.cleanGeometry, 'cleanGeometry');
+      // True when the frame's roll conversion (test chart grey line or film
+      // process correction) changes the raw negative: the server renders it.
+      this._requiresServer = typeof options.requiresServer === 'function'
+        ? options.requiresServer : () => false;
       if (!options.defaultOutput || typeof options.defaultOutput !== 'object') {
         throw new TypeError('PrecalibrationClientRenderer needs the default output.');
       }
@@ -162,7 +166,7 @@
         && item?.nikon_available
         && !edit?.highlight_recovery
         && edit?.inversion_balance?.nikon !== false
-        && (edit?.light || 'tungsten') === 'tungsten'
+        && !this._requiresServer(item)
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
         && this.decisionFor('precal', Boolean(edit?.cms)) !== 'server',
@@ -178,7 +182,7 @@
         && item?.nikon_available
         && !edit?.highlight_recovery
         && edit?.inversion_balance?.nikon !== false
-        && (edit?.light || 'tungsten') === 'tungsten'
+        && !this._requiresServer(item)
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)
         && !dee.enabled
