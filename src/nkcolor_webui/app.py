@@ -1284,6 +1284,33 @@ class CropPreviewCache:
         return self.values.get_or_create(key, build).value
 
 
+
+def _scan_read_multi_line(bundle) -> bool:
+    """Whether a capture's stored scan was read with more than one CCD row.
+
+    nkscan's CCD record says so. Captures from before that record (nkscan
+    0.17, scanned up to 2026-10-31) carry no record, but the removed
+    scan-time banding correction left its evidence (``evidence/banding.json``)
+    on each scan it corrected, and it ran only on multi-line scans: 500T
+    Canon Beach roll 2, frames 008-014, kept a 36-line pattern of 0.13-0.34%
+    in red that the Edit correction never reached (user report, 2026-11-06,
+    ``diagnostics/500t-banding``). A Super Fine scan reads one row.
+    """
+    hashes = bundle.manifest.get("sha256", {})
+    record = next((name for name in hashes if str(name).endswith("nkscan-ccd.txt")), None)
+    if record is not None:
+        try:
+            return CcdGeometry.parse(bundle.path(record).read_text()).ccd_rows >= 2
+        except (OSError, ValueError):
+            return False
+    if "evidence/banding.json" not in hashes:
+        return False
+    try:
+        command = json.loads(bundle.path("evidence/command.json").read_text())
+    except (OSError, ValueError, KeyError):
+        return True
+    return "--superfine" not in command
+
 class State:
     @property
     def server_id(self) -> str:
@@ -3733,11 +3760,7 @@ class State:
             bundle = CaptureBundle.load(
                 capture, verify=False, cache_root=self._packed_cache_root(capture)
             )
-            hashes = bundle.manifest.get("sha256", {})
-            record = next((name for name in hashes if str(name).endswith("nkscan-ccd.txt")), None)
-            applies = record is not None and (
-                CcdGeometry.parse(bundle.path(record).read_text()).ccd_rows >= 2
-            )
+            applies = _scan_read_multi_line(bundle)
         except (OSError, ValueError, KeyError, TypeError):
             applies = False
         self._banding_applicable[key] = applies
@@ -3746,21 +3769,15 @@ class State:
     def _banding_transform(self, item: Mapping[str, object], capture: Path):
         """The per-frame banding correction for one capture.
 
-        None for a scan read with one CCD row or without nkscan's CCD record.
+        None for a scan not known to be read multi-line
+        (``_scan_read_multi_line``).
 
         The measurement is cached beside the image's other app data and is
         tied to the scan's hash.
         """
         bundle = CaptureBundle.load(capture, verify=False, cache_root=self._packed_cache_root(capture))
         hashes = bundle.manifest.get("sha256", {})
-        record = next((name for name in hashes if str(name).endswith("nkscan-ccd.txt")), None)
-        if record is None:
-            # Without nkscan's CCD record the scan is not known to be multi-line
-            return None
-        try:
-            if CcdGeometry.parse(bundle.path(record).read_text()).ccd_rows < 2:
-                return None
-        except (OSError, ValueError):
+        if not _scan_read_multi_line(bundle):
             return None
         scan_hash = str(hashes.get(bundle.manifest["scan"]["file"], ""))
         cache = Path(item["metadata"]) / "nkcolor" / "banding-frame.json"

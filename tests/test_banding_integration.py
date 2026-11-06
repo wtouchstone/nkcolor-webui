@@ -184,3 +184,29 @@ def test_a_frame_without_a_saved_choice_takes_the_banding_default():
     assert State._banding_enabled(state_with(off), "a") is False
     chosen = {"frame_edits": {"capture:a": {"banding_correction": False}}}
     assert State._banding_enabled(state_with(chosen), "a") is False
+
+
+def test_older_multi_line_captures_without_a_ccd_record_get_the_correction(tmp_path):
+    """Regression (user report, 2026-11-06): 500T Canon Beach roll 2 frames
+    008-014 were scanned multi-line with nkscan 0.17, before the CCD record,
+    so the Edit banding correction never ran and its switch did nothing. The
+    removed scan-time correction's evidence marks such scans multi-line; a
+    Super Fine scan and a scan with neither record nor evidence stay out."""
+    import json
+    from types import SimpleNamespace
+    from nkcolor_webui.app import _scan_read_multi_line
+
+    def bundle(files):
+        for name, text in files.items():
+            (tmp_path / name.replace("/", "_")).write_text(text)
+        return SimpleNamespace(
+            manifest={"sha256": {name: "x" for name in files}},
+            path=lambda name: tmp_path / name.replace("/", "_"),
+        )
+
+    multi = json.dumps(["nkscan.exe", "scan", "--samples", "1"])
+    fine = json.dumps(["nkscan.exe", "scan", "--superfine"])
+    assert _scan_read_multi_line(bundle({"evidence/banding.json": "{}", "evidence/command.json": multi}))
+    assert not _scan_read_multi_line(bundle({"evidence/banding.json": "{}", "evidence/command.json": fine}))
+    assert not _scan_read_multi_line(bundle({"evidence/command.json": multi}))
+    assert not _scan_read_multi_line(bundle({"evidence/nkscan-ccd.txt": "not a record"}))
