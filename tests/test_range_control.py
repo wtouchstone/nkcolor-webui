@@ -151,6 +151,7 @@ def test_destroy_removes_input_and_change_listeners(browser):
             "pointercancel",
             "lostpointercapture",
             "dblclick",
+            "mousedown",
         ],
         "removed": [
             "input",
@@ -160,6 +161,7 @@ def test_destroy_removes_input_and_change_listeners(browser):
             "pointercancel",
             "lostpointercapture",
             "dblclick",
+            "mousedown",
         ],
         "calls": [],
         "destroyed": True,
@@ -185,8 +187,9 @@ def test_100_event_drag_has_fixed_listeners_and_one_commit(browser):
     )
 
     assert result == {
-        "listeners": 7,
-        "removed": 7,
+        # +1 since 2026-11-06: mousedown stops a double-click from selecting text
+        "listeners": 8,
+        "removed": 8,
         "writes": 100,
         "previews": 100,
         "commits": 1,
@@ -354,6 +357,38 @@ def test_a_double_click_on_the_label_resets_the_slider(browser):
     )
 
     assert result == {"state": 0, "slider": "0", "events": [["commit", 0]], "afterDestroy": 7}
+
+
+def test_a_double_click_reset_selects_no_text(browser):
+    """User report, 2026-11-06: double-clicking a slider to reset it selected
+    text. The second press of a double-click is stopped on the slider and its
+    label, and the reset clears any selection."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const label=document.createElement('label'),input=document.createElement('input'),
+            output=document.createElement('output');
+          input.type='range';input.id='noSelectSlider';input.min='0';input.max='10';input.value='4';
+          label.htmlFor='noSelectSlider';label.textContent='Distance';
+          document.body.append(label,input,output);let state=4;
+          const control=new NkcolorRangeControl.RangeControl({
+            input,output,read:()=>state,write:value=>{state=value},preview:()=>{},commit:()=>{},reset:1,
+          });
+          const press=(target,detail)=>{const event=new MouseEvent('mousedown',{bubbles:true,cancelable:true,detail});
+            target.dispatchEvent(event);return event.defaultPrevented};
+          const first={input:press(input,1),label:press(label,1)};
+          const second={input:press(input,2),label:press(label,2)};
+          const range=document.createRange();range.selectNodeContents(label);
+          getSelection().removeAllRanges();getSelection().addRange(range);
+          input.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}));
+          const answer={first,second,state,selected:getSelection().toString()};
+          control.destroy();label.remove();input.remove();output.remove();return answer;
+        })()
+        """
+    )
+
+    assert result == {"first": {"input": False, "label": False}, "second": {"input": True, "label": True},
+                      "state": 1, "selected": ""}
 
 
 def _press(browser, x, y):

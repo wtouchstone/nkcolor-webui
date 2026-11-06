@@ -107,6 +107,25 @@ class ProjectItem:
     metadata: Optional[Path] = None
     scan_hash: Optional[str] = None
     infrared_available: bool = False
+    #: The scan command asked for Super Fine (one CCD row); False when unknown
+    super_fine: bool = False
+
+
+def scanned_super_fine(bundle) -> bool:
+    """True only when the capture's scan command asked for Super Fine.
+
+    Super Fine reads one CCD row, so the scan has no multi-line banding. A
+    capture without its command, or with an unreadable one, is not known to
+    be Super Fine (user direction, 2026-11-06: say Super Fine only when it is
+    certain).
+    """
+    if "evidence/command.json" not in bundle.manifest.get("sha256", {}):
+        return False
+    try:
+        command = json.loads(bundle.path("evidence/command.json").read_text())
+    except (OSError, ValueError, KeyError):
+        return False
+    return isinstance(command, list) and "--superfine" in command
 
 
 class Project:
@@ -236,6 +255,7 @@ class Project:
                 scan = manifest["scan"]
                 scan_hash = str(manifest["sha256"][scan["file"]])
                 infrared_available = scan.get("infrared_channel") == 3
+                super_fine = scanned_super_fine(bundle)
                 _nikon_available, warning = nikon_evidence(manifest)
                 frame_number = manifest.get("frame", {}).get("number")
                 frame = int(frame_number) - 1 if frame_number is not None else None
@@ -251,6 +271,7 @@ class Project:
                     metadata,
                     scan_hash,
                     infrared_available,
+                    super_fine,
                 )
                 items.append(item)
             except Exception as error:

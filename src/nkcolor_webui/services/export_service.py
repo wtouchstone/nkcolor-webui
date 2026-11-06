@@ -106,7 +106,9 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
             f"{EXPORT_FORMATS[format_name].label} support is not available in this build"
         )
     if format_name == "jxl":
-        lossless = bool(encoding["lossless"])
+        # libjxl: distance 0 is mathematically lossless, the same file as the
+        # lossless switch (measured 2026-11-06); 1.0 is "visually lossless"
+        lossless = bool(encoding["lossless"]) or float(encoding["distance"]) == 0.0
         return imagecodecs.jpegxl_encode(
             image,
             effort=int(encoding["effort"]),

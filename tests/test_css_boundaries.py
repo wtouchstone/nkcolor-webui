@@ -120,7 +120,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_605_unique_rules():
+def test_split_contains_611_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -145,10 +145,12 @@ def test_split_contains_605_unique_rules():
     # 2026-10-30: -1: four corners replace the level guides in the test
     # chart popout (no warp layer: -2 +1; guide line, pending guide, and
     # handle became the hint, corner outline, and corner handle).
+    # 2026-11-06: +6: no text selection on a slider row (2) and plain
+    # disabled sliders and switches (4).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 605
-    assert len(proposed) == 605
+    assert sum(proposed.values()) == 611
+    assert len(proposed) == 611
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

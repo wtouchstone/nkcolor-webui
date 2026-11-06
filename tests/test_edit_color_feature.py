@@ -995,3 +995,36 @@ def test_grey_midpoint_drag_sets_the_channel_gamma_and_adds_no_point(browser):
     assert result["commits"] == ["curve-gamma"]
     assert result["otherGamma"] == 1
     assert result["afterWhite"] == pytest.approx(0.2 + 0.4 * 0.25)
+
+
+def test_banding_switch_is_disabled_only_on_a_certain_super_fine_scan(browser):
+    """User direction, 2026-11-06: disable the switch and say Super Fine and
+    one CCD row only when the scan command says Super Fine."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makeEditColorFeature({lifecycle:true,setBanding:async enabled=>enabled});
+          fixture.feature.bind();
+          const box=fixture.bandingCorrection;
+          const start={disabled:box.disabled,title:box.title};
+          fixture.feature.setBandingAvailability(false);
+          const fine={disabled:box.disabled,title:box.title};
+          fixture.feature.setBandingAvailability(true);
+          const back={disabled:box.disabled,title:box.title};
+          box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const afterToggle=box.disabled;
+          fixture.feature.dispose();
+          return {start,fine,back,afterToggle};
+        })()
+        """
+    )
+
+    assert result["start"] == {"disabled": False, "title": ""}
+    assert result["fine"] == {
+        "disabled": True,
+        "title": "Not available: this scan was made in Super Fine mode, which reads one CCD row, "
+                 "so it has no multi-line banding to correct.",
+    }
+    assert result["back"] == {"disabled": False, "title": ""}
+    assert result["afterToggle"] is False

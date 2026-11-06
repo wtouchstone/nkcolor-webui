@@ -2317,6 +2317,7 @@ class State:
             "scan_hash": item.scan_hash,
             "nikon_available": item.capture is not None and item.warning is None,
             "infrared_available": item.infrared_available,
+            "super_fine": item.super_fine,
             "warning": item.warning,
             "preview": False,
             "frame": item.frame,

@@ -110,13 +110,21 @@
       this.input.addEventListener('lostpointercapture', this._pointerEnd);
       this.input.addEventListener('dblclick', this._doubleClick);
       // A double-click on the slider's label resets it too (user direction,
-      // 2026-10-29).
+      // 2026-10-29). The second press of a double-click must not select the
+      // label or nearby text (user report, 2026-11-06).
       this._labels = Array.from(this.input.labels || []);
       this._labelDoubleClick = event => {
         this._onDoubleClick(event);
         root.getSelection?.()?.removeAllRanges();
       };
-      for (const label of this._labels) label.addEventListener('dblclick', this._labelDoubleClick);
+      this._noSelect = event => {
+        if (event.detail > 1) event.preventDefault();
+      };
+      this.input.addEventListener('mousedown', this._noSelect);
+      for (const label of this._labels) {
+        label.addEventListener('dblclick', this._labelDoubleClick);
+        label.addEventListener('mousedown', this._noSelect);
+      }
       if (this._editableOutput) {
         this.output.addEventListener('change', this._outputChange);
         this.output.addEventListener('keydown', this._outputKey);
@@ -177,7 +185,11 @@
       this.input.removeEventListener('pointercancel', this._pointerEnd);
       this.input.removeEventListener('lostpointercapture', this._pointerEnd);
       this.input.removeEventListener('dblclick', this._doubleClick);
-      for (const label of this._labels) label.removeEventListener('dblclick', this._labelDoubleClick);
+      this.input.removeEventListener('mousedown', this._noSelect);
+      for (const label of this._labels) {
+        label.removeEventListener('dblclick', this._labelDoubleClick);
+        label.removeEventListener('mousedown', this._noSelect);
+      }
       if (this._editableOutput) {
         this.output.removeEventListener('change', this._outputChange);
         this.output.removeEventListener('keydown', this._outputKey);
@@ -312,6 +324,7 @@
       this._start(finiteValue(this.input.value));
       this._setDirect(this._reset());
       event.preventDefault();
+      root.getSelection?.()?.removeAllRanges();
     }
   }
 

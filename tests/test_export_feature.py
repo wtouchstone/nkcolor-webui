@@ -395,7 +395,8 @@ def test_export_feature_shows_each_formats_settings_and_sends_them_in_a_browser(
                 "labels": ["Lossless", "Quality", "Effort", "Color detail"],
             },
         }
-        assert state["lockedWhileLossless"] is True
+        # JPEG XL distance stays live with Lossless on (2026-11-06): it couples instead
+        assert state["lockedWhileLossless"] is False
         assert state["unlocked"] is False
         assert state["jxl"] == ["jxl", 16, {"lossless": False, "distance": 2.5, "effort": 9}]
         assert state["avif"] == [
@@ -406,3 +407,43 @@ def test_export_feature_shows_each_formats_settings_and_sends_them_in_a_browser(
         assert state["kept"] == {"lossless": False, "distance": 2.5, "effort": 9}
         assert state["keptDepth"] == "8"
         assert state["avifDepth"] == "12"
+
+
+def test_jpeg_xl_lossless_and_distance_move_together_in_a_browser():
+    """User direction (2026-11-06): Lossless forces distance 0; moving the
+    distance off 0 clears Lossless; distance 0 sets it. libjxl distance 0 is
+    the lossless file (measured)."""
+    with running_browser() as page:
+        install_feature(page, selection="{selected:[],active:{id:'active'}}")
+        state = page.evaluate(
+            """(async()=>{
+              const format=document.getElementById('exportFormat');
+              format.value='jxl';format.dispatchEvent(new Event('change'));
+              const lossless=document.getElementById('exportEncoding-jxl-lossless');
+              const value=document.getElementById('exportEncoding-jxl-distanceValue');
+              const slider=document.getElementById('exportEncoding-jxl-distance');
+              const read=()=>({lossless:lossless.checked,shown:value.value,
+                sent:{...__exportFeature.encodingFor('jxl')},slider:slider.disabled});
+              const start=read();
+              lossless.checked=false;lossless.dispatchEvent(new Event('change'));
+              const unticked=read();
+              value.value='3';value.dispatchEvent(new Event('change'));
+              const moved=read();
+              lossless.checked=true;lossless.dispatchEvent(new Event('change'));
+              const ticked=read();
+              lossless.checked=false;lossless.dispatchEvent(new Event('change'));
+              const back=read();
+              value.value='0';value.dispatchEvent(new Event('change'));
+              const zero=read();
+              return {start,unticked,moved,ticked,back,zero};
+            })()"""
+        )
+        assert state["start"]["lossless"] is True and state["start"]["sent"]["distance"] == 0
+        assert state["start"]["slider"] is False
+        # Unticking Lossless returns to libjxl's default distance, 1.0
+        assert state["unticked"]["sent"]["distance"] == 1 and state["unticked"]["lossless"] is False
+        assert state["moved"]["sent"] == {"lossless": False, "distance": 3, "effort": 7}
+        assert state["ticked"]["sent"]["distance"] == 0 and state["ticked"]["shown"] == "0.0"
+        # The last lossy distance comes back
+        assert state["back"]["sent"]["distance"] == 3
+        assert state["zero"]["lossless"] is True and state["zero"]["sent"]["lossless"] is True

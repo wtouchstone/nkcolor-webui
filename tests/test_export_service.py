@@ -171,7 +171,7 @@ def test_all_formats_and_bit_depths_reach_renderer_and_writer(
         ),
         (
             {"items": [{"id": "frame"}], "format": "jxl", "encoding": {"distance": 30}},
-            "JPEG XL distance must be from 0.1 to 25.0",
+            "JPEG XL distance must be from 0.0 to 25.0",
         ),
         (
             {"items": [{"id": "frame"}], "format": "png", "encoding": {"quality": 90}},
@@ -626,3 +626,23 @@ def test_tiff_compression_that_needs_imagecodecs_says_so(tmp_path, monkeypatch):
             "tiff",
             ExportEncoding.from_mapping("tiff", {"compression": "zstd"}),
         )
+
+
+def test_jpeg_xl_distance_zero_is_lossless(monkeypatch):
+    """User direction (2026-11-06): distance 0 is lossless. libjxl gives the
+    same file for distance 0 and the lossless switch (measured)."""
+    from nkcolor_webui.services import export_service
+
+    calls = []
+
+    class Codec:
+        available = True
+
+    fake = type("ImageCodecs", (), {
+        "JPEGXL": Codec,
+        "jpegxl_encode": staticmethod(lambda image, **options: calls.append(options) or b"jxl"),
+    })
+    monkeypatch.setattr(export_service, "imagecodecs", fake)
+    encoding = export_service.ExportEncoding.from_mapping("jxl", {"lossless": False, "distance": 0})
+    export_service._encode(np.zeros((2, 2, 3), np.uint16), encoding, 16)
+    assert calls[-1]["lossless"] is True and calls[-1]["distance"] is None

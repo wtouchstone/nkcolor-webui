@@ -352,6 +352,7 @@
           'highlight recovery input',
         ),
         bandingCorrection: optionalElement(elements.bandingCorrection, 'banding correction input'),
+        bandingCorrectionControl: optionalElement(elements.bandingCorrectionControl, 'banding correction control'),
         nikonColorBalance: optionalElement(elements.nikonColorBalance, 'Nikon color balance input'),
         inversionBalanceControls: optionalElement(
           elements.inversionBalanceControls,
@@ -550,6 +551,7 @@
       this._bound = false;
       this._disposed = false;
       this._infraredAvailable = false;
+      this._bandingAvailable = true;
 
       this._overviewView = new this._HistogramView({
         mode: 'combined-rgb-canvas',
@@ -804,7 +806,7 @@
         try {
           await this._setBanding(enabled);
         } finally {
-          bandingCorrection.disabled = false;
+          bandingCorrection.disabled = !this._bandingAvailable;
         }
         if (this._disposed || this.state.banding_correction !== enabled) return;
         this._lifecycle.markNikonRebuild(detail);
@@ -977,6 +979,28 @@
       }
       this._syncEnhancementControls();
       return this._infraredAvailable;
+    }
+
+    /**
+     * Disable the banding switch on a scan known to be Super Fine (user
+     * direction, 2026-11-06: only when the scan command says so; unknown
+     * scans keep the switch).
+     */
+    setBandingAvailability(available) {
+      this._bandingAvailable = Boolean(available);
+      const {bandingCorrection, bandingCorrectionControl} = this._elements;
+      const why = 'Not available: this scan was made in Super Fine mode, which reads one CCD row, so it has no multi-line banding to correct.';
+      for (const element of [bandingCorrection, bandingCorrectionControl]) {
+        if (!element) continue;
+        if (this._bandingAvailable) element.removeAttribute('title');
+        else element.title = why;
+      }
+      if (bandingCorrection) bandingCorrection.disabled = !this._bandingAvailable;
+      if (bandingCorrectionControl) {
+        bandingCorrectionControl.classList.toggle('unavailable', !this._bandingAvailable);
+        bandingCorrectionControl.setAttribute('aria-disabled', String(!this._bandingAvailable));
+      }
+      return this._bandingAvailable;
     }
 
     _bindCurveActions() {

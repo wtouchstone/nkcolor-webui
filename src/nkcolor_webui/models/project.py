@@ -25,6 +25,7 @@ _FIELDS = (
     "process",
     "nikon_available",
     "infrared_available",
+    "super_fine",
     "warning",
     "preview",
     "frame",
@@ -45,6 +46,7 @@ class ProjectItemApiRecord:
     process: Optional[str] = None
     nikon_available: bool = False
     infrared_available: bool = False
+    super_fine: bool = False
     warning: Optional[str] = None
     preview: bool = False
     frame: Optional[int] = None
@@ -88,6 +90,7 @@ class ProjectItemApiRecord:
                 data.get("infrared_available", False),
                 "project item infrared availability",
             ),
+            super_fine=boolean(data.get("super_fine", False), "project item Super Fine"),
             warning=optional_text(data.get("warning"), "project item warning"),
             preview=boolean(data.get("preview", False), "project item preview"),
             frame=frame,
@@ -128,4 +131,7 @@ class ProjectItemApiRecord:
                 "thumbnail_version": self.thumbnail_version,
             }
         )
+        # Sent only for a scan known to be Super Fine (2026-11-06)
+        if self.super_fine:
+            result["super_fine"] = True
         return result

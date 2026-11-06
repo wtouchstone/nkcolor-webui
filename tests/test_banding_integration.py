@@ -210,3 +210,21 @@ def test_older_multi_line_captures_without_a_ccd_record_get_the_correction(tmp_p
     assert not _scan_read_multi_line(bundle({"evidence/banding.json": "{}", "evidence/command.json": fine}))
     assert not _scan_read_multi_line(bundle({"evidence/command.json": multi}))
     assert not _scan_read_multi_line(bundle({"evidence/nkscan-ccd.txt": "not a record"}))
+
+
+def test_super_fine_only_when_the_scan_command_says_so(tmp_path):
+    """User direction, 2026-11-06: call a scan Super Fine only when certain."""
+    import json
+    from types import SimpleNamespace
+    from nkcolor_webui.project import scanned_super_fine
+
+    def bundle(files):
+        for name, text in files.items():
+            (tmp_path / name.replace("/", "_")).write_text(text)
+        return SimpleNamespace(manifest={"sha256": {name: "x" for name in files}},
+                               path=lambda name: tmp_path / name.replace("/", "_"))
+
+    assert scanned_super_fine(bundle({"evidence/command.json": json.dumps(["nkscan", "scan", "--superfine"])}))
+    assert not scanned_super_fine(bundle({"evidence/command.json": json.dumps(["nkscan", "scan"])}))
+    assert not scanned_super_fine(bundle({}))
+    assert not scanned_super_fine(bundle({"evidence/command.json": "not json"}))

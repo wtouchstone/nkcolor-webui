@@ -244,8 +244,24 @@
       const values = this._encoding[format];
       const host = this._elements.exportEncoding;
       const lossyControls = [];
+      // JPEG XL: distance 0 is lossless (user direction, 2026-11-06). Lossless
+      // moves the distance to 0; a distance above 0 clears Lossless, and 0
+      // sets it. The distance slider stays live.
+      const coupled = format === 'jxl' && 'distance' in spec.settings && 'lossless' in spec.settings;
+      const fallbackDistance = coupled ? Number(spec.settings.distance[2]) || 1 : 0;
+      let lastLossy = coupled && Number(values.distance) > 0 ? Number(values.distance) : fallbackDistance;
+      let losslessBox = null;
+      let distanceControl = null;
+      if (coupled) {
+        if (values.lossless === true) values.distance = 0;
+        else if (Number(values.distance) === 0) values.lossless = true;
+      }
       const syncLossless = () => {
         const off = values.lossless === true;
+        if (coupled) {
+          if (losslessBox) losslessBox.checked = off;
+          if (distanceControl) distanceControl.sync(values.distance);
+        }
         for (const {control, element} of lossyControls) {
           if (control) {
             control.setDisabled(off, LOSSLESS_REASON);
@@ -266,8 +282,17 @@
           input.type = 'checkbox';
           input.id = id;
           input.checked = Boolean(values[name]);
+          if (coupled && name === 'lossless') losslessBox = input;
           input.addEventListener('change', () => {
             values[name] = input.checked;
+            if (coupled && name === 'lossless') {
+              if (input.checked) {
+                if (Number(values.distance) > 0) lastLossy = Number(values.distance);
+                values.distance = 0;
+              } else {
+                values.distance = lastLossy;
+              }
+            }
             syncLossless();
           });
           const span = this._document.createElement('span');
@@ -305,6 +330,14 @@
             read: () => values[name],
             write: value => {
               values[name] = Number(Number(value).toFixed(digits));
+              if (coupled && name === 'distance') {
+                if (values.distance > 0) lastLossy = values.distance;
+                const lossless = values.distance === 0;
+                if (lossless !== (values.lossless === true)) {
+                  values.lossless = lossless;
+                  if (losslessBox) losslessBox.checked = lossless;
+                }
+              }
             },
             preview: () => {},
             commit: () => {},
@@ -313,7 +346,8 @@
           });
           this._encodingControls.push(control);
           host.append(row);
-          if (LOSSY_SETTINGS.has(name)) lossyControls.push({control});
+          if (coupled && name === 'distance') distanceControl = control;
+          else if (LOSSY_SETTINGS.has(name)) lossyControls.push({control});
         }
       }
       if (FORMAT_HELP[format]) {

@@ -556,8 +556,9 @@ EXPORT_ENCODING_SETTINGS: Mapping[str, Mapping[str, tuple]] = {
     "tiff": {"compression": ("choice", ("deflate", "lzw", "zstd", "none"), "deflate")},
     "png": {"level": ("integer", (0, 9), 3)},
     "jxl": {
+        # Distance 0 is lossless; the browser ticks Lossless there (2026-11-06)
         "lossless": ("boolean", None, True),
-        "distance": ("number", (0.1, 25.0), 1.0),
+        "distance": ("number", (0.0, 25.0), 1.0),
         "effort": ("integer", (1, 10), 7),
     },
     "jpeg": {"quality": ("integer", (1, 100), 92), "chroma": ("choice", _CHROMA, "444")},

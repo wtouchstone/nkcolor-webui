@@ -222,7 +222,7 @@
     return adaptScanFrameRequest(value);
   }
 
-  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'infrared_available', 'warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
+  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'infrared_available', 'super_fine', 'warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
 
   function adaptProjectItem(value) {
     const source = record(value, 'project item');
@@ -250,6 +250,8 @@
       process: nullableString(source.process, 'project item.process'),
       nikon_available: boolean(source.nikon_available, false, 'project item.nikon_available'),
       infrared_available: boolean(source.infrared_available, false, 'project item.infrared_available'),
+      // Sent only for a scan known to be Super Fine, as by the server (2026-11-06)
+      ...(boolean(source.super_fine, false, 'project item.super_fine') ? {super_fine: true} : {}),
       warning: nullableString(source.warning, 'project item.warning'),
       preview: boolean(source.preview, false, 'project item.preview'),
       frame,
@@ -727,7 +729,7 @@
     png: {label: 'PNG', bitDepths: [16, 8], settings: {level: ['integer', [0, 9], 3]}},
     jxl: {label: 'JPEG XL', bitDepths: [16, 8], settings: {
       lossless: ['boolean', null, true],
-      distance: ['number', [0.1, 25], 1],
+      distance: ['number', [0, 25], 1],
       effort: ['integer', [1, 10], 7],
     }},
     jpeg: {label: 'JPEG', bitDepths: [8], settings: {

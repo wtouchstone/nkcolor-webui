@@ -189,6 +189,9 @@
       if (typeof this.features.color.setInfraredAvailability === 'function') {
         this.features.color.setInfraredAvailability(Boolean(context.infraredAvailable));
       }
+      if (typeof this.features.color.setBandingAvailability === 'function') {
+        this.features.color.setBandingAvailability(!context.superFine);
+      }
       if (!context.cmsSupported) this.state.cms = false;
       this.elements.cms.checked = Boolean(this.state.cms);
       this.elements.highlightRecovery.checked = Boolean(this.state.highlight_recovery);
@@ -475,6 +478,7 @@
             cmsSupported: Boolean(result.cms_supported),
             nikonAvailable: Boolean(result.nikon_available),
             infraredAvailable: Boolean(activeItem.infrared_available),
+            superFine: Boolean(activeItem.super_fine),
           });
           this.services.acceptSelection(context);
           this._startBackground(
