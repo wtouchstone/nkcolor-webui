@@ -198,3 +198,37 @@ def test_the_roll_reads_an_own_base_scan_at_nikons_exposures(tmp_path):
     step = roll_negative_service.BASE_STEP
     expected = np.rint(pixels[::step, ::step].astype(np.float64) * scale).clip(0, 65535)
     assert np.array_equal(reading.value, find_film_base(expected / 65535.0).value)
+
+
+def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):
+    """Regression (2026-11-05): choosing "Developed in ECN-2" left the status
+    idle until a background job began, so the browser did not wait for the
+    film base. The request now begins the measurement; the job finishes it."""
+    import threading
+    from types import SimpleNamespace
+    from nkcolor_webui.app import State
+
+    service = RollNegativeService()
+    service.bind(tmp_path / "roll")
+    queued, seen = [], []
+
+    class LaterQueue:
+        def submit(self, label, _priority, run, **_options):
+            seen.append(service.status()["state"])
+            queued.append(run)
+
+    state = object.__new__(State)
+    state.__dict__.update(roll_negative_service=service, work_queue=LaterQueue())
+    state.capture_lock = threading.RLock()
+    state.project_generation = 1
+    monkeypatch.setattr(state, "_roll_analysis_paths", lambda: [tmp_path / "a.tiff"], raising=False)
+    monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: None, raising=False)
+    monkeypatch.setattr(state, "roll_negative_status", lambda: service.status(), raising=False)
+    monkeypatch.setattr(service, "measure", lambda paths: calibration())
+    status = state.set_roll_film({"type": "c41", "ecn2_development": True, "balance": "daylight"})
+    assert status["state"] == "queued" and seen == ["queued"]
+    queued[0](None)
+    assert service.status()["state"] == "ready" and service.base() is not None
+    # A roll that has its film base measures nothing
+    assert not state.set_roll_film({"type": "ecn2", "ecn2_development": False, "balance": "tungsten"})["state"] == "queued"
+    assert len(queued) == 1

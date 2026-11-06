@@ -2953,6 +2953,11 @@ class State:
             return base
         paths = self._roll_analysis_paths()
         token = self.roll_negative_service.begin_measurement(len(paths))
+        return self._measure_roll_base(token, generation, paths)
+
+    def _measure_roll_base(self, token: int, generation: int, paths):
+        """Measure the roll film base for a begun measurement. None when the
+        roll changed meanwhile."""
         if not self.roll_negative_service.mark_measuring(token):
             return None
         started = time.perf_counter()
@@ -3097,10 +3102,13 @@ class State:
         if self.roll_negative_service.set_film(dict(film)):
             log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **self.roll_negative_service.film())
             if self.roll_negative_service.needs_base():
+                # Queued here, so the status shows it at once
+                paths = self._roll_analysis_paths()
+                token = self.roll_negative_service.begin_measurement(len(paths))
                 self.work_queue.submit(
                     "Measure roll film base", WorkPriority.VISIBLE,
-                    lambda _context: self._ensure_roll_base(generation),
-                    category="image", key=f"roll-film-base:{generation}",
+                    lambda _context: self._measure_roll_base(token, generation, paths),
+                    category="image", key=f"roll-film-base:{generation}:{token}",
                 )
             self._rebuild_derived_pixels(generation)
         return self.roll_negative_status()
