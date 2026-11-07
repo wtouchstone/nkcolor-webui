@@ -34,6 +34,8 @@ from nkcolor.nikon import grey_line, roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
 
+from ..state_store import preserve_unreadable, write_durable
+
 
 # v2 (2026-10-30): each frame also has a chart image and a chart detection.
 # v3 (2026-10-30): chart patches are sampled in a square along the grid axes,
@@ -106,6 +108,8 @@ class RollAnalysisService:
         except FileNotFoundError:
             pass
         except (OSError, TypeError, ValueError, json.JSONDecodeError) as caught:
+            # The next analysis is saved over this file: keep the light marks first
+            preserve_unreadable(folder / "roll-analysis.json", caught)
             state = "failed"
             error = f"Could not read the saved roll analysis: {caught}"
         with self._lock:
@@ -135,13 +139,7 @@ class RollAnalysisService:
 
     def _write_json(self, record: dict) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
-        path = self._json_path()
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_durable(self._json_path(), json.dumps(record, indent=2) + "\n")
 
     def _write_pixels(self, samples: Sequence[np.ndarray]) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)

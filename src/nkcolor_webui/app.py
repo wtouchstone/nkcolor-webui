@@ -176,7 +176,7 @@ from .services.scan_naming import (
 )
 from .services.shared_state_service import SharedStateService
 from .services.thumbnail_service import ThumbnailService
-from .state_store import AtomicJsonStore
+from .state_store import AtomicJsonStore, preserve_unreadable
 from .stage_slot import StageSlotGroup
 from .prepared_image import PreparedImageStore
 from .work_queue import PriorityWorkQueue, WorkContext, WorkPriority, worker_limits
@@ -2350,7 +2350,9 @@ class State:
             state.pop("frame_edits", None)
             state.pop("geometry_drafts", None)
             return state
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError) as error:
+            # Defaults are saved over this file later: keep it first
+            preserve_unreadable(self.global_state_path, error)
             return {}
 
     @staticmethod
@@ -2388,7 +2390,9 @@ class State:
                     edits[key] = saved["edit"]
                 if isinstance(saved.get("geometry_draft"), dict):
                     drafts[key] = saved["geometry_draft"]
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError) as error:
+                # The frame's next edit is saved over this file: keep it first
+                preserve_unreadable(self._image_edit_path(item), error)
                 continue
         return edits, drafts
 

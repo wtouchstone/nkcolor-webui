@@ -20,7 +20,6 @@ its patches, over the same scan pixels (``test_chart.corners_around``).
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import threading
 import uuid
@@ -32,6 +31,8 @@ from nkcolor import test_chart
 from nkcolor.nikon import roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
+
+from ..state_store import preserve_unreadable, write_durable
 
 
 FORMAT = "nkcolor-test-charts-v3"
@@ -108,7 +109,11 @@ class ChartMarkService:
                 charts = {path: chart for path, chart in (
                     (path, _migrated(chart)) for path, chart in value.get("charts", {}).items()
                 ) if chart}
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        except FileNotFoundError:
+            charts = {}
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
+            # The next mark is saved over this file: keep the hand-made marks first
+            preserve_unreadable(folder / "test-charts.json", error)
             charts = {}
         with self._lock:
             self._folder = folder
@@ -120,15 +125,8 @@ class ChartMarkService:
             self._charts = {}
 
     def _save(self) -> None:
-        self._folder.mkdir(parents=True, exist_ok=True)
-        path = self._folder / "test-charts.json"
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            temporary.write_text(json.dumps({"format": FORMAT, "charts": self._charts}, indent=2) + "\n",
-                                 encoding="utf-8")
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_durable(self._folder / "test-charts.json",
+                      json.dumps({"format": FORMAT, "charts": self._charts}, indent=2) + "\n")
 
     def _current(self, eligible: Iterable[Path]) -> Dict[str, dict]:
         """Saved charts whose frame file is unchanged and still on the roll."""

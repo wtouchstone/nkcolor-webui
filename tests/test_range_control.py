@@ -148,20 +148,20 @@ def test_destroy_removes_input_and_change_listeners(browser):
             "change",
             "pointerdown",
             "pointerup",
+            "pointerup",
             "pointercancel",
             "lostpointercapture",
             "dblclick",
-            "mousedown",
         ],
         "removed": [
             "input",
             "change",
             "pointerdown",
             "pointerup",
+            "pointerup",
             "pointercancel",
             "lostpointercapture",
             "dblclick",
-            "mousedown",
         ],
         "calls": [],
         "destroyed": True,
@@ -361,8 +361,10 @@ def test_a_double_click_on_the_label_resets_the_slider(browser):
 
 def test_a_double_click_reset_selects_no_text(browser):
     """User report, 2026-11-06: double-clicking a slider to reset it selected
-    text. The second press of a double-click is stopped on the slider and its
-    label, and the reset clears any selection."""
+    text. The second press of a double-click is stopped on the label, and the
+    reset clears any selection. On the slider the press is left alone:
+    stopping it stops a drag (user report, 2026-11-06), and the slider row
+    blocks text selection in CSS."""
     result = browser.evaluate(
         """
         (()=>{
@@ -387,7 +389,7 @@ def test_a_double_click_reset_selects_no_text(browser):
         """
     )
 
-    assert result == {"first": {"input": False, "label": False}, "second": {"input": True, "label": True},
+    assert result == {"first": {"input": False, "label": False}, "second": {"input": False, "label": True},
                       "state": 1, "selected": ""}
 
 
@@ -396,6 +398,55 @@ def _press(browser, x, y):
         browser.call("Input.dispatchMouseEvent", {
             "type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1,
         })
+
+
+def _mouse(browser, kind, x, count):
+    browser.call("Input.dispatchMouseEvent", {
+        "type": kind, "x": x, "y": 107, "button": "left", "buttons": 0 if kind == "mouseReleased" else 1,
+        "clickCount": count,
+    })
+
+
+def test_a_quick_second_drag_moves_the_slider_and_does_not_reset_it(browser):
+    """User report, 2026-11-06: "preview keeps resetting while i'm dragging".
+    A drag that starts within the double-click time is the second click of a
+    double-click: it must drag, and the double-click it ends in must not
+    reset the slider. A real double-click on the handle still resets."""
+    browser.evaluate(
+        """
+        (() => {
+          document.body.style.margin='0';
+          const input=document.createElement('input');input.id='dragRange';input.type='range';
+          input.min='-100';input.max='100';input.step='1';input.value='0';
+          input.style.cssText='position:absolute;left:100px;top:100px;width:200px;height:14px;margin:0;--range-thumb:10px';
+          const output=document.createElement('input');output.type='number';document.body.append(input,output);
+          let state=0;const commits=[];
+          const control=new NkcolorRangeControl.RangeControl({input,output,read:()=>state,
+            write:v=>{state=v},preview:()=>{},commit:v=>commits.push(v),reset:0});
+          globalThis.dragState=()=>({value:Number(input.value),commits:[...commits]});
+          globalThis.dragDone=()=>{control.destroy();input.remove();output.remove()};
+        })()
+        """
+    )
+
+    def drag(x0, x1, count):
+        _mouse(browser, "mousePressed", x0, count)
+        for x in range(x0, x1 + 1, 5):
+            _mouse(browser, "mouseMoved", x, count)
+        _mouse(browser, "mouseReleased", x1, count)
+
+    drag(200, 240, 1)
+    drag(240, 280, 2)
+    dragged = browser.evaluate("dragState()")
+    # Handle now near +86: centre x = 105 + 0.93 * 190 = 281.7
+    for count in (1, 2):
+        _mouse(browser, "mousePressed", 282, count)
+        _mouse(browser, "mouseReleased", 282, count)
+    clicked = browser.evaluate("dragState()")
+    browser.evaluate("dragDone()")
+
+    assert dragged["value"] > 80 and dragged["commits"][-1] == dragged["value"]
+    assert clicked["value"] == 0 and clicked["commits"][-1] == 0
 
 
 def test_a_press_near_the_handle_steps_ten_points_and_commits_once(browser):

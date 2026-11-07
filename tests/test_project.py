@@ -430,6 +430,45 @@ def test_image_edits_live_in_app_data_without_a_roll_sidecar(tmp_path):
     second.close()
 
 
+def test_an_unreadable_saved_edit_is_kept_before_a_new_edit_replaces_it(tmp_path):
+    """User direction, 2026-11-06: "i'm scared of losing my edits". A saved
+    edit or settings file that cannot be read used to be skipped, and the
+    next save replaced it. Both are now copied aside first."""
+    data = tmp_path / "app-data"
+    roll = tmp_path / "roll"
+    data.mkdir()
+    roll.mkdir()
+    _write_packed(roll / "frame-01.tiff")
+    first = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    first.open_project(roll, select_first=False)
+    item = next(iter(first.captures.values()))
+    edit_key = f"capture:{item['id']}"
+    first.close()
+    edit_path = Path(item["metadata"]) / "nkcolor" / "edits.json"
+    edit_path.parent.mkdir(parents=True, exist_ok=True)
+    damaged = b'{"format": "nkcolor-image-edits-v1", "edit": {"highlight_recov'
+    edit_path.write_bytes(damaged)
+    settings_path = data / "shared-settings.json"
+    settings_path.write_bytes(b"not json")
+
+    second = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    second.open_project(roll, select_first=False)
+    second.update_shared_ui_state({
+        "author": "test",
+        "state": {"schema": 10, "frame_edits": {edit_key: {"highlight_recovery": True}}},
+    })
+    second.close()
+
+    kept = list(edit_path.parent.glob("edits.json.unreadable-*"))
+    assert [path.read_bytes() for path in kept] == [damaged]
+    assert json.loads(edit_path.read_text())["edit"]["highlight_recovery"] is True
+    assert [path.read_bytes() for path in data.glob("shared-settings.json.unreadable-*")] == [b"not json"]
+    # A file that fails on every start keeps one copy
+    third = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    third.close()
+    assert len(list(data.glob("shared-settings.json.unreadable-*"))) == 1
+
+
 def test_restart_reopens_saved_working_folder_and_finds_its_scan(tmp_path):
     data = tmp_path / "app-data"
     roll = tmp_path / "roll"

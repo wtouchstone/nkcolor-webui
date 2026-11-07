@@ -10,6 +10,7 @@ from typing import Dict, List, Mapping
 from nkcolor.nikon import EditSettings
 
 from .models.persistence import PrecalPresetFileRecord, ScanPresetFileRecord
+from .state_store import write_durable
 
 
 SCAN_SETTING_KEYS = (
@@ -84,7 +85,7 @@ class PresetStore:
             "matrix": settings.matrix.tolist(),
         }
         value = PrecalPresetFileRecord.from_mapping(value).to_mapping()
-        (self.root / f"{slug}.json").write_text(json.dumps(value, indent=2) + "\n")
+        write_durable(self.root / f"{slug}.json", json.dumps(value, indent=2) + "\n")
         return {**value, "id": slug, "built_in": False}
 
 
@@ -124,5 +125,5 @@ class ScanPresetStore:
             "settings": settings,
         }
         value = ScanPresetFileRecord.from_mapping(value).to_mapping()
-        (self.root / f"{slug}.json").write_text(json.dumps(value, indent=2) + "\n")
+        write_durable(self.root / f"{slug}.json", json.dumps(value, indent=2) + "\n")
         return {**value, "id": slug}

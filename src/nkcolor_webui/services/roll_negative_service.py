@@ -20,10 +20,8 @@ roll measurement.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import threading
-import uuid
 from typing import Iterable, Optional
 
 import numpy as np
@@ -32,6 +30,8 @@ import tifffile
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
 from nkcolor.nikon import grey_line, process_correction, roll_negative
 from nkcolor.nikon.pipeline import scanner_pipeline
+
+from ..state_store import preserve_unreadable, write_durable
 
 
 FORMAT = "nkcolor-roll-negative-v2"
@@ -115,6 +115,8 @@ class RollNegativeService:
         except FileNotFoundError:
             pass
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            # The next change is saved over this file: keep the film settings first
+            preserve_unreadable(path, error)
             state = "failed"
             message = f"Could not read the saved roll measurement: {error}"
         with self._lock:
@@ -165,15 +167,7 @@ class RollNegativeService:
             },
             "film": self._film,
         }
-        temporary = self._path.with_name(f".{self._path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-            os.replace(temporary, self._path)
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        write_durable(self._path, json.dumps(value, indent=2) + "\n")
 
     def status(self, *, eligible_images: int = 0) -> dict:
         with self._lock:

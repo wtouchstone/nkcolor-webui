@@ -22,6 +22,8 @@
   const STEP_REACH = 0.25;
   // One step is 10 points of a -100 to 100 range: the same fraction of any range.
   const STEP_FRACTION = 10 / 200;
+  // A press that ends farther than this many pixels from its start is a drag.
+  const DRAG_DISTANCE = 3;
 
   function numberAttribute(element, name, fallback) {
     const value = Number(element.getAttribute?.(name) ?? element[name]);
@@ -95,10 +97,17 @@
       this._lastCommittedValue = null;
       this._destroyed = false;
       this._pointerId = null;
+      // Whether the last two presses on the slider dragged it. A drag that
+      // starts within the double-click time ends in a double-click event;
+      // that must not reset the slider (user report, 2026-11-06: "preview
+      // keeps resetting while i'm dragging").
+      this._press = null;
+      this._pressDragged = [false, false];
       this._input = () => this._onInput();
       this._change = () => this._onChange();
       this._pointerDown = event => this._onPointerDown(event);
       this._pointerEnd = event => this._onPointerEnd(event);
+      this._pointerUp = event => this._onPointerUp(event);
       this._doubleClick = event => this._onDoubleClick(event);
       this._outputChange = () => this._onOutputChange();
       this._outputKey = event => this._onOutputKey(event);
@@ -106,21 +115,20 @@
       this.input.addEventListener('change', this._change);
       this.input.addEventListener('pointerdown', this._pointerDown);
       this.input.addEventListener('pointerup', this._pointerEnd);
+      this.input.addEventListener('pointerup', this._pointerUp);
       this.input.addEventListener('pointercancel', this._pointerEnd);
       this.input.addEventListener('lostpointercapture', this._pointerEnd);
       this.input.addEventListener('dblclick', this._doubleClick);
       // A double-click on the slider's label resets it too (user direction,
       // 2026-10-29). The second press of a double-click must not select the
-      // label or nearby text (user report, 2026-11-06).
+      // label's text (user report, 2026-11-06). On the slider itself the
+      // press is left alone: stopping it stops the drag, and the slider row
+      // already blocks text selection in CSS.
       this._labels = Array.from(this.input.labels || []);
-      this._labelDoubleClick = event => {
-        this._onDoubleClick(event);
-        root.getSelection?.()?.removeAllRanges();
-      };
+      this._labelDoubleClick = event => this._resetTo(event);
       this._noSelect = event => {
         if (event.detail > 1) event.preventDefault();
       };
-      this.input.addEventListener('mousedown', this._noSelect);
       for (const label of this._labels) {
         label.addEventListener('dblclick', this._labelDoubleClick);
         label.addEventListener('mousedown', this._noSelect);
@@ -182,10 +190,10 @@
       this.input.removeEventListener('change', this._change);
       this.input.removeEventListener('pointerdown', this._pointerDown);
       this.input.removeEventListener('pointerup', this._pointerEnd);
+      this.input.removeEventListener('pointerup', this._pointerUp);
       this.input.removeEventListener('pointercancel', this._pointerEnd);
       this.input.removeEventListener('lostpointercapture', this._pointerEnd);
       this.input.removeEventListener('dblclick', this._doubleClick);
-      this.input.removeEventListener('mousedown', this._noSelect);
       for (const label of this._labels) {
         label.removeEventListener('dblclick', this._labelDoubleClick);
         label.removeEventListener('mousedown', this._noSelect);
@@ -246,6 +254,8 @@
 
     _onPointerDown(event) {
       if (this._destroyed || this.disabled || event.button !== 0) return;
+      this._press = {x: event.clientX, y: event.clientY};
+      this._pressDragged = [this._pressDragged[1], false];
       const target = this.stepTarget(event.clientX, event.clientY);
       if (target !== null) {
         // Stop the browser from moving the handle to the press.
@@ -275,6 +285,14 @@
         this._commit(value);
       }
       this._end(value, changed);
+    }
+
+    /** A press that ends more than a few pixels from where it began is a drag. */
+    _onPointerUp(event) {
+      if (!this._press) return;
+      const moved = Math.hypot(event.clientX - this._press.x, event.clientY - this._press.y);
+      this._press = null;
+      if (moved > DRAG_DISTANCE) this._pressDragged[1] = true;
     }
 
     _show(value) {
@@ -320,6 +338,11 @@
     }
 
     _onDoubleClick(event) {
+      if (this._pressDragged[0] || this._pressDragged[1]) return;
+      this._resetTo(event);
+    }
+
+    _resetTo(event) {
       if (this._destroyed || this.disabled || !this._reset) return;
       this._start(finiteValue(this.input.value));
       this._setDirect(this._reset());
