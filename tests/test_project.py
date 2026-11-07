@@ -431,78 +431,48 @@ def test_image_edits_live_in_app_data_without_a_roll_sidecar(tmp_path):
     second.close()
 
 
-def test_an_unreadable_saved_edit_is_kept_before_a_new_edit_replaces_it(tmp_path):
-    """User direction, 2026-11-06: "i'm scared of losing my edits". A saved
-    edit or settings file that cannot be read used to be skipped, and the
-    next save replaced it. Both are now copied aside first."""
+def _legacy_edit(data: Path, roll: Path, image: Path, content: bytes) -> Path:
+    """Write a frame's edit the way builds before SQLite saved it."""
+    folder = Project(roll, data_root=data / "project-cache").metadata_for(image) / "nkcolor"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "edits.json").write_bytes(content)
+    return folder / "edits.json"
+
+
+def test_saved_json_edits_move_to_sqlite_at_start_and_the_files_stay_as_they_were(tmp_path):
+    """User direction, 2026-11-06: move all JSON at once, at start. The
+    files stay untouched; an unreadable one is copied aside and skipped."""
     data = tmp_path / "app-data"
     roll = tmp_path / "roll"
     data.mkdir()
     roll.mkdir()
-    _write_packed(roll / "frame-01.tiff")
-    first = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
-    first.open_project(roll, select_first=False)
-    item = next(iter(first.captures.values()))
-    edit_key = f"capture:{item['id']}"
-    first.close()
-    edit_path = Path(item["metadata"]) / "nkcolor" / "edits.json"
-    edit_path.parent.mkdir(parents=True, exist_ok=True)
-    damaged = b'{"format": "nkcolor-image-edits-v1", "edit": {"highlight_recov'
-    edit_path.write_bytes(damaged)
-    settings_path = data / "shared-settings.json"
-    settings_path.write_bytes(b"not json")
-
-    second = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
-    second.open_project(roll, select_first=False)
-    second.update_shared_ui_state({
-        "author": "test",
-        "state": {"schema": 10, "frame_edits": {edit_key: {"highlight_recovery": True}}},
-    })
-    second.close()
-
-    kept = list(edit_path.parent.glob("edits.json.unreadable-*"))
-    assert [path.read_bytes() for path in kept] == [damaged]
-    assert saved_image_edit(item["metadata"])["edit"]["highlight_recovery"] is True
-    assert [path.read_bytes() for path in data.glob("shared-settings.json.unreadable-*")] == [b"not json"]
-    # A file that fails on every start keeps one copy
-    third = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
-    third.close()
-    assert len(list(data.glob("shared-settings.json.unreadable-*"))) == 1
-
-
-def test_an_edit_saved_as_json_moves_to_sqlite_and_the_file_stays_as_it_was(tmp_path):
-    """User choice, 2026-11-06: edits and settings in SQLite with history;
-    the JSON files before it stay untouched as a backup."""
-    data = tmp_path / "app-data"
-    roll = tmp_path / "roll"
-    data.mkdir()
-    roll.mkdir()
-    _write_packed(roll / "frame-01.tiff")
-    first = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
-    first.open_project(roll, select_first=False)
-    item = next(iter(first.captures.values()))
-    edit_key = f"capture:{item['id']}"
-    first.close()
-    (Path(item["metadata"]).parent / "edits.sqlite3").unlink()
-    edit_path = Path(item["metadata"]) / "nkcolor" / "edits.json"
-    edit_path.parent.mkdir(parents=True, exist_ok=True)
+    first_image = _write_packed(roll / "frame-01.tiff")
+    second_image = _write_packed(roll / "frame-02.tiff")
     legacy = json.dumps({"format": "nkcolor-image-edits-v1", "edit": {"highlight_recovery": True}}).encode()
-    edit_path.write_bytes(legacy)
+    first = _legacy_edit(data, roll, first_image, legacy)
+    damaged = b'{"format": "nkcolor-image-edits-v1", "edit": {"highlight_recov'
+    second = _legacy_edit(data, roll, second_image, damaged)
+    (data / "shared-settings.json").write_bytes(b"not json")
 
-    second = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
-    second.open_project(roll, select_first=False)
-    assert second.shared_ui_state()["state"]["frame_edits"][edit_key]["highlight_recovery"] is True
-    second.update_shared_ui_state({
+    state = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    state.open_project(roll, select_first=False)
+    items = {Path(item["image"]).name: item for item in state.captures.values()}
+    key = f"capture:{items['frame-01.tiff']['id']}"
+    assert state.shared_ui_state()["state"]["frame_edits"][key]["highlight_recovery"] is True
+    state.update_shared_ui_state({
         "author": "browser",
-        "state": {"schema": 10, "frame_edits": {edit_key: {"highlight_recovery": False}}},
+        "state": {"schema": 10, "frame_edits": {key: {"highlight_recovery": False}}},
     })
-    history = second.edit_repository.history(f"image-edit:{item['id']}")
-    second.close()
+    history = state.edit_repository.history(f"image-edit:{items['frame-01.tiff']['id']}")
+    state.close()
 
-    assert edit_path.read_bytes() == legacy
-    assert saved_image_edit(item["metadata"])["edit"]["highlight_recovery"] is False
+    assert first.read_bytes() == legacy and second.read_bytes() == damaged
+    assert saved_image_edit(items["frame-01.tiff"]["metadata"])["edit"]["highlight_recovery"] is False
     assert [v["value"]["edit"]["highlight_recovery"] for v in history] == [False, True]
     assert history[-1]["author"] == "imported from edits.json"
+    assert saved_image_edit(items["frame-02.tiff"]["metadata"]) is None
+    assert [q.read_bytes() for q in second.parent.glob("edits.json.unreadable-*")] == [damaged]
+    assert [q.read_bytes() for q in data.glob("shared-settings.json.unreadable-*")] == [b"not json"]
 
 
 def test_restart_reopens_saved_working_folder_and_finds_its_scan(tmp_path):

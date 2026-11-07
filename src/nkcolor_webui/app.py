@@ -177,7 +177,8 @@ from .services.scan_naming import (
 from .services.shared_state_service import SharedStateService
 from .services.thumbnail_service import ThumbnailService
 from .edit_repository import SETTINGS_KEY, EditRepository, image_edit_key
-from .state_store import AtomicJsonStore, preserve_unreadable
+from .json_migration import migrate_json
+from .state_store import AtomicJsonStore
 from .stage_slot import StageSlotGroup
 from .prepared_image import PreparedImageStore
 from .work_queue import PriorityWorkQueue, WorkContext, WorkPriority, worker_limits
@@ -1633,7 +1634,6 @@ class State:
         server_id = uuid.uuid4().hex
         self.library = Path(library).expanduser().resolve()
         self.library.mkdir(parents=True, exist_ok=True)
-        self.global_state_path = self.library / "shared-settings.json"
         self.project_service = ProjectService(self.library)
         self.state_store = AtomicJsonStore(server_id)
         # Saved edits and settings live in SQLite with their history (user
@@ -1642,6 +1642,12 @@ class State:
         self.edit_repository: Optional[EditRepository] = None
         self._edit_repository_root: Optional[Path] = None
         self._repository_lock = threading.Lock()
+        # Move every saved JSON edit and settings file at once, the first
+        # time (user direction, 2026-11-06). Never block the start on it.
+        try:
+            migrate_json(self.library, self.settings_repository)
+        except Exception:
+            LOGGER.exception("could not move the saved JSON edits and settings to SQLite")
         self.persisted_scanner_signature: Optional[str] = None
         self.persisted_image_signatures: Dict[str, str] = {}
         initial_ui_state = self._load_global_state()
@@ -2346,19 +2352,12 @@ class State:
         }
 
     def _load_global_state(self) -> Dict[str, object]:
-        source = None
         try:
             record = self.settings_repository.get(SETTINGS_KEY)
             if record is None:
-                # Before SQLite (2026-11-06) the settings were a JSON file
-                source = self.global_state_path
-                record = self.state_store.read(self.global_state_path)
-                if record is None:
-                    return {}
+                return {}
             loaded = SharedStateFileRecord.from_mapping(record)
             loaded_mapping = loaded.to_mapping()
-            if source is not None:
-                self.settings_repository.import_value(SETTINGS_KEY, loaded_mapping, source)
             raw = loaded_mapping.get("state", loaded_mapping)
             if not raw:
                 return {}
@@ -2374,12 +2373,8 @@ class State:
             state.pop("geometry_drafts", None)
             return state
         except (OSError, ValueError, TypeError) as error:
-            # Defaults are saved over the settings later: keep the file first.
-            # A saved record stays in the database's history.
-            if source is not None:
-                preserve_unreadable(source, error)
-            else:
-                LOGGER.error("saved settings could not be read error=%s", error)
+            # Defaults are saved over it later; the record stays in history
+            LOGGER.error("saved settings could not be read error=%s", error)
             return {}
 
     def _project_repository(self, project) -> Optional[EditRepository]:
@@ -2393,10 +2388,6 @@ class State:
                 self.edit_repository = EditRepository(project.sidecar / "edits.sqlite3")
                 self._edit_repository_root = project.sidecar
             return self.edit_repository
-
-    @staticmethod
-    def _image_edit_path(item: Dict[str, object]) -> Path:
-        return Path(item["metadata"]) / "nkcolor" / "edits.json"
 
     def _prepared_store_for(self, item: Dict[str, object]):
         return PreparedImageStore(Path(item["metadata"]) / "nkcolor"), "cache"
@@ -2419,19 +2410,11 @@ class State:
             if item.get("preview"):
                 continue
             key = f"capture:{item['id']}"
-            record_key = image_edit_key(item["id"])
-            source = None
             try:
-                saved = None if repository is None else repository.get(record_key)
+                saved = None if repository is None else repository.get(image_edit_key(item["id"]))
                 if saved is None:
-                    # Before SQLite (2026-11-06) each edit was a JSON file
-                    source = self._image_edit_path(item)
-                    saved = self.state_store.read(source)
-                    if saved is None:
-                        continue
+                    continue
                 saved = ImageEditRecord.from_mapping(saved).to_mapping()
-                if source is not None and repository is not None:
-                    repository.import_value(record_key, saved, source)
                 self.persisted_image_signatures[str(item["id"])] = json.dumps(
                     saved, sort_keys=True, separators=(",", ":")
                 )
@@ -2440,12 +2423,8 @@ class State:
                 if isinstance(saved.get("geometry_draft"), dict):
                     drafts[key] = saved["geometry_draft"]
             except (OSError, ValueError, TypeError) as error:
-                # The frame's next edit is saved over this one: keep the file
-                # first. A saved record stays in the database's history.
-                if source is not None:
-                    preserve_unreadable(source, error)
-                else:
-                    LOGGER.error("saved edit could not be read capture=%s error=%s", item["id"], error)
+                # The frame's next edit is saved over it; the record stays in history
+                LOGGER.error("saved edit could not be read capture=%s error=%s", item["id"], error)
                 continue
         return edits, drafts
 

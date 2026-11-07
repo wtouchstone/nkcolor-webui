@@ -21,9 +21,8 @@ Robustness:
 - One backup per day (``backups/<name>-<UTC date>.sqlite3``); the newest
   ``BACKUP_KEEP`` are kept.
 
-The JSON files that held edits before stay as they were (user choice):
-a key with no record is imported from its file the first time it is read
-(``import_value``).
+The JSON files that held edits before are imported once, all at server
+start (``json_migration``), and stay as they were (user choice).
 """
 
 from __future__ import annotations
@@ -166,6 +165,21 @@ class EditRepository:
                 self._connection.close()
                 self._connection = None
 
+    # Bookkeeping ---------------------------------------------------------
+
+    def meta(self, key: str) -> Optional[str]:
+        with self._lock:
+            row = self._connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return None if row is None else row[0]
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            self._connection.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
+
     # Reading -------------------------------------------------------------
 
     def get(self, key: str) -> Optional[object]:
@@ -226,9 +240,6 @@ class EditRepository:
     def put(self, key: str, value: object, *, author: str = "") -> bool:
         return bool(self.put_many({key: value}, author=author))
 
-    def import_value(self, key: str, value: object, source: Path) -> None:
-        """Take a value from a file that held it before this database."""
-        self.put(key, value, author=f"imported from {Path(source).name}")
 
 
 __all__ = ("BACKUP_KEEP", "EditRepository", "HISTORY_KEEP", "SETTINGS_KEY", "canonical", "image_edit_key")
