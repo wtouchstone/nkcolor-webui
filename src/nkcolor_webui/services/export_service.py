@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import os
 import tempfile
 import threading
 from time import perf_counter
@@ -116,6 +117,9 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
             distance=None if lossless else float(encoding["distance"]),
             bitspersample=8 if image.dtype == np.uint8 else 16,
             photometric="rgb",
+            # Without it libjxl runs on one core. All cores gave the same
+            # bytes, lossy and lossless, about 6 times faster (2026-11-06)
+            numthreads=os.cpu_count() or 1,
         )
     if format_name == "jpeg":
         return imagecodecs.jpeg8_encode(
