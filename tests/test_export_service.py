@@ -667,3 +667,25 @@ def test_jpeg_xl_encodes_on_every_core(monkeypatch):
     encoding = export_service.ExportEncoding.from_mapping("jxl", {})
     export_service._encode(np.zeros((2, 2, 3), np.uint16), encoding, 16)
     assert calls[-1]["numthreads"] == (os.cpu_count() or 1)
+
+
+def test_jpeg_xl_is_labelled_srgb_at_every_bit_depth(monkeypatch):
+    """User report, 2026-11-06: 16-bit JPEG XL looked flatter than 8-bit.
+    imagecodecs labels 16-bit files linear unless told the encoding."""
+    from nkcolor_webui.services import export_service
+
+    calls = []
+
+    class Codec:
+        available = True
+
+    fake = type("ImageCodecs", (), {
+        "JPEGXL": Codec,
+        "jpegxl_encode": staticmethod(lambda image, **options: calls.append(options) or b"jxl"),
+    })
+    monkeypatch.setattr(export_service, "imagecodecs", fake)
+    encoding = export_service.ExportEncoding.from_mapping("jxl", {})
+    export_service._encode(np.zeros((2, 2, 3), np.uint8), encoding, 8)
+    export_service._encode(np.zeros((2, 2, 3), np.uint16), encoding, 16)
+    assert [(c["primaries"], c["transfer"], c["bitspersample"]) for c in calls] == [
+        ("srgb", "srgb", 8), ("srgb", "srgb", 16)]
