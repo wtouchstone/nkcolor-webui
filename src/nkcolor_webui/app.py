@@ -176,6 +176,7 @@ from .services.scan_naming import (
 )
 from .services.shared_state_service import SharedStateService
 from .services.thumbnail_service import ThumbnailService
+from .edit_repository import SETTINGS_KEY, EditRepository, image_edit_key
 from .state_store import AtomicJsonStore, preserve_unreadable
 from .stage_slot import StageSlotGroup
 from .prepared_image import PreparedImageStore
@@ -1635,6 +1636,12 @@ class State:
         self.global_state_path = self.library / "shared-settings.json"
         self.project_service = ProjectService(self.library)
         self.state_store = AtomicJsonStore(server_id)
+        # Saved edits and settings live in SQLite with their history (user
+        # choice, 2026-11-06); the JSON files before it stay as they were
+        self.settings_repository = EditRepository(self.library / "settings.sqlite3")
+        self.edit_repository: Optional[EditRepository] = None
+        self._edit_repository_root: Optional[Path] = None
+        self._repository_lock = threading.Lock()
         self.persisted_scanner_signature: Optional[str] = None
         self.persisted_image_signatures: Dict[str, str] = {}
         initial_ui_state = self._load_global_state()
@@ -1770,6 +1777,14 @@ class State:
         else:
             scan_service.close()
         self.work_queue.shutdown(wait=True)
+        repository_lock = getattr(self, "_repository_lock", None)
+        if repository_lock is not None:
+            with repository_lock:
+                for repository in (self.edit_repository, self.settings_repository):
+                    if repository is not None:
+                        repository.close()
+                self.edit_repository = None
+                self._edit_repository_root = None
         with self.debug_lock:
             if self.debug_stream is not None:
                 try:
@@ -2331,11 +2346,19 @@ class State:
         }
 
     def _load_global_state(self) -> Dict[str, object]:
+        source = None
         try:
-            loaded = SharedStateFileRecord.from_mapping(
-                self.state_store.read(self.global_state_path)
-            )
+            record = self.settings_repository.get(SETTINGS_KEY)
+            if record is None:
+                # Before SQLite (2026-11-06) the settings were a JSON file
+                source = self.global_state_path
+                record = self.state_store.read(self.global_state_path)
+                if record is None:
+                    return {}
+            loaded = SharedStateFileRecord.from_mapping(record)
             loaded_mapping = loaded.to_mapping()
+            if source is not None:
+                self.settings_repository.import_value(SETTINGS_KEY, loaded_mapping, source)
             raw = loaded_mapping.get("state", loaded_mapping)
             if not raw:
                 return {}
@@ -2351,9 +2374,25 @@ class State:
             state.pop("geometry_drafts", None)
             return state
         except (OSError, ValueError, TypeError) as error:
-            # Defaults are saved over this file later: keep it first
-            preserve_unreadable(self.global_state_path, error)
+            # Defaults are saved over the settings later: keep the file first.
+            # A saved record stays in the database's history.
+            if source is not None:
+                preserve_unreadable(source, error)
+            else:
+                LOGGER.error("saved settings could not be read error=%s", error)
             return {}
+
+    def _project_repository(self, project) -> Optional[EditRepository]:
+        """The open project's edit database (``<project cache>/edits.sqlite3``)."""
+        if project is None:
+            return None
+        with self._repository_lock:
+            if self._edit_repository_root != project.sidecar:
+                if self.edit_repository is not None:
+                    self.edit_repository.close()
+                self.edit_repository = EditRepository(project.sidecar / "edits.sqlite3")
+                self._edit_repository_root = project.sidecar
+            return self.edit_repository
 
     @staticmethod
     def _image_edit_path(item: Dict[str, object]) -> Path:
@@ -2375,14 +2414,24 @@ class State:
     def _load_image_edits(self) -> tuple[Dict[str, object], Dict[str, object]]:
         edits = {}
         drafts = {}
+        repository = self._project_repository(self.project)
         for item in self.captures.values():
             if item.get("preview"):
                 continue
+            key = f"capture:{item['id']}"
+            record_key = image_edit_key(item["id"])
+            source = None
             try:
-                saved = ImageEditRecord.from_mapping(
-                    self.state_store.read(self._image_edit_path(item))
-                ).to_mapping()
-                key = f"capture:{item['id']}"
+                saved = None if repository is None else repository.get(record_key)
+                if saved is None:
+                    # Before SQLite (2026-11-06) each edit was a JSON file
+                    source = self._image_edit_path(item)
+                    saved = self.state_store.read(source)
+                    if saved is None:
+                        continue
+                saved = ImageEditRecord.from_mapping(saved).to_mapping()
+                if source is not None and repository is not None:
+                    repository.import_value(record_key, saved, source)
                 self.persisted_image_signatures[str(item["id"])] = json.dumps(
                     saved, sort_keys=True, separators=(",", ":")
                 )
@@ -2391,8 +2440,12 @@ class State:
                 if isinstance(saved.get("geometry_draft"), dict):
                     drafts[key] = saved["geometry_draft"]
             except (OSError, ValueError, TypeError) as error:
-                # The frame's next edit is saved over this file: keep it first
-                preserve_unreadable(self._image_edit_path(item), error)
+                # The frame's next edit is saved over this one: keep the file
+                # first. A saved record stays in the database's history.
+                if source is not None:
+                    preserve_unreadable(source, error)
+                else:
+                    LOGGER.error("saved edit could not be read capture=%s error=%s", item["id"], error)
                 continue
         return edits, drafts
 
@@ -2453,15 +2506,18 @@ class State:
                 }
             ).to_mapping()
             signature = json.dumps(shared_value, sort_keys=True, separators=(",", ":"))
-            if signature != self.persisted_scanner_signature or not self.global_state_path.is_file():
-                result = self.state_store.write_unlocked(self.global_state_path, shared_value)
-                total_bytes += int(result["bytes"])
-                retries += int(result["replace_retries"])
+            if signature != self.persisted_scanner_signature:
+                scanner_written = self.settings_repository.put(
+                    SETTINGS_KEY, shared_value, author=str(current.author or "")
+                )
+                if scanner_written:
+                    total_bytes += len(signature)
                 self.persisted_scanner_signature = signature
-                scanner_written = True
             frame_edits = saved.get("frame_edits", {})
             geometry_drafts = saved.get("geometry_drafts", {})
             if project is not None and isinstance(frame_edits, dict) and isinstance(geometry_drafts, dict):
+                changed = {}
+                signatures = {}
                 for item in self.captures.values():
                     if item.get("preview"):
                         continue
@@ -2470,8 +2526,6 @@ class State:
                     geometry_draft = geometry_drafts.get(key)
                     if not isinstance(image_edit, dict) and not isinstance(geometry_draft, dict):
                         continue
-                    path = self._image_edit_path(item)
-                    path.parent.mkdir(parents=True, exist_ok=True)
                     value = {"format": "nkcolor-image-edits-v1"}
                     if isinstance(image_edit, dict):
                         value["edit"] = image_edit
@@ -2480,15 +2534,15 @@ class State:
                     value = ImageEditRecord.from_mapping(value).to_mapping()
                     signature = json.dumps(value, sort_keys=True, separators=(",", ":"))
                     capture_id = str(item["id"])
-                    if (
-                        signature != self.persisted_image_signatures.get(capture_id)
-                        or not path.is_file()
-                    ):
-                        result = self.state_store.write_unlocked(path, value)
-                        total_bytes += int(result["bytes"])
-                        retries += int(result["replace_retries"])
-                        self.persisted_image_signatures[capture_id] = signature
-                        project_written = True
+                    if signature != self.persisted_image_signatures.get(capture_id):
+                        changed[image_edit_key(capture_id)] = value
+                        signatures[capture_id] = signature
+                if changed:
+                    repository = self._project_repository(project)
+                    written = repository.put_many(changed, author=str(current.author or ""))
+                    total_bytes += sum(len(signatures[key.split(":", 1)[1]]) for key in written)
+                    self.persisted_image_signatures.update(signatures)
+                    project_written = bool(written)
         return {
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
             "bytes": total_bytes,

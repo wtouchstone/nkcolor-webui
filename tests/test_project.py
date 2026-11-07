@@ -18,6 +18,7 @@ from nkcolor_webui.file_editor import FileEditSession
 from nkcolor_webui.project import Project, detect_process
 from nkcolor_webui.services import StaleProjectError
 from nkcolor_webui.work_queue import WorkPriority
+from saved_records import saved_image_edit, saved_settings
 
 
 def _write(path: Path, rgb) -> None:
@@ -412,10 +413,10 @@ def test_image_edits_live_in_app_data_without_a_roll_sidecar(tmp_path):
     })
     first.close()
 
-    edit_path = Path(item["metadata"]) / "nkcolor" / "edits.json"
-    assert edit_path.is_file()
-    assert data.resolve() in edit_path.resolve().parents
-    assert (data / "shared-settings.json").is_file()
+    database = Path(item["metadata"]).parent / "edits.sqlite3"
+    assert saved_image_edit(item["metadata"])["edit"]["highlight_recovery"] is True
+    assert data.resolve() in database.resolve().parents
+    assert saved_settings(data) is not None
     assert not (roll / "metadata").exists()
     second = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
     second.open_project(roll, select_first=False)
@@ -461,12 +462,47 @@ def test_an_unreadable_saved_edit_is_kept_before_a_new_edit_replaces_it(tmp_path
 
     kept = list(edit_path.parent.glob("edits.json.unreadable-*"))
     assert [path.read_bytes() for path in kept] == [damaged]
-    assert json.loads(edit_path.read_text())["edit"]["highlight_recovery"] is True
+    assert saved_image_edit(item["metadata"])["edit"]["highlight_recovery"] is True
     assert [path.read_bytes() for path in data.glob("shared-settings.json.unreadable-*")] == [b"not json"]
     # A file that fails on every start keeps one copy
     third = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
     third.close()
     assert len(list(data.glob("shared-settings.json.unreadable-*"))) == 1
+
+
+def test_an_edit_saved_as_json_moves_to_sqlite_and_the_file_stays_as_it_was(tmp_path):
+    """User choice, 2026-11-06: edits and settings in SQLite with history;
+    the JSON files before it stay untouched as a backup."""
+    data = tmp_path / "app-data"
+    roll = tmp_path / "roll"
+    data.mkdir()
+    roll.mkdir()
+    _write_packed(roll / "frame-01.tiff")
+    first = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    first.open_project(roll, select_first=False)
+    item = next(iter(first.captures.values()))
+    edit_key = f"capture:{item['id']}"
+    first.close()
+    (Path(item["metadata"]).parent / "edits.sqlite3").unlink()
+    edit_path = Path(item["metadata"]) / "nkcolor" / "edits.json"
+    edit_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy = json.dumps({"format": "nkcolor-image-edits-v1", "edit": {"highlight_recovery": True}}).encode()
+    edit_path.write_bytes(legacy)
+
+    second = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    second.open_project(roll, select_first=False)
+    assert second.shared_ui_state()["state"]["frame_edits"][edit_key]["highlight_recovery"] is True
+    second.update_shared_ui_state({
+        "author": "browser",
+        "state": {"schema": 10, "frame_edits": {edit_key: {"highlight_recovery": False}}},
+    })
+    history = second.edit_repository.history(f"image-edit:{item['id']}")
+    second.close()
+
+    assert edit_path.read_bytes() == legacy
+    assert saved_image_edit(item["metadata"])["edit"]["highlight_recovery"] is False
+    assert [v["value"]["edit"]["highlight_recovery"] for v in history] == [False, True]
+    assert history[-1]["author"] == "imported from edits.json"
 
 
 def test_restart_reopens_saved_working_folder_and_finds_its_scan(tmp_path):
@@ -521,9 +557,7 @@ def test_new_scanner_result_saves_its_orientation_as_an_image_edit(tmp_path):
         scanner_result=True,
     )
 
-    saved = json.loads(
-        (state.project.metadata_for(image) / "nkcolor" / "edits.json").read_text()
-    )
+    saved = saved_image_edit(state.project.metadata_for(image))
     assert saved["edit"]["geometry"]["quarter_turns"] == 3
     assert state.shared_ui_state()["state"]["frame_edits"][f"capture:{capture_id}"]["geometry"]["quarter_turns"] == 3
     state.close()
@@ -557,9 +591,7 @@ def test_a_turn_made_after_scan_was_pressed_reaches_the_scan(tmp_path):
 
     assert _frame_edits(state)[f"capture:{capture_id}"]["geometry"]["quarter_turns"] == 1
     assert state.library_items()[0]["frame_rotation"] == 1
-    saved = json.loads(
-        (state.project.metadata_for(image) / "nkcolor" / "edits.json").read_text()
-    )
+    saved = saved_image_edit(state.project.metadata_for(image))
     assert saved["edit"]["geometry"]["quarter_turns"] == 1
     state.close()
 

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from nkcolor_webui import app
+from saved_records import saved_settings
 
 
 TESTS = Path(__file__).parent
@@ -55,7 +56,7 @@ def test_saved_shared_state_matches_phase0_snapshot(tmp_path):
             },
         })
 
-        saved = json.loads((tmp_path / "shared-settings.json").read_text())
+        saved = saved_settings(tmp_path)
         assert saved == _snapshot("baseline-saved-state-v1.json")
     finally:
         state.close()

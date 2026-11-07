@@ -4,6 +4,7 @@ import json
 import threading
 
 from nkcolor_webui import app
+from saved_records import saved_settings
 
 
 def test_routine_web_events_are_not_recorded(tmp_path):
@@ -101,16 +102,16 @@ def test_persistence_writes_only_the_changed_image_record(tmp_path, monkeypatch)
     })
     state.ui_state = saved
     calls = []
-    original = state.state_store.write_unlocked
+    repository = state._project_repository(state.project)
+    original = repository.put_many
 
-    def observed(path, value):
-        if Path(path).name == "edits.json":
-            calls.append(Path(path))
-        return original(path, value)
+    def observed(values, **options):
+        calls.append(sorted(values))
+        return original(values, **options)
 
-    monkeypatch.setattr(state.state_store, "write_unlocked", observed)
+    monkeypatch.setattr(repository, "put_many", observed)
     state._persist_ui_state(saved, state.ui_revision)
-    assert len(calls) == 2
+    assert calls == [["image-edit:first", "image-edit:second"]]
 
     calls.clear()
     second = state._persist_ui_state(saved, state.ui_revision)
@@ -121,9 +122,11 @@ def test_persistence_writes_only_the_changed_image_record(tmp_path, monkeypatch)
     changed["frame_edits"]["capture:first"]["output"]["brightness"] = 0.3
     state.ui_state = changed
     third = state._persist_ui_state(changed, state.ui_revision)
-    assert len(calls) == 1
-    assert calls[0].parent.parent.name == "first"
+    assert calls == [["image-edit:first"]]
     assert third["project_written"] is True
+    # Every saved version is kept, newest first (user choice, 2026-11-06)
+    versions = repository.history("image-edit:first")
+    assert [v["value"]["edit"]["output"]["brightness"] for v in versions] == [0.3, 0.1]
     state.close()
 
 
@@ -139,7 +142,7 @@ def test_concurrent_shared_state_writes_leave_valid_json(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as executor:
         list(executor.map(save, range(24)))
 
-    global_state = app.json.loads((tmp_path / "shared-settings.json").read_text())
+    global_state = saved_settings(tmp_path)
     current = state.shared_ui_state()["state"]
     assert global_state["state"]["scanner"] == current["scanner"]
     assert not list(tmp_path.glob("*.tmp"))
@@ -318,7 +321,7 @@ def test_preferences_are_sanitized_persisted_without_a_memory_limit(tmp_path):
     assert state.work_queue.group_limits["background"] == 4
     background_payload = state._editor_payload_for_item({"id": "scan", "nikon_available": False})
     assert background_payload["edit_preview_pixels"] == 2400
-    saved = json.loads((tmp_path / "shared-settings.json").read_text())
+    saved = saved_settings(tmp_path)
     assert saved["state"]["preferences"] == preferences
     state.close()
 
@@ -359,7 +362,7 @@ def test_opening_a_project_replaces_and_persists_the_scan_folder(tmp_path):
     scanner = state.shared_ui_state()["state"]["scanner"]
     assert scanner["scanFolder"] == str(new_roll.resolve())
     assert scanner["dpi"] == "2000"
-    saved = json.loads((data / "shared-settings.json").read_text())
+    saved = saved_settings(data)
     assert saved["state"]["scanner"]["scanFolder"] == str(new_roll.resolve())
     state.close()
 
