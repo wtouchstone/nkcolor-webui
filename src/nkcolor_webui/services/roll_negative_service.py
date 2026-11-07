@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import threading
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 import numpy as np
 import tifffile
@@ -323,8 +323,15 @@ class RollNegativeService:
         )
         return reading, exposures, profile
 
-    def measure(self, paths: Iterable[Path]) -> roll_negative.RollCalibration:
-        """Measure paths without changing the saved state."""
+    def measure(
+        self, paths: Iterable[Path], on_frame: Optional[Callable[[int, str], None]] = None,
+    ) -> roll_negative.RollCalibration:
+        """Measure paths without changing the saved state.
+
+        ``on_frame(count, name)`` is called after each frame is read, so a
+        long roll shows that it moves (user report, 2026-11-07: "stuck on
+        measuring 39 roll images").
+        """
         names, readings, exposures, profiles = [], [], [], set()
         for path in paths:
             reading, scan_exposures, profile = self._read_frame(Path(path))
@@ -332,6 +339,8 @@ class RollNegativeService:
             readings.append(reading)
             exposures.append(scan_exposures)
             profiles.add(profile.name)
+            if on_frame is not None:
+                on_frame(len(names), Path(path).name)
         if not readings:
             raise ValueError("the roll has no Nikon captures to measure")
         if len(profiles) != 1:

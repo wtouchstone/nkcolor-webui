@@ -133,7 +133,11 @@ def test_film_settings_are_saved_and_give_each_frame_its_correction(tmp_path):
 def test_measure_250d_roll_matches_the_test_tool(tmp_path):
     service = RollNegativeService()
     service.bind(tmp_path)
-    result = service.measure(sorted(ROLL_250D.glob("*.tiff")))
+    paths = sorted(ROLL_250D.glob("*.tiff"))
+    read = []
+    result = service.measure(paths, on_frame=lambda count, name: read.append((count, name)))
+    # Each frame reports as it is read (user report, 2026-11-07)
+    assert read == [(index + 1, path.name) for index, path in enumerate(paths)]
     assert result.base_frames == (3, 3, 3)
     assert np.allclose(result.base, (5.244, 5.646, 5.523), atol=0.01)
 
@@ -224,7 +228,7 @@ def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "_roll_analysis_paths", lambda: [tmp_path / "a.tiff"], raising=False)
     monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: None, raising=False)
     monkeypatch.setattr(state, "roll_negative_status", lambda: service.status(), raising=False)
-    monkeypatch.setattr(service, "measure", lambda paths: calibration())
+    monkeypatch.setattr(service, "measure", lambda paths, on_frame=None: calibration())
     status = state.set_roll_film({"type": "c41", "ecn2_development": True, "balance": "daylight"})
     assert status["state"] == "queued" and seen == ["queued"]
     queued[0](None)

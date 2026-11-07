@@ -183,7 +183,11 @@
       try {
         return this._apply(await this.services.requestStatus(), requestVersion);
       } catch (error) {
-        if (!this.disposed && requestVersion === this.requestVersion) this.services.onError(error);
+        if (!this.disposed && requestVersion === this.requestVersion) {
+          this.services.onError(error);
+          // A failed request must not freeze a running measurement's status
+          if (this._busy()) this._schedulePoll(requestVersion);
+        }
         return false;
       }
     }

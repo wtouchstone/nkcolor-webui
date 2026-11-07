@@ -3027,8 +3027,15 @@ class State:
             return None
         started = time.perf_counter()
         log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measuring", images=len(paths))
+
+        def frame_read(count: int, name: str) -> None:
+            log_status(
+                LOGGER, "NKCOLOR_ROLL_NEGATIVE", "frame read", frame=count, images=len(paths),
+                name=name, elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+            )
+
         try:
-            calibration = self.roll_negative_service.measure(paths)
+            calibration = self.roll_negative_service.measure(paths, on_frame=frame_read)
         except Exception as error:
             self.roll_negative_service.fail_measurement(token, error)
             log_status(

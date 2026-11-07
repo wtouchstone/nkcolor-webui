@@ -57,6 +57,41 @@ def test_status_polls_while_measuring_and_a_new_measurement_invalidates(browser)
     assert result["keys"] == ["RollNegativeFeature", "normalizedStatus", "normalizedFilm", "filmCorrects"]
 
 
+def test_a_failed_status_request_keeps_polling_a_running_measurement(browser):
+    """User report, 2026-11-07: "stuck on measuring 39 roll images". One
+    failed status request stopped the polls, so the status never moved."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const status=document.createElement('p');document.body.append(status);
+          const calls={errors:0,scheduled:[]};
+          let fail=false;
+          let response={available:true,measured:false,state:'measuring',image_count:39,
+            measured_image_count:0,base_frames:[0,0,0],revision:1,message:'Measuring 39 roll images.'};
+          const controller=new NkcolorRollNegativeFeature.RollNegativeFeature({
+            elements:{status},services:{
+              requestStatus:async()=>{if(fail)throw new Error('server busy');return response},
+              onError:()=>{calls.errors++},
+              schedule:callback=>{calls.scheduled.push(callback);return calls.scheduled.length},cancel:()=>{},
+            }});
+          controller.setContext('/roll',[{id:'a',process:'negative'}]);
+          await new Promise(resolve=>setTimeout(resolve,0));
+          fail=true;
+          await controller.refresh();
+          const pollsAfterError=calls.scheduled.length;
+          fail=false;
+          response={...response,measured:true,state:'ready',measured_image_count:39,base_frames:[39,39,39],
+            revision:2,message:'Measured 39 images.'};
+          await calls.scheduled[calls.scheduled.length-1]();
+          const answer={errors:calls.errors,pollsAfterError,text:status.textContent};
+          controller.dispose();status.remove();
+          return answer;
+        })()
+        """
+    )
+    assert result["errors"] == 1 and result["pollsAfterError"] == 2
+    assert result["text"] == "Measured 39 images."
+
 def test_film_settings_post_draw_and_decide_server_renders(browser):
     """The roll's film settings (user direction, 2026-11-05; copy approved):
     film type, "Developed in ECN-2" under C-41 only, and the light the film is
