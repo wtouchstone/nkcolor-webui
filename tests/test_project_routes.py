@@ -187,6 +187,36 @@ def test_edited_library_thumbnail_get_uses_the_exact_work_queue_call():
     )
 
 
+def test_negative_download_get_sends_an_attached_tiff_from_the_work_queue():
+    state = FakeProjectState()
+    state.capture_negative = lambda capture_id, max_side: (
+        state.events.append(("negative", capture_id, max_side))
+        or (b"II*\x00tiff", "frame (1 in 4).tiff")
+    )
+
+    response = project_routes.get(
+        HttpRequest.from_target(
+            "GET", "/api/library/negative.tiff?id=frame-a&max_side=1500"
+        ),
+        state,
+    )
+
+    assert response.body == b"II*\x00tiff"
+    assert response.headers["Content-Type"] == "image/tiff"
+    assert response.headers["Content-Disposition"] == (
+        'attachment; filename="frame (1 in 4).tiff"'
+    )
+    assert state.events == [("negative", "frame-a", 1500)]
+    assert state.work_queue.calls[0][:3] == (
+        "Download negative frame-a",
+        WorkPriority.THUMBNAIL,
+        {
+            "category": "thumbnail",
+            "key": "negative-download:frame-a:1500",
+            "group": "background",
+        },
+    )
+
 def test_create_folder_post_preserves_201_and_named_response():
     state = FakeProjectState()
 
@@ -299,6 +329,8 @@ def test_delete_library_item_post_preserves_named_response():
         ("GET", "/api/folders?path=1", None),
         ("GET", "/api/library/thumb.jpg", None),
         ("GET", "/api/library/edited-thumb.jpg", None),
+        ("GET", "/api/library/negative.tiff", None),
+        ("GET", "/api/library/negative.tiff?id=frame-a&max_side=100", None),
         ("POST", "/api/folders/create", {"parent": "/roll"}),
         ("POST", "/api/project/open", {"path": "   "}),
         ("POST", "/api/library/select", {}),

@@ -17,6 +17,7 @@ from nkcolor_webui.models import (
     LibraryDeleteResponse,
     LibrarySelectionResponse,
     LibraryThumbnailQuery,
+    NegativeDownloadQuery,
     ProjectOpenResponse,
 )
 from nkcolor_webui.work_queue import WorkPriority
@@ -67,6 +68,22 @@ def get(request: HttpRequest, state) -> RouteResponse:
             thumbnail,
             "image/jpeg",
             headers={"Cache-Control": IMMUTABLE_CACHE},
+        )
+
+    if request.path == "/api/library/negative.tiff":
+        query = NegativeDownloadQuery.from_mapping(request.query)
+        body, filename = state.work_queue.run(
+            f"Download negative {query.id}",
+            WorkPriority.THUMBNAIL,
+            lambda _context: state.capture_negative(query.id, query.max_side),
+            category="thumbnail",
+            key=f"negative-download:{query.id}:{query.max_side}",
+            group="background",
+        )
+        return HttpResponse.bytes(
+            body,
+            "image/tiff",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
     return None

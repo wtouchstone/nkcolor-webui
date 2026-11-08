@@ -183,3 +183,33 @@ def test_density_bounds_reads_only_the_packed_manifest(tmp_path, monkeypatch):
         assert opened == [packed]
     finally:
         state.close()
+
+
+def test_negative_download_sends_the_file_or_a_reduced_packed_copy(tmp_path):
+    packed = _write_packed(tmp_path / "frame-02.tiff")
+    state = webui_app.State(
+        None,
+        str(tmp_path / "missing-nkscan"),
+        tmp_path / "app-data",
+        open_library_project=False,
+    )
+    try:
+        capture_id = state.register_capture(packed, image=packed)
+
+        body, name = state.capture_negative(capture_id)
+        assert body == packed.read_bytes()
+        assert name == "frame-02.tiff"
+
+        body, name = state.capture_negative(capture_id, 2)
+        assert name == "frame-02 (1 in 3).tiff"
+        reduced = tmp_path / "reduced.tiff"
+        reduced.write_bytes(body)
+        reader = PackedTiffReader.open(reduced)
+        reader.verify_all()
+        assert reader.descriptor["reduced_from"]["factor"] == 3
+        assert tifffile.imread(reduced).shape == (1, 1, 3)
+
+        with pytest.raises(ValueError, match="unknown scan"):
+            state.capture_negative("missing")
+    finally:
+        state.close()

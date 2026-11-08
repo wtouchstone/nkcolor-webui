@@ -259,6 +259,43 @@ class EditedThumbnailQuery(LibraryThumbnailQuery):
         return cls(result.id, result.version, result.extra_fields)
 
 
+#: The smallest long side a reduced negative download may ask for.
+MIN_NEGATIVE_SIDE = 256
+
+
+@dataclass(frozen=True)
+class NegativeDownloadQuery:
+    """One library negative as its packed TIFF, for troubleshooting.
+
+    ``max_side`` asks for a reduced copy whose long side is at most that many
+    pixels. Zero, the default, sends the file as stored.
+    """
+
+    id: str
+    max_side: int = 0
+    extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "NegativeDownloadQuery":
+        data = _query(value, "negative download query")
+        if "id" not in data:
+            raise ValueError("negative download query needs an id")
+        max_side = integer(data.get("max_side", 0), "negative download max_side")
+        if max_side != 0 and max_side < MIN_NEGATIVE_SIDE:
+            raise ValueError(
+                f"negative download max_side must be 0 or at least {MIN_NEGATIVE_SIDE}"
+            )
+        return cls(
+            id=text(data["id"], "negative download id", empty=False),
+            max_side=max_side,
+            extra_fields=extras_from(data, ("id", "max_side")),
+        )
+
+    def to_mapping(self) -> dict:
+        result = thaw_json(self.extra_fields)
+        result.update({"id": self.id, "max_side": self.max_side})
+        return result
+
 @dataclass(frozen=True)
 class TestChartImageQuery(LibraryThumbnailQuery):
     """One frame's large render for marking its test chart.
@@ -361,6 +398,16 @@ class TextResponseMetadata(_ResponseMetadata):
     def from_mapping(cls, value: object) -> "TextResponseMetadata":
         return cls(_standard_headers(value, "text response", ("text/plain; charset=utf-8",)))
 
+
+@dataclass(frozen=True)
+class TiffResponseMetadata(_ResponseMetadata):
+    @classmethod
+    def from_mapping(cls, value: object) -> "TiffResponseMetadata":
+        headers = _standard_headers(value, "TIFF response", ("image/tiff",))
+        disposition = _header(headers, "Content-Disposition")
+        if not str(disposition).startswith("attachment; filename="):
+            raise ValueError("TIFF response must be an attachment with a file name")
+        return cls(headers)
 
 def _csv_numbers(value: str, count: int, name: str) -> Tuple[float, ...]:
     parts = value.split(",")

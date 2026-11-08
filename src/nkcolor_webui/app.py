@@ -43,7 +43,7 @@ from nkcolor.nikon.pipeline import (
     supports_scanner_model,
 )
 from nkcolor.packed_reader import PackedTiffReader
-from nkcolor.packed_tiff import is_packed_tiff
+from nkcolor.packed_tiff import is_packed_tiff, reduce_packed_tiff
 from nkcolor import test_chart
 from nkcolor import banding_frame
 from nkcolor.banding import CcdGeometry
@@ -4085,6 +4085,10 @@ class State:
                 editor, context["full_base_cache"]
             )
             context["raw_preview_cache"] = RawPreviewCache(editor, image)
+            # A problem the roll conversion worked around shows on the frame
+            # and the frame still renders (user direction, 2026-11-07)
+            conversion_warning = getattr(editor, "conversion_warning", None)
+            render_warning = None if conversion_warning is None else conversion_warning()
             with self.capture_lock:
                 if generation != self.project_generation:
                     raise StaleProjectError("the project changed during image preparation")
@@ -4093,6 +4097,7 @@ class State:
                     raise ValueError("the scan is no longer available")
                 if Path(current["image"]) != Path(item["image"]):
                     raise StaleProjectError("the scan changed during image preparation")
+                current["render_warning"] = render_warning
                 current["prepared"] = True
                 current["cache_ready"] = True
                 current["density_bounds"] = density_bounds.tolist()
@@ -4340,6 +4345,33 @@ class State:
             operation_id=operation_id, capture_id=capture_id,
             elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
         )
+
+    def capture_negative(self, capture_id: str, max_side: int = 0) -> tuple[bytes, str]:
+        """Return one library negative as a packed TIFF and its file name.
+
+        A troubleshooting download (user request, 2026-11-07). ``max_side``
+        above zero sends a reduced copy whose long side fits it
+        (``reduce_packed_tiff``); the Nikon evidence stays whole.
+        """
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden"):
+                raise ValueError("unknown scan")
+            image = Path(str(item["image"]))
+        if not is_packed_tiff(image):
+            raise ValueError("only packed TIFF scans can be downloaded")
+        stem = "".join(
+            character if 32 <= ord(character) < 127 and character not in '"\\' else "_"
+            for character in image.stem
+        )
+        with tifffile.TiffFile(image) as handle:
+            long_side = max(int(value) for value in handle.pages[0].shape[:2])
+        factor = 0 if max_side <= 0 else -(-long_side // int(max_side))
+        if factor < 2:
+            return image.read_bytes(), f"{stem}.tiff"
+        with tempfile.TemporaryDirectory(prefix="nkcolor-negative-") as work:
+            reduced = reduce_packed_tiff(image, Path(work) / "negative.tiff", factor)
+            return reduced.path.read_bytes(), f"{stem} (1 in {factor}).tiff"
 
     def capture_thumbnail(self, capture_id: str) -> bytes:
         with self.capture_lock:

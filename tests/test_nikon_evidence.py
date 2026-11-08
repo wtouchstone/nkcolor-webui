@@ -58,6 +58,9 @@ def test_the_browser_never_marks_a_complete_capture(browser):
             warning:null,cache_error:'Preview fallback'};
           const broken={id:'d',process:'unreadable',nikon_available:false,
             warning:'Could not read',cache_error:null};
+          const worked={id:'e',process:'negative',nikon_available:true,
+            warning:null,cache_error:null,
+            render_warning:"the film base is too far from Nikon's grey line"};
           const items=[complete,emulated,cached,broken];
           return {
             complete:captureProblem(complete),
@@ -65,6 +68,7 @@ def test_the_browser_never_marks_a_complete_capture(browser):
             cached:captureProblem(cached),
             broken:captureProblem(broken),
             missing:captureProblem(null),
+            worked:captureProblem(worked),
             exact:[complete,emulated].map(exactNikonAvailable),
             byId:['a','b','missing'].map(id=>captureHasExactNikon(items,id)),
           };
@@ -79,5 +83,10 @@ def test_the_browser_never_marks_a_complete_capture(browser):
     assert result["cached"] == {"kind": "cache", "text": "Preview fallback"}
     assert result["broken"]["kind"] == "unreadable"
     assert result["missing"] == {"kind": "", "text": ""}
+    # A problem the render worked around marks the frame, which still renders
+    assert result["worked"] == {
+        "kind": "render",
+        "text": "the film base is too far from Nikon's grey line",
+    }
     assert result["exact"] == [True, False]
     assert result["byId"] == [True, False, False]

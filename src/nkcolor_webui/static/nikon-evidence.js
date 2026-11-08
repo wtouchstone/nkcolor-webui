@@ -24,9 +24,10 @@
 
   /** Describe the one problem worth marking on this image, most severe first.
 
-  `kind` is `unreadable`, `cache`, `nikon`, or an empty string when the image
-  has no problem. An image with complete Nikon evidence never reports a
-  `nikon` problem. */
+  `kind` is `unreadable`, `cache`, `nikon`, `render`, or an empty string when
+  the image has no problem. An image with complete Nikon evidence never
+  reports a `nikon` problem. `render` is a problem the render worked around:
+  the image still renders (user direction, 2026-11-07). */
   function captureProblem(item) {
     if (!item) return {kind: '', text: ''};
     if (item.process === 'unreadable') {
@@ -36,6 +37,7 @@
     if (!exactNikonAvailable(item) && item.warning) {
       return {kind: 'nikon', text: String(item.warning)};
     }
+    if (item.render_warning) return {kind: 'render', text: String(item.render_warning)};
     return {kind: '', text: ''};
   }
 

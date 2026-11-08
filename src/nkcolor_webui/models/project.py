@@ -27,6 +27,7 @@ _FIELDS = (
     "infrared_available",
     "super_fine",
     "warning",
+    "render_warning",
     "preview",
     "frame",
     "frame_offset",
@@ -48,6 +49,8 @@ class ProjectItemApiRecord:
     infrared_available: bool = False
     super_fine: bool = False
     warning: Optional[str] = None
+    #: A problem the render worked around; the frame still renders (2026-11-07)
+    render_warning: Optional[str] = None
     preview: bool = False
     frame: Optional[int] = None
     frame_offset: Optional[int] = None
@@ -92,6 +95,9 @@ class ProjectItemApiRecord:
             ),
             super_fine=boolean(data.get("super_fine", False), "project item Super Fine"),
             warning=optional_text(data.get("warning"), "project item warning"),
+            render_warning=optional_text(
+                data.get("render_warning"), "project item render warning"
+            ),
             preview=boolean(data.get("preview", False), "project item preview"),
             frame=frame,
             frame_offset=optional_integer(
@@ -134,4 +140,7 @@ class ProjectItemApiRecord:
         # Sent only for a scan known to be Super Fine (2026-11-06)
         if self.super_fine:
             result["super_fine"] = True
+        # Sent only when the render worked around a problem (2026-11-07)
+        if self.render_warning:
+            result["render_warning"] = self.render_warning
         return result

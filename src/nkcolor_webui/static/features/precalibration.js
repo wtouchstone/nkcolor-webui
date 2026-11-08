@@ -1301,7 +1301,7 @@
     _cardView(item, logical, context) {
       const unreadable = item.process === 'unreadable';
       const preparing = !unreadable && (item.process === 'pending' || !item.cache_ready);
-      const problem = item.cache_error || item.warning;
+      const problem = evidence.captureProblem(item).text;
       const name = logical ? `Frame ${logical.frame}` : item.name;
       const interactive = !preparing && !unreadable;
       const view = {

@@ -125,6 +125,13 @@ ROUTES = (
         "JpegResponseMetadata",
         "image",
     ),
+    RouteBoundary(
+        "GET",
+        "/api/library/negative.tiff",
+        "NegativeDownloadQuery",
+        "TiffResponseMetadata",
+        "binary",
+    ),
     RouteBoundary("POST", "/api/render", "RenderRequest", "PngResponseMetadata", "image"),
     RouteBoundary(
         "POST",

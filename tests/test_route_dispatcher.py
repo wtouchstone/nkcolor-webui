@@ -11,7 +11,8 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-11-03: +1 for the Edit tab's banding correction switch; -2 for
     # the removed banding status and Calibrate banding routes.
     # 2026-11-05: +1 for the roll's film settings.
-    assert len(route_keys()) == len(ROUTES) == 64
+    # 2026-11-07: +1 for the negative download.
+    assert len(route_keys()) == len(ROUTES) == 65
 
 
 def test_dispatch_table_assigns_each_path_once():

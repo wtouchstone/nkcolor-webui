@@ -24,6 +24,7 @@ from nkcolor_webui.models import (
     PngResponseMetadata,
     StaticResponseMetadata,
     TextResponseMetadata,
+    TiffResponseMetadata,
 )
 
 
@@ -90,6 +91,8 @@ def _validated_headers(
         JpegResponseMetadata.from_mapping(result)
     elif content_type == "image/png":
         PngResponseMetadata.from_mapping(result)
+    elif content_type == "image/tiff":
+        TiffResponseMetadata.from_mapping(result)
     elif content_type == "application/octet-stream":
         model = (
             ClientPrecalModelBinaryMetadata

@@ -35,6 +35,7 @@ GET_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/scanner/name-suggestion": scanner.get,
     "/api/library/thumb.jpg": project.get,
     "/api/library/edited-thumb.jpg": project.get,
+    "/api/library/negative.tiff": project.get,
 })
 
 POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({

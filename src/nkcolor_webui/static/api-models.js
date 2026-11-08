@@ -222,7 +222,7 @@
     return adaptScanFrameRequest(value);
   }
 
-  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'infrared_available', 'super_fine', 'warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
+  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'infrared_available', 'super_fine', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
 
   function adaptProjectItem(value) {
     const source = record(value, 'project item');
@@ -253,6 +253,9 @@
       // Sent only for a scan known to be Super Fine, as by the server (2026-11-06)
       ...(boolean(source.super_fine, false, 'project item.super_fine') ? {super_fine: true} : {}),
       warning: nullableString(source.warning, 'project item.warning'),
+      // Sent only when the render worked around a problem (2026-11-07)
+      ...(nullableString(source.render_warning, 'project item.render_warning')
+        ? {render_warning: source.render_warning} : {}),
       preview: boolean(source.preview, false, 'project item.preview'),
       frame,
       frame_offset: frameOffset,
