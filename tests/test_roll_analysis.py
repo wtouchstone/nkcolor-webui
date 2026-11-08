@@ -243,6 +243,22 @@ def test_the_amsterdam_daylight_curves_add_less_blue_to_the_shadows(tmp_path):
         return float(np.mean(np.asarray(result["blue"])[take] - green[take]))
 
     assert daylight["frame_count"] == 11 and every["frame_count"] == 20
+    # 2026-11-07: the curves aim a grey at Nikon's grey line, not equal densities
+    from nkcolor import roll_grey
+    from nkcolor.nikon import assets as nikon_assets, builder, grey_line
+
+    scale = roll_grey.GreyScale(
+        green=tuple(daylight["green"]), red=tuple(daylight["red"]), blue=tuple(daylight["blue"]),
+        share=tuple(daylight["share"]), frame_count=11, base=(0, 0, 0), base_frames=(0, 0, 0),
+    )
+    low, high = np.asarray(bounds)[:, 0], np.asarray(bounds)[:, 1]
+    master, templates = builder.load_characteristic_resource(nikon_assets.ASSETS / "md3-resource-0x100CE578.bin")
+    expected = roll_grey.neutralizing_curves(
+        scale, low, high,
+        target=lambda g: grey_line.line_above_base(master, templates, daylight["line_base"], g),
+    )
+    assert daylight["curves"] == expected
+    assert daylight["curves"] != roll_grey.neutralizing_curves(scale, low, high)
     # A smaller blue density on the grey scale means more blue is added.
     assert blue_offset(daylight) - blue_offset(every) > 0.05
 

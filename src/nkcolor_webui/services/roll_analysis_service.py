@@ -487,7 +487,8 @@ class RollAnalysisService:
             "cms": False, "matrix": shared.get("matrix", np.eye(3).tolist()),
             "curves": IDENTITY, "density_bounds": bounds.tolist(),
         })
-        densities, weights = [], []
+        densities, weights, builder_bases = [], [], []
+        assets = None
         for path, _reference, rows in frames:
             # The curves act after the roll conversion, on the editor's
             # density axis (the roll film base once it is measured), so
@@ -509,12 +510,26 @@ class RollAnalysisService:
             keep = readable(converted)
             densities.append(-np.log10(converted[keep] / roll_grey.FS16) - reference)
             weights.append(neutral[keep].astype(np.float64))
+            builder_bases.append(editor.converted_builder_base())
+            assets = editor.precalibration_builder.assets
         if not densities:
             raise ValueError("the roll has no images to neutralize")
         scale = roll_grey.grey_scale(densities, weights=weights)
         result = scale.to_mapping()
         result["bounds"] = bounds.tolist()
-        result["curves"] = roll_grey.neutralizing_curves(scale, bounds[:, 0], bounds[:, 1])
+        # A grey leaves on Nikon's grey line, where Nikon's colour gate and
+        # fixed curves expect it (user direction, 2026-11-07). Equal densities
+        # put red too dense and blue too thin for Nikon: its gate then kept
+        # 6-36 % of the meter on 13 Berlin 500T frames
+        # (diagnostics/berlin-nikon-balance/FINDINGS.md).
+        line_base = np.median(np.asarray(builder_bases, dtype=np.float64), axis=0)
+        result["curves"] = roll_grey.neutralizing_curves(
+            scale, bounds[:, 0], bounds[:, 1],
+            target=lambda green: grey_line.line_above_base(
+                assets.master, assets.templates, line_base, green
+            ),
+        )
+        result["line_base"] = [float(v) for v in line_base]
         result["neutral_share"] = float(
             sum(float(w.sum()) for w in weights) / max(1, sum(w.size for w in weights))
         )
