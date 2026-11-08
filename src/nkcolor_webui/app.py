@@ -340,19 +340,28 @@ def encode_png(rgb8: np.ndarray, compression: int = 3) -> bytes:
 SLOW_REQUEST_MS = 500.0
 
 
-def log_slow_request(method: str, path: str, started: float, status) -> Optional[str]:
-    """Log one request that took longer than ``SLOW_REQUEST_MS``.
+def log_slow_request(
+    method: str, path: str, started: float, status, replied: Optional[float] = None,
+) -> Optional[str]:
+    """Log one request whose server work took longer than ``SLOW_REQUEST_MS``.
 
     Routine requests write nothing. A slow one names its path, so a log from
     the user's computer shows which step is slow (2026-11-01: the test chart
-    window was slow on Windows and fast on the Mac).
+    window was slow on Windows and fast on the Mac). The time runs from the
+    request to the start of the reply (``replied``); sending the reply is
+    the network's time, not the server's. Over the Windows machine's Wi-Fi
+    the 60 KB shared state poll took longer than the limit to send, and every
+    poll was logged (user report, 2026-11-08: "log is spamming /api/ui-state
+    stage:"done"").
     """
-    elapsed = (time.perf_counter() - started) * 1000.0
+    now = time.perf_counter()
+    end = now if replied is None else replied
+    elapsed = (end - started) * 1000.0
     if elapsed < SLOW_REQUEST_MS:
         return None
     return log_status(
         LOGGER, "NKCOLOR_SLOW_REQUEST", "done", method=method, path=path,
-        status=status, elapsed_ms=round(elapsed, 1),
+        status=status, elapsed_ms=round(elapsed, 1), send_ms=round((now - end) * 1000.0, 1),
     )
 
 
@@ -4752,6 +4761,8 @@ def serve(
 
         def send_response(self, code, message=None):
             self._response_status = int(code)
+            # The server's work ends where the reply starts (log_slow_request)
+            self._reply_started = time.perf_counter()
             return super().send_response(code, message)
 
         def log_message(self, format, *args):
@@ -4787,6 +4798,7 @@ def serve(
         def do_GET(self):  # noqa: N802
             request = urlparse(self.path)
             started = time.perf_counter()
+            self._reply_started = None
             try:
                 with perf_trace.span(f"http GET {request.path}", query=request.query[:200]) as traced:
                     self._do_GET(request)
@@ -4802,7 +4814,8 @@ def serve(
                     ApiError.from_mapping({"error": str(error)}).to_mapping(), status
                 )
             finally:
-                log_slow_request("GET", request.path, started, getattr(self, "_response_status", None))
+                log_slow_request("GET", request.path, started, getattr(self, "_response_status", None),
+                                 getattr(self, "_reply_started", None))
 
         def _send_route_result(self, result) -> None:
             if result is None:
@@ -4826,6 +4839,7 @@ def serve(
 
         def do_POST(self):  # noqa: N802
             started = time.perf_counter()
+            self._reply_started = None
             path = urlparse(self.path).path
             try:
                 if path == "/api/trace" or not perf_trace.enabled():
@@ -4840,6 +4854,7 @@ def serve(
                 log_slow_request(
                     "POST", urlparse(self.path).path, started,
                     getattr(self, "_response_status", None),
+                    getattr(self, "_reply_started", None),
                 )
 
         def _do_POST(self):

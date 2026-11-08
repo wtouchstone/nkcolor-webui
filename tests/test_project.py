@@ -1392,3 +1392,18 @@ def test_only_a_slow_request_is_logged(monkeypatch, caplog):
     assert '"path":"/api/precalibration/test-chart/image.jpg"' in line
     assert '"elapsed_ms":1500.0' in line
     assert "/api/fast" not in caplog.text
+
+
+def test_a_slow_send_alone_is_not_logged(monkeypatch, caplog):
+    """User report, 2026-11-08: "log is spamming /api/ui-state stage:"done"".
+    The 60 KB shared state poll took longer than the limit to send over
+    Wi-Fi; only the server's own work counts."""
+    import nkcolor_webui.app as application
+
+    now = [100.0]
+    monkeypatch.setattr(application.time, "perf_counter", lambda: now[0])
+    with caplog.at_level("INFO", logger="nkcolor.webui"):
+        now[0] = 101.5
+        assert application.log_slow_request("GET", "/api/ui-state", 100.0, 200, replied=100.05) is None
+        line = application.log_slow_request("GET", "/api/ui-state", 100.0, 200, replied=100.9)
+    assert '"elapsed_ms":900.0' in line and '"send_ms":600.0' in line
