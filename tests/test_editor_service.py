@@ -184,6 +184,47 @@ def test_parallel_density_callers_share_one_build_and_receive_copies():
     assert service.get_density_bounds()[0, 0] == 0
 
 
+def test_a_density_build_never_blocks_a_thread_that_holds_the_project_lock():
+    """User report, 2026-11-07: "stuck on measuring 39 roll images". A
+    thumbnail built the shared range under the density lock and waited for
+    the project lock; a thread that held the project lock waited for the
+    density lock. Both stopped, and with them every request."""
+    service = EditorService()
+    project_lock = threading.RLock()
+    building = threading.Event()
+    holder_ready = threading.Event()
+
+    def build():
+        building.set()
+        holder_ready.wait(timeout=2)
+        with project_lock:
+            return np.arange(6, dtype=np.float32).reshape(3, 2)
+
+    def holder():
+        building.wait(timeout=2)
+        with project_lock:
+            holder_ready.set()
+            service.get_density_bounds()
+            service.mark_density_published(1)
+            service.invalidate_density_bounds()
+
+    results = {}
+    # Daemon threads: a deadlock fails the test and does not hang the suite
+    threads = [
+        threading.Thread(target=lambda: results.update(value=service.get_or_build_density_bounds(build)), daemon=True),
+        threading.Thread(target=lambda: results.update(held=holder() or True), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=3)
+    assert not any(thread.is_alive() for thread in threads), "the two locks deadlocked"
+    value = results["value"]
+    assert value[2, 1] == 5
+    # The holder cleared the range during the build, so it is not kept
+    assert service.get_density_bounds() is None
+
+
 def test_reset_clears_project_owned_editor_state():
     service = EditorService()
     old_lock = service.prepare_lock("frame")

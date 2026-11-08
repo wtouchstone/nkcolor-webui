@@ -74,8 +74,12 @@ class EditorService:
         self._prepare_locks: Dict[str, threading.Lock] = {}
 
         self._density_lock = threading.Lock()
+        # Serialises builders only; the density lock is never held while one
+        # runs (see get_or_build_density_bounds)
+        self._density_build_lock = threading.Lock()
         self._density_bounds: Optional[np.ndarray] = None
         self._density_published_generation: Optional[int] = None
+        self._density_version = 0
 
         self._render_lock = threading.Lock()
         self._render_activity = {
@@ -161,20 +165,34 @@ class EditorService:
                 self._density_bounds, value
             )
             self._density_bounds = value
+            self._density_version += 1
             if changed:
                 self._density_published_generation = None
 
     def get_or_build_density_bounds(
         self, builder: Callable[[], object]
     ) -> np.ndarray:
-        """Build one shared density result while concurrent callers wait."""
-        with self._density_lock:
-            if self._density_bounds is None:
-                self._density_bounds = np.asarray(
-                    builder(), dtype=np.float32
-                ).reshape(3, 2).copy()
-                self._density_published_generation = None
-            return self._density_bounds.copy()
+        """Build one shared density result while concurrent callers wait.
+
+        The builder runs without the density lock. It takes the project lock,
+        and threads that hold the project lock read or clear the density
+        result: holding both in opposite orders stopped the server (user
+        report, 2026-11-07: "stuck on measuring 39 roll images"). A result
+        cleared or replaced during the build is returned but not kept.
+        """
+        with self._density_build_lock:
+            with self._density_lock:
+                if self._density_bounds is not None:
+                    return self._density_bounds.copy()
+                version = self._density_version
+            value = np.asarray(builder(), dtype=np.float32).reshape(3, 2).copy()
+            with self._density_lock:
+                if self._density_version == version:
+                    self._density_bounds = value
+                    self._density_published_generation = None
+                elif self._density_bounds is not None:
+                    return self._density_bounds.copy()
+                return value.copy()
 
     def get_density_bounds(self) -> Optional[np.ndarray]:
         with self._density_lock:
@@ -186,6 +204,7 @@ class EditorService:
         with self._density_lock:
             self._density_bounds = None
             self._density_published_generation = None
+            self._density_version += 1
 
     def mark_density_published(self, project_generation: int) -> bool:
         generation = int(project_generation)
