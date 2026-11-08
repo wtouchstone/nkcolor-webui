@@ -3018,20 +3018,33 @@ class State:
             return base
         paths = self._roll_analysis_paths()
         token = self.roll_negative_service.begin_measurement(len(paths))
+        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "queued", images=len(paths), token=token,
+                   source="analysis")
         return self._measure_roll_base(token, generation, paths)
 
     def _measure_roll_base(self, token: int, generation: int, paths):
         """Measure the roll film base for a begun measurement. None when the
-        roll changed meanwhile."""
+        roll changed meanwhile.
+
+        Every step writes a log line (user, 2026-11-07: "add more verbose
+        logging"), so a stall shows where it stopped.
+        """
         if not self.roll_negative_service.mark_measuring(token):
+            log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "skipped", token=token,
+                       reason="a newer measurement or roll replaced this one")
             return None
         started = time.perf_counter()
-        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measuring", images=len(paths))
 
-        def frame_read(count: int, name: str) -> None:
+        def elapsed() -> float:
+            return round((time.perf_counter() - started) * 1000.0, 1)
+
+        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measuring", images=len(paths),
+                   token=token, generation=generation)
+
+        def frame_read(count: int, name: str, details: dict) -> None:
             log_status(
                 LOGGER, "NKCOLOR_ROLL_NEGATIVE", "frame read", frame=count, images=len(paths),
-                name=name, elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                name=name, elapsed_ms=elapsed(), **details,
             )
 
         try:
@@ -3040,22 +3053,39 @@ class State:
             self.roll_negative_service.fail_measurement(token, error)
             log_status(
                 LOGGER, "NKCOLOR_ROLL_NEGATIVE", "failed", level=logging.ERROR,
-                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
-                error=str(error),
+                elapsed_ms=elapsed(), error=str(error), error_type=type(error).__name__,
             )
             raise
+        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "measured", elapsed_ms=elapsed(),
+                   base=[round(float(v), 5) for v in calibration.base_array()],
+                   base_frames=list(calibration.base_frames))
         with self.capture_lock:
-            if generation != self.project_generation:
-                return None
-        if not self.roll_negative_service.commit_measurement(token, calibration):
+            current = self.project_generation
+        if generation != current:
+            log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "skipped", elapsed_ms=elapsed(),
+                       reason="another roll was opened", generation=generation, current=current)
+            return None
+        saving = time.perf_counter()
+        try:
+            committed = self.roll_negative_service.commit_measurement(token, calibration)
+        except Exception as error:
+            log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "save failed", level=logging.ERROR,
+                       elapsed_ms=elapsed(), error=str(error), error_type=type(error).__name__)
+            raise
+        if not committed:
+            log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "skipped", elapsed_ms=elapsed(),
+                       reason="a newer measurement or roll replaced this one", token=token)
             return None
         log_status(
             LOGGER, "NKCOLOR_ROLL_NEGATIVE", "ready",
             images=calibration.frame_count, base_frames=list(calibration.base_frames),
-            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+            save_ms=round((time.perf_counter() - saving) * 1000.0, 1), elapsed_ms=elapsed(),
         )
         # Every frame's density axis now starts at the roll film base
+        rebuilding = time.perf_counter()
         self._rebuild_derived_pixels(generation)
+        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "frames rebuilt",
+                   rebuild_ms=round((time.perf_counter() - rebuilding) * 1000.0, 1), elapsed_ms=elapsed())
         return self.roll_negative_service.base()
 
     def _queue_chart_neutralize(self, eligible: List[Path], lights, *, collect: bool = False) -> Dict[str, object]:
@@ -3177,12 +3207,17 @@ class State:
                 # Queued here, so the status shows it at once
                 paths = self._roll_analysis_paths()
                 token = self.roll_negative_service.begin_measurement(len(paths))
+                log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "queued", images=len(paths), token=token,
+                           source="film settings")
                 self.work_queue.submit(
                     "Measure roll film base", WorkPriority.VISIBLE,
                     lambda _context: self._measure_roll_base(token, generation, paths),
                     category="image", key=f"roll-film-base:{generation}:{token}",
                 )
+            rebuilding = time.perf_counter()
             self._rebuild_derived_pixels(generation)
+            log_status(LOGGER, "NKCOLOR_ROLL_FILM", "frames rebuilt",
+                       rebuild_ms=round((time.perf_counter() - rebuilding) * 1000.0, 1))
         return self.roll_negative_status()
 
     def _item_density_bounds(self, item: Dict[str, object]) -> np.ndarray:

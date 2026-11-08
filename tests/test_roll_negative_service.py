@@ -135,9 +135,12 @@ def test_measure_250d_roll_matches_the_test_tool(tmp_path):
     service.bind(tmp_path)
     paths = sorted(ROLL_250D.glob("*.tiff"))
     read = []
-    result = service.measure(paths, on_frame=lambda count, name: read.append((count, name)))
+    result = service.measure(paths, on_frame=lambda count, name, details: read.append((count, name, details)))
     # Each frame reports as it is read (user report, 2026-11-07)
-    assert read == [(index + 1, path.name) for index, path in enumerate(paths)]
+    assert [(count, name) for count, name, _ in read] == [(index + 1, path.name) for index, path in enumerate(paths)]
+    details = read[0][2]
+    assert {"read_ms", "base_ms", "pixels", "scanner", "base", "ok", "reason", "clipped", "counts"} <= set(details)
+    json.dumps(details)
     assert result.base_frames == (3, 3, 3)
     assert np.allclose(result.base, (5.244, 5.646, 5.523), atol=0.01)
 

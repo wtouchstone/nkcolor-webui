@@ -633,7 +633,8 @@ def _unmeasured(state, calls):
     negative.base = lambda: np.zeros(3) if measured else None
     negative.begin_measurement = lambda count: calls.append(("measure base", count)) or 7
     negative.mark_measuring = lambda token: token == 7
-    negative.measure = lambda paths, on_frame=None: SimpleNamespace(frame_count=len(paths), base_frames=(2, 2, 2))
+    negative.measure = lambda paths, on_frame=None: SimpleNamespace(
+        frame_count=len(paths), base_frames=(2, 2, 2), base_array=lambda: np.ones(3))
     negative.commit_measurement = lambda token, calibration: measured.append(calibration.frame_count) or True
     return measured
 

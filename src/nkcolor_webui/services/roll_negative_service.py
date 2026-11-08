@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import threading
+import time
 from typing import Callable, Iterable, Optional
 
 import numpy as np
@@ -295,8 +296,13 @@ class RollNegativeService:
         return film["type"] == "ecn2" or film["ecn2_development"]
 
     @staticmethod
-    def _read_frame(path: Path):
-        """One frame's film base reading, scan exposures, and scanner."""
+    def _read_frame(path: Path, timings: Optional[dict] = None):
+        """One frame's film base reading, scan exposures, and scanner.
+
+        ``timings``, when given, receives the time to read the pixels and the
+        time to find the film base, in ms.
+        """
+        started = time.perf_counter()
         bundle = CaptureBundle.load(path, verify=False)
         manifest = bundle.manifest
         scan = manifest["scan"]
@@ -314,33 +320,46 @@ class RollNegativeService:
             raise ValueError(f"{path.name} comes from an unsupported scanner")
         # The scan as Nikon Scan's exposures (`scan.exposures`) would give it.
         # The rescale is per pixel, so it runs after subsampling.
-        reading = roll_negative.find_film_base(
-            np.asarray(
-                to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest),
-                dtype=np.float64,
-            )
-            / 65535.0
-        )
+        linear = np.asarray(
+            to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest),
+            dtype=np.float64,
+        ) / 65535.0
+        read = time.perf_counter()
+        reading = roll_negative.find_film_base(linear)
+        if timings is not None:
+            timings["read_ms"] = round((read - started) * 1000.0, 1)
+            timings["base_ms"] = round((time.perf_counter() - read) * 1000.0, 1)
+            timings["pixels"] = list(source.shape[:2])
         return reading, exposures, profile
 
     def measure(
-        self, paths: Iterable[Path], on_frame: Optional[Callable[[int, str], None]] = None,
+        self, paths: Iterable[Path], on_frame: Optional[Callable[[int, str, dict], None]] = None,
     ) -> roll_negative.RollCalibration:
         """Measure paths without changing the saved state.
 
-        ``on_frame(count, name)`` is called after each frame is read, so a
-        long roll shows that it moves (user report, 2026-11-07: "stuck on
-        measuring 39 roll images").
+        ``on_frame(count, name, details)`` is called after each frame is
+        read, so a long roll shows that it moves (user report, 2026-11-07:
+        "stuck on measuring 39 roll images"). ``details`` holds the times,
+        the reading and the scanner.
         """
         names, readings, exposures, profiles = [], [], [], set()
         for path in paths:
-            reading, scan_exposures, profile = self._read_frame(Path(path))
+            timings = {}
+            reading, scan_exposures, profile = self._read_frame(Path(path), timings)
             names.append(Path(path).name)
             readings.append(reading)
             exposures.append(scan_exposures)
             profiles.add(profile.name)
             if on_frame is not None:
-                on_frame(len(names), Path(path).name)
+                on_frame(len(names), Path(path).name, {
+                    **timings,
+                    "scanner": profile.name,
+                    "base": [round(float(v), 5) for v in reading.value],
+                    "ok": bool(reading.ok),
+                    "reason": reading.reason,
+                    "clipped": [round(float(v), 3) for v in reading.clipped],
+                    "counts": [bool(v) for v in reading.counts()],
+                })
         if not readings:
             raise ValueError("the roll has no Nikon captures to measure")
         if len(profiles) != 1:
