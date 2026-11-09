@@ -17,6 +17,8 @@ import pytest
 from nkcolor.nikon import edit as nikon_edit
 from nkcolor.nikon import grey_line, precalibration, process_correction
 from nkcolor_webui import app
+from nkcolor_webui.routes.dispatcher import PRECALIBRATION_PATHS, RouteDispatcher
+from nkcolor_webui.routes.primitives import HttpRequest
 from nkcolor_webui.services.roll_negative_service import RollNegativeService
 
 REPO = Path(__file__).resolve().parents[2]
@@ -80,7 +82,7 @@ def test_off_drops_pre_calibration_settings_from_render_requests(tmp_path):
 def test_off_refuses_every_pre_calibration_action(tmp_path, action):
     state = _state(tmp_path)
     try:
-        with pytest.raises(ValueError, match="Pre-calibration is off"):
+        with pytest.raises(LookupError):
             action(state)
     finally:
         state.close()
@@ -141,5 +143,19 @@ def test_off_prepares_and_renders_a_nikon_frame_without_any_pre_calibration_code
         assert state.captures[item["id"]]["density_bounds"] == [list(row) for row in app.NIKON_ONLY_DENSITY_BOUNDS]
         assert state.project_density_bounds().tolist() == [list(row) for row in app.NIKON_ONLY_DENSITY_BOUNDS]
         assert ran == []
+    finally:
+        state.close()
+
+
+def test_off_pre_calibration_routes_do_not_exist(tmp_path):
+    """User direction, 2026-11-09: "there should be no disabled text because
+    it doesn't exist". Off, every pre-calibration route answers as unknown."""
+    state = _state(tmp_path)
+    try:
+        dispatcher = RouteDispatcher(state, static_root=tmp_path, token="t",
+                                     geometry_handler=lambda *a, **k: None, timing_header=lambda *a: None)
+        for path in sorted(PRECALIBRATION_PATHS):
+            for method in ("GET", "POST"):
+                assert dispatcher.dispatch(HttpRequest(method=method, path=path, query={}, json={})) is None
     finally:
         state.close()

@@ -229,7 +229,8 @@ PRECALIBRATION_KEYS = ("curves", "matrix", "density_bounds")
 #: saved under its own method name, so it is never taken for a measured axis.
 NIKON_ONLY_DENSITY_BOUNDS = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
 NIKON_ONLY_DENSITY_METHOD = "nikon-only-no-precalibration"
-PRECALIBRATION_OFF = "Pre-calibration is off. Turn it on in Preferences, Experimental."
+#: Internal: a pre-calibration call while it is off (the routes answer 404).
+PRECALIBRATION_OFF = "not found"
 
 
 def nikon_only_payload(payload: Mapping[str, object]) -> Dict[str, object]:
@@ -2430,9 +2431,11 @@ class State:
         ) is True
 
     def require_precalibration(self) -> None:
-        """Refuse pre-calibration work while the preference is off."""
+        """Refuse pre-calibration work while the preference is off. Its routes
+        answer as unknown routes then (``routes.dispatcher``); this guards
+        direct calls."""
         if not self.precalibration_enabled():
-            raise ValueError(PRECALIBRATION_OFF)
+            raise LookupError(PRECALIBRATION_OFF)
 
     def render_payload(self, payload: Mapping[str, object]) -> Dict[str, object]:
         """A render request as the server runs it: with pre-calibration off,

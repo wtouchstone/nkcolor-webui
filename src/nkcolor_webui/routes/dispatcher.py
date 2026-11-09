@@ -85,6 +85,24 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
 })
 
 
+#: Routes that exist only while the experimental pre-calibration preference is
+#: on. Off, they answer as unknown routes (user direction, 2026-11-09: "there
+#: should be no disabled text because it doesn't exist").
+PRECALIBRATION_PATHS = frozenset({
+    "/api/histograms",
+    "/api/presets",
+    "/api/precalibration/roll-negative",
+    "/api/precalibration/roll-analysis",
+    "/api/precalibration/roll-analysis/collect",
+    "/api/precalibration/roll-analysis/neutralize",
+    "/api/precalibration/roll-analysis/light",
+    "/api/precalibration/roll-film",
+    "/api/precalibration/grey-line",
+    "/api/precalibration/test-chart",
+    "/api/precalibration/test-chart/image.jpg",
+})
+
+
 def route_keys() -> Tuple[Tuple[str, str], ...]:
     return tuple(
         [("GET", path) for path in GET_HANDLERS]
@@ -110,6 +128,10 @@ class RouteDispatcher:
         self._geometry_handler = geometry_handler
         self._timing_header = timing_header
 
+    def _precalibration_enabled(self) -> bool:
+        enabled = getattr(self._state, "precalibration_enabled", None)
+        return True if enabled is None else bool(enabled())
+
     @staticmethod
     def _route_path(request: HttpRequest) -> str:
         if request.method == "GET" and request.path.startswith("/static/"):
@@ -117,6 +139,8 @@ class RouteDispatcher:
         return request.path
 
     def dispatch(self, request: HttpRequest) -> RouteResult:
+        if request.path in PRECALIBRATION_PATHS and not self._precalibration_enabled():
+            return None
         if request.method == "GET":
             handler = GET_HANDLERS.get(self._route_path(request))
             if handler is None:
@@ -145,6 +169,7 @@ class RouteDispatcher:
 
 
 __all__ = (
+    "PRECALIBRATION_PATHS",
     "GET_HANDLERS",
     "POST_HANDLERS",
     "RouteDispatcher",

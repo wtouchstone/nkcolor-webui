@@ -46,12 +46,12 @@
   </dialog>
   <nav>
     <button class="tab active" data-tab="scan">Scan</button>
-    <button class="tab" data-tab="precalibration">Pre-calibration</button>
+    <button class="tab hidden" data-tab="precalibration">Pre-calibration</button>
     <button class="tab" data-tab="edit">Edit</button>
     <button class="tab" data-tab="export">Export</button>
   </nav>
   <main id="mainLayout" class="scan-mode">
-    <aside id="preCalibrationPanel" class="panel"></aside>
+    <aside id="preCalibrationPanel" class="panel hidden"></aside>
     <aside id="editPanel" class="panel">
       <section id="editHistogram" class="edit-histograms">
         <div class="histogram-wrap">
@@ -62,7 +62,7 @@
         <div id="histogramReadout" class="histogram-readout"></div>
       </section>
       <section id="quickActions" class="quick-actions" aria-label="Quick actions"></section>
-      <section id="preCalibration" class="precalibration-controls">
+      <section id="preCalibration" class="precalibration-controls hidden">
         <h2>Pre-calibration</h2>
         <details id="rollNegativeSection" open>
           <summary>Roll film base and neutralization</summary>
