@@ -60,7 +60,7 @@ def test_the_browser_never_marks_a_complete_capture(browser):
             warning:'Could not read',cache_error:null};
           const worked={id:'e',process:'negative',nikon_available:true,
             warning:null,cache_error:null,
-            render_warning:"the film base is too far from Nikon's grey line"};
+            render_warning:"Could not calibrate frame, falling back to Nikon inversion"};
           const items=[complete,emulated,cached,broken];
           return {
             complete:captureProblem(complete),
@@ -86,7 +86,7 @@ def test_the_browser_never_marks_a_complete_capture(browser):
     # A problem the render worked around marks the frame, which still renders
     assert result["worked"] == {
         "kind": "render",
-        "text": "the film base is too far from Nikon's grey line",
+        "text": "Could not calibrate frame, falling back to Nikon inversion",
     }
     assert result["exact"] == [True, False]
     assert result["byId"] == [True, False, False]
