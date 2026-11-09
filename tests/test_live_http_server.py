@@ -88,9 +88,14 @@ def test_production_server_routes_status_project_editor_scanner_and_static(live_
             assert response.headers["Cache-Control"] == "no-store"
 
     with pytest.raises(HTTPError) as missing_editor:
-        _open(base, "/api/histograms")
+        _open(base, "/api/analysis-image.jpg")
     assert missing_editor.value.code == 404
     assert missing_editor.value.headers["Content-Type"] == "application/json"
+
+    # Pre-calibration is off by default, so its routes do not exist
+    with pytest.raises(HTTPError) as unknown:
+        _open(base, "/api/histograms")
+    assert unknown.value.code == 404
 
     with pytest.raises(HTTPError) as invalid_export:
         _open(base, "/api/export", method="POST", body={"items": []})
