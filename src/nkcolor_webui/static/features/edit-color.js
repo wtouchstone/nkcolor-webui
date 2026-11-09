@@ -43,6 +43,15 @@
     return value;
   }
 
+  //: The largest manual balance value; the server rejects more
+  //: (``nkcolor.nikon.edit.INVERSION_BALANCE_LIMIT``) and the sliders stop there.
+  const INVERSION_BALANCE_LIMIT = 0.5;
+
+  function clampBalance(value) {
+    const number = Number(value) || 0;
+    return Math.max(-INVERSION_BALANCE_LIMIT, Math.min(INVERSION_BALANCE_LIMIT, number));
+  }
+
   function clamp01(value) {
     return Math.max(0, Math.min(1, Number(value) || 0));
   }
@@ -769,8 +778,10 @@
           }
           // The user opened another image while the request ran.
           if (this._disposed || this.state.inversion_balance !== balance) return;
-          balance.red = Number(start?.red) || 0;
-          balance.blue = Number(start?.blue) || 0;
+          // Nikon's own value can be past the sliders' end (frame 005 of
+          // the Berlin 500T roll, 2026-11-07); start at the end instead.
+          balance.red = clampBalance(start?.red);
+          balance.blue = clampBalance(start?.blue);
         }
         balance.nikon = false;
         this._syncInversionBalance();

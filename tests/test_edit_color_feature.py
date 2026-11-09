@@ -140,7 +140,7 @@ def browser():
                   nikonColorBalance,inversionBalanceControls,inversionBalanceRed,
                   inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue},
                 state,
-                inversion:{requestNikonBalance:async()=>{nikonBalanceRequests.push(1);return {red:.2,blue:.05}},
+                inversion:{requestNikonBalance:async()=>{nikonBalanceRequests.push(1);return options.nikonBalance||{red:.2,blue:.05}},
                   setBanding:options.setBanding},
                 components:{
                   CurveEditor:NkcolorCurveEditor.CurveEditor,
@@ -886,6 +886,29 @@ def test_nikon_color_balance_toggle_hands_its_values_to_the_sliders(browser):
     # Turning it off again keeps the user's values and asks Nikon nothing.
     assert result["again"]["state"] == {"nikon": False, "red": 0.3, "blue": 0.05}
     assert result["again"]["requests"] == 1
+
+
+def test_nikon_color_balance_past_the_slider_end_starts_at_the_end(browser):
+    """Backlog, 2026-11-07: frame 005's own blue shift was past 0.5, which the
+    server rejects. Turning Nikon's balance off starts the sliders at their end."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makeEditColorFeature({lifecycle:true,nikonBalance:{red:.8,blue:-.7}});
+          fixture.feature.bind();
+          const toggle=fixture.nikonColorBalance;
+          toggle.checked=false;toggle.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const state=JSON.parse(JSON.stringify(fixture.state.inversion_balance));
+          const shown=[fixture.inversionBalanceRedValue.value,fixture.inversionBalanceBlueValue.value];
+          fixture.feature.dispose();
+          return {state,shown};
+        })()
+        """
+    )
+
+    assert result["state"] == {"nikon": False, "red": 0.5, "blue": -0.5}
+    assert result["shown"] == ["0.500", "-0.500"]
 
 
 def test_a_manual_color_balance_makes_the_image_not_exact(browser):
