@@ -471,6 +471,8 @@ def test_app_reuses_shared_frame_cards_across_all_three_workspaces(browser):
             state: 'queued', version: 1,
           }];
           activeCaptureId = 'shared-card-capture';
+          // Pre-calibration is an experimental preference, off by default
+          workspaceState.setPreferences({...workspaceState.getPreferences(),experimental:{precalibration:true}});applyPrecalibrationPreference();
           document.querySelector('.tab[data-tab="edit"]').click();
           renderFrameLists(true);
           const edit = frameLibraryFeature.card('capture:shared-card-capture');
@@ -570,3 +572,38 @@ def test_shipped_page_gives_viewport_controls_to_the_viewport_feature(browser):
         "viewport": True,
     }
 
+
+
+def test_pre_calibration_tab_is_hidden_until_the_experimental_preference_is_on(browser):
+    """User direction, 2026-11-09: pre-calibration sits under the experimental
+    preferences and is off by default; off, its tab and controls are hidden."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const set = on => {
+            workspaceState.setPreferences({...workspaceState.getPreferences(), experimental: {precalibration: on}});
+            applyPrecalibrationPreference();
+          };
+          const tab = document.querySelector('.tab[data-tab="precalibration"]');
+          set(false);
+          const off = {
+            tab: tab.classList.contains('hidden'),
+            panel: document.getElementById('preCalibrationPanel').classList.contains('hidden'),
+            controls: document.getElementById('preCalibration').classList.contains('hidden'),
+            curves: precalibrationSettings().curves.red,
+            bounds: precalibrationFeature.densityBounds,
+          };
+          await shellFeature.activate('precalibration');
+          const landed = shellFeature.activeTab;
+          set(true);
+          const shown = !tab.classList.contains('hidden');
+          set(false);
+          return {off, landed, shown};
+        })()
+        """
+    )
+
+    assert result["off"] == {"tab": True, "panel": True, "controls": True,
+                             "curves": [[0, 0], [1, 1]], "bounds": None}
+    assert result["landed"] == "edit"
+    assert result["shown"] is True

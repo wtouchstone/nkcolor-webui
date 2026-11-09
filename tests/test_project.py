@@ -109,7 +109,9 @@ def test_project_marks_an_rgb_only_packed_tiff_as_infrared_unavailable(tmp_path)
     assert item.infrared_available is False
 
 
-def test_client_precalibration_endpoints_send_reduced_16_bit_pixels_and_exact_tables(tmp_path):
+def test_client_precalibration_endpoints_send_reduced_16_bit_pixels_and_exact_tables(tmp_path, monkeypatch):
+    # Pre-calibration is an experimental preference, off by default
+    monkeypatch.setattr(State, "precalibration_enabled", lambda self: True)
     state = State(None, str(tmp_path / "missing-nkscan"), tmp_path, open_library_project=False)
     source = np.arange(4 * 6 * 3, dtype=np.uint16).reshape(4, 6, 3) * 257
 
@@ -180,7 +182,9 @@ def test_client_precalibration_endpoints_send_reduced_16_bit_pixels_and_exact_ta
         state.close()
 
 
-def test_client_precalibration_model_does_not_force_unprepared_project_work(tmp_path):
+def test_client_precalibration_model_does_not_force_unprepared_project_work(tmp_path, monkeypatch):
+    # Pre-calibration is an experimental preference, off by default
+    monkeypatch.setattr(State, "precalibration_enabled", lambda self: True)
     state = State(None, str(tmp_path / "missing-nkscan"), tmp_path, open_library_project=False)
 
     class FakeEditor:
@@ -822,7 +826,9 @@ def test_pixel_only_density_bounds_recalculate_after_each_crop_change(tmp_path):
     assert np.all(dense > thin)
 
 
-def test_density_histogram_uses_current_frame_on_shared_folder_axis(tmp_path):
+def test_density_histogram_uses_current_frame_on_shared_folder_axis(tmp_path, monkeypatch):
+    # Pre-calibration is an experimental preference, off by default
+    monkeypatch.setattr(State, "precalibration_enabled", lambda self: True)
     first = tmp_path / "first.tiff"
     second = tmp_path / "second.tiff"
     _write_packed(first, (1.0, 0.55, 0.35))
@@ -1233,7 +1239,9 @@ def test_unedited_project_tiff_keeps_its_stored_orientation(tmp_path):
     state.close()
 
 
-def test_edited_thumbnail_uses_saved_crop(tmp_path):
+def test_edited_thumbnail_uses_saved_crop(tmp_path, monkeypatch):
+    # Pre-calibration is an experimental preference, off by default
+    monkeypatch.setattr(State, "precalibration_enabled", lambda self: True)
     path = tmp_path / "negative.tiff"
     _write_packed(path)
     state = State(None, str(tmp_path / "missing-nkscan"), tmp_path)

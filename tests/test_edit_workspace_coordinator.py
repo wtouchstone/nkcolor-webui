@@ -88,7 +88,7 @@ def browser():
                   Promise.resolve({active_capture_id:item.id,library,cms_supported:true,nikon_available:true})},
                 activateEdit:()=>calls.push('activate.edit'),scheduleState:()=>calls.push('state.schedule'),
                 pushState:()=>{calls.push('state.push');return overrides.push?.promise||Promise.resolve(true)},
-                readPreferences:()=>({editPreviewPixels:2048}),defaultEdit:defaults,
+                readPreferences:()=>({editPreviewPixels:2048,experimental:{precalibration:overrides.precalibration!==false}}),defaultEdit:defaults,
                 readDensityBounds:()=>[.2,1.8],setProcessing:(...value)=>calls.push(['processing',...value]),
                 setStatus:value=>calls.push(['status',value]),
                 setCropEditingClass:value=>calls.push(['crop.class',value]),
@@ -142,6 +142,24 @@ def test_initial_model_and_hydration_keep_the_library_boundary(browser):
     assert result["library"] == [{"id": "c"}]
     assert result["frozen"] is True
     assert result["selectionVersion"] == 0
+
+
+def test_payload_leaves_out_pre_calibration_while_it_is_off(browser):
+    """User direction, 2026-11-09: pre-calibration is an experimental
+    preference; off, no render gets its curves, matrix or density axis."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const made=makeEditWorkspace({precalibration:false});made.workspace.hydrate({available:true,activeId:'a'});
+          const payload=made.workspace.payload('draft',false);
+          made.workspace.dispose();return payload;
+        })()
+        """
+    )
+
+    assert result["curves"]["red"] == [[0, 0], [1, 1]]
+    assert result["matrix"] == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    assert result["density_bounds"] is None
 
 
 def test_payload_and_preview_rebuild_flag_preserve_current_order(browser):

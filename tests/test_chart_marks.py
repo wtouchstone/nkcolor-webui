@@ -27,6 +27,15 @@ from nkcolor import test_chart
 from nkcolor.nikon import assets as nikon_assets, builder as nikon_builder
 
 
+@pytest.fixture(autouse=True)
+def precalibration_on(monkeypatch):
+    """These tests cover pre-calibration, an experimental preference that is
+    off by default (user direction, 2026-11-09)."""
+    from nkcolor_webui import app
+
+    monkeypatch.setattr(app.State, "precalibration_enabled", lambda self: True)
+
+
 REPO = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parents[1] / "src/nkcolor_webui/static"
 needs_chrome = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is required")

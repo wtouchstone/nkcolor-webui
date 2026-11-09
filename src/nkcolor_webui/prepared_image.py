@@ -171,7 +171,11 @@ class PreparedImageStore:
         full_shape,
         layout: Optional[BitLayout] = None,
         infrared_sources: Optional[Mapping[str, np.ndarray]] = None,
+        density_bounds_method: Optional[str] = None,
     ) -> PreparedImage:
+        """Save the prepared sources. ``density_bounds_method`` names how the
+        bounds were made; None is the measured axis (``DENSITY_BOUNDS_METHOD``).
+        Bounds saved under another name load as no bounds."""
         with self._lock(key):
             folder = self._folder(key)
             folder.mkdir(parents=True, exist_ok=True)
@@ -212,7 +216,7 @@ class PreparedImageStore:
                 "format": FORMAT,
                 "source": self._source_record(source),
                 "density_bounds": np.asarray(density_bounds, dtype=np.float32).reshape(3, 2).tolist(),
-                "density_bounds_method": DENSITY_BOUNDS_METHOD,
+                "density_bounds_method": density_bounds_method or DENSITY_BOUNDS_METHOD,
                 "full_shape": [int(value) for value in full_shape],
                 "infrared": bool(infrared_sources),
                 "layout": None if layout is None else {

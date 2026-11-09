@@ -31,6 +31,8 @@ def test_tab_switch_during_active_render_keeps_the_selected_workspace(browser):
             const item={id:'render-a',name:'Render A',process:'ready',cache_ready:true,
               nikon_available:true,frame_rotation:0};
             workspaceState.setLibrary([item]);libraryItems=workspaceState.getProject().library;
+            // Pre-calibration is an experimental preference, off by default
+            workspaceState.setPreferences({...workspaceState.getPreferences(),experimental:{precalibration:true}});applyPrecalibrationPreference();
             editWorkspace.hydrate({available:true,activeId:item.id,libraryItems},{render:false});
             document.querySelector('.tab[data-tab="edit"]').click();
             await new Promise(resolve=>setTimeout(resolve,0));

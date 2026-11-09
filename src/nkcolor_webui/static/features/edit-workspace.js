@@ -329,11 +329,14 @@
     payload(quality = 'display', original = false) {
       const defaults = requireObject(this.services.defaultEdit(), 'default edit');
       const preferences = requireObject(this.services.readPreferences(), 'preferences');
+      // Pre-calibration is an experimental preference, off by default (user
+      // direction, 2026-11-09): off, its curves and matrix stay out of renders.
+      const precalibration = preferences.experimental?.precalibration === true;
       return {
-        curves: original ? defaults.curves : this.state.curves,
-        matrix: original ? defaults.matrix : this.state.matrix,
+        curves: original || !precalibration ? defaults.curves : this.state.curves,
+        matrix: original || !precalibration ? defaults.matrix : this.state.matrix,
         analysis_rect: original ? null : this.state.analysis_rect,
-        density_bounds: this.services.readDensityBounds(),
+        density_bounds: precalibration ? this.services.readDensityBounds() : null,
         output: original ? defaults.output : this.state.output,
         cms: this.state.cms,
         highlight_recovery: original ? false : this.state.highlight_recovery,

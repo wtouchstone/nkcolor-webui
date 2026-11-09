@@ -525,6 +525,7 @@ def test_preferences_keep_the_open_zoom_and_hotkeys_the_browser_saves(tmp_path):
         "hotkeys": {"rotate-cw": "Shift+R"},
         "modules": ["curves"],
         "quickActions": ["auto-black"],
+        "experimental": {"precalibration": True},
     }
     result = state.update_shared_ui_state({
         "author": "browser",

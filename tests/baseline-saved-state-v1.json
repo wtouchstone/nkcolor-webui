@@ -13,6 +13,7 @@
     "preferences": {
       "defaults": {"highlightRecovery": false, "bandingCorrection": true},
       "editPreviewPixels": 1200,
+      "experimental": {"precalibration": false},
       "hotkeys": {},
       "modules": ["histogram", "curves"],
       "openZoom": "buffer",

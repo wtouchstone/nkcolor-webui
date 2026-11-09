@@ -59,6 +59,10 @@ class _Presets:
 
 
 class _State:
+    @staticmethod
+    def render_payload(payload):
+        return dict(payload)
+
     def __init__(self):
         self.editor = type("Editor", (), {"full_source_shape": (10, 20, 3)})()
         self.autocrop = type("Crop", (), {"bounds": (0.1, 0.1, 0.9, 0.9)})()

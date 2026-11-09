@@ -134,6 +134,9 @@
 
       const services = options.services || {};
       const components = options.components || {};
+      // Pre-calibration is an experimental preference, off by default (user
+      // direction, 2026-11-09). Off, this feature requests and renders nothing.
+      this._isEnabled = typeof options.isEnabled === 'function' ? options.isEnabled : () => true;
       const analysisElements = {
         unavailable: elements.analysisUnavailable,
         viewer: elements.analysisViewer,
@@ -551,6 +554,7 @@
       if (this.disposed) return false;
       const previousCaptureId = this.model.activeCaptureId;
       this.model = normalizedModel(model);
+      if (!this._isEnabled()) return false;
       if (this._analysisEnabled) {
         if (!this._analysisAvailable()) {
           this.clearAnalysis();
@@ -686,7 +690,7 @@
     }
 
     async loadAnalysis(force = false) {
-      if (!this._analysisEnabled || this.disposed) return false;
+      if (!this._analysisEnabled || this.disposed || !this._isEnabled()) return false;
       if (!this._analysisAvailable()) {
         this.clearAnalysis();
         return false;
@@ -766,7 +770,7 @@
     }
 
     get densityBounds() {
-      return this._densityBounds;
+      return this._isEnabled() ? this._densityBounds : null;
     }
 
     get densityProbe() {
@@ -804,7 +808,7 @@
     }
 
     loadHistogram(captureId, selectionVersion) {
-      if (!this._ownsHistogramData || this.disposed) return Promise.resolve(false);
+      if (!this._ownsHistogramData || this.disposed || !this._isEnabled()) return Promise.resolve(false);
       if (!this._currentHistogramSelection(captureId, selectionVersion)) {
         return Promise.resolve(false);
       }
@@ -912,7 +916,7 @@
     }
 
     drawDensity() {
-      if (!this._densityEnabled || this.disposed) return false;
+      if (!this._densityEnabled || this.disposed || !this._isEnabled()) return false;
       const channel = this._densityChannel();
       const points = this.services.readDensityCurve(channel, this.model) || identityCurve();
       const histograms = this.services.readDensityHistograms(this.model);
@@ -1162,7 +1166,7 @@
     }
 
     async loadPresets(selected = 'custom') {
-      if (!this._presetEnabled || this.disposed) return [];
+      if (!this._presetEnabled || this.disposed || !this._isEnabled()) return [];
       const version = ++this._presetRequestVersion;
       try {
         const data = await this.services.requestPresetList();
@@ -1246,7 +1250,7 @@
 
     setActive(value) {
       if (this.disposed) return false;
-      const active = Boolean(value);
+      const active = Boolean(value) && this._isEnabled();
       if (active === this.active) return false;
       this.active = active;
       this.panel.classList.toggle('active', active);
@@ -1496,7 +1500,7 @@
     }
 
     refresh() {
-      if (this.disposed || !this.active) return [];
+      if (this.disposed || !this.active || !this._isEnabled()) return [];
       const entries = this.entries();
       const context = Object.freeze({
         mode: 'precal',
@@ -1541,7 +1545,7 @@
     }
 
     ensureSource() {
-      if (this.disposed || !this.active) return null;
+      if (this.disposed || !this.active || !this._isEnabled()) return null;
       const captureId = this.model.activeCaptureId;
       if (this.model.editorAvailable && captureId !== null) {
         if (!this.services.hasHistogram(captureId, this.model)) {

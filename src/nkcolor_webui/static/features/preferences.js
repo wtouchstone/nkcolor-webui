@@ -27,6 +27,9 @@
     quickActions: Object.freeze(['rotate-ccw', 'rotate-cw', 'auto-black']),
     // Edit settings that every newly scanned image starts with.
     defaults: Object.freeze({highlightRecovery: false, bandingCorrection: true}),
+    // Pre-calibration is experimental and off by default: the release is
+    // "nikonscan but headless" (user direction, 2026-11-09).
+    experimental: Object.freeze({precalibration: false}),
   });
 
   const DEFAULT_MODULES = Object.freeze([
@@ -113,6 +116,7 @@
       highlightRecovery: merged.defaults?.highlightRecovery === true,
       bandingCorrection: merged.defaults?.bandingCorrection !== false,
     };
+    merged.experimental = {precalibration: merged.experimental?.precalibration === true};
     merged.hotkeys = normalizedHotkeys(merged.hotkeys, options.hotkeys || HOTKEY_CATALOG);
     delete merged.memoryLimitMb;
     merged.modules = uniqueAllowed(merged.modules, new Set(catalogIds(modules)));
@@ -404,6 +408,9 @@
       if (elements.defaultBandingCorrection) {
         elements.defaultBandingCorrection.checked = this._preferences.defaults.bandingCorrection;
       }
+      if (elements.experimentalPrecalibration) {
+        elements.experimentalPrecalibration.checked = this._preferences.experimental.precalibration;
+      }
       this._renderHotkeys();
 
       const labels = new Map(this._modules);
@@ -539,6 +546,11 @@
           bandingCorrection: this._elements.defaultBandingCorrection
             ? this._elements.defaultBandingCorrection.checked
             : this._preferences.defaults.bandingCorrection,
+        },
+        experimental: {
+          precalibration: this._elements.experimentalPrecalibration
+            ? this._elements.experimentalPrecalibration.checked
+            : this._preferences.experimental.precalibration,
         },
         hotkeys: this._readHotkeys(),
         modules: this._selected(this._elements.moduleList),

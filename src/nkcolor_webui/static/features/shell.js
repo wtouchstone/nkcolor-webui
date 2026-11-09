@@ -72,6 +72,10 @@
       this._window = windowObject;
       this._elements = {...elements, tabs};
       this._workspaces = workspaces;
+      // A tab can be switched off by a preference (Pre-calibration, 2026-11-09)
+      this._isTabAvailable = typeof options.isTabAvailable === 'function'
+        ? options.isTabAvailable
+        : () => true;
       this._preserve = Array.from(options.preserve || [
         elements.editRail,
         ...Object.values(elements.panels),
@@ -187,6 +191,8 @@
     async activate(name, options = {}) {
       if (!TAB_ORDER.includes(name)) throw new RangeError(`Unknown shell tab: ${name}`);
       if (this._disposed) return {name, stale: true};
+      // A switched-off tab opens Edit instead
+      if (!this._isTabAvailable(name)) name = 'edit';
       const version = ++this._activationVersion;
       this._activeTab = name;
       const selected = this._applyActiveTab(name);
@@ -207,6 +213,11 @@
       else if (event.key === 'Home') target = 0;
       else if (event.key === 'End') target = TAB_ORDER.length - 1;
       if (target === null) return;
+      // Step over switched-off tabs in the arrow direction
+      const step = event.key === 'ArrowLeft' || event.key === 'End' ? -1 : 1;
+      for (let tries = 0; tries < TAB_ORDER.length && !this._isTabAvailable(TAB_ORDER[target]); tries += 1) {
+        target = (target + step + TAB_ORDER.length) % TAB_ORDER.length;
+      }
       event.preventDefault();
       this._safe(() => this.activate(TAB_ORDER[target], {focusTab: true}), 'tab');
     }

@@ -141,6 +141,20 @@ class SharedStateService:
         with self._lock:
             return self._snapshot_locked()
 
+    def value(self, *keys: str, default=None):
+        """Return one nested value without copying the whole state.
+
+        For hot paths that read a single setting, such as a preference on
+        every render. Mutable values are copied.
+        """
+        with self._lock:
+            current = self._state
+            for key in keys:
+                if not isinstance(current, Mapping) or key not in current:
+                    return default
+                current = current[key]
+            return _copy_mapping(current) if isinstance(current, Mapping) else current
+
     def replace(
         self,
         state: StateMapping,

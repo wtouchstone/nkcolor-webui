@@ -145,7 +145,8 @@ def post(
 ) -> RouteResult:
     if request.method != "POST":
         return None
-    data = dict(request.json)
+    # With pre-calibration off, no request carries its settings into a render
+    data = state.render_payload(dict(request.json))
     if request.path == "/api/render":
         RenderRequest.from_mapping(data)
         if state.render_cache is None:

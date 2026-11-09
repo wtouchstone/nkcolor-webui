@@ -215,7 +215,26 @@ DEFAULT_PREFERENCES = {
     "quickActions": list(QUICK_ACTIONS),
     # Edit settings that every newly scanned image starts with.
     "defaults": {"highlightRecovery": False, "bandingCorrection": True},
+    # Pre-calibration is experimental and off by default: the release is
+    # "nikonscan but headless" (user direction, 2026-11-09). Off, no
+    # pre-calibration code runs and images render with Nikon's inversion only.
+    "experimental": {"precalibration": False},
 }
+
+#: Render settings that belong to pre-calibration. With pre-calibration off
+#: they are dropped from every render request and saved edit.
+PRECALIBRATION_KEYS = ("curves", "matrix", "density_bounds")
+#: The density axis an image gets when pre-calibration is off. Nothing reads
+#: it: with no pre-calibration curves or matrix the axis has no effect. It is
+#: saved under its own method name, so it is never taken for a measured axis.
+NIKON_ONLY_DENSITY_BOUNDS = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
+NIKON_ONLY_DENSITY_METHOD = "nikon-only-no-precalibration"
+PRECALIBRATION_OFF = "Pre-calibration is off. Turn it on in Preferences, Experimental."
+
+
+def nikon_only_payload(payload: Mapping[str, object]) -> Dict[str, object]:
+    """``payload`` without its pre-calibration settings."""
+    return {key: value for key, value in payload.items() if key not in PRECALIBRATION_KEYS}
 
 
 #: Source revision of a session whose pixels have per-frame banding correction.
@@ -461,6 +480,8 @@ def sanitize_shared_state(value):
     hotkeys = hotkeys if isinstance(hotkeys, dict) else {}
     defaults = preferences.get("defaults")
     defaults = defaults if isinstance(defaults, dict) else {}
+    experimental = preferences.get("experimental")
+    experimental = experimental if isinstance(experimental, dict) else {}
     # Keep every preference the browser saves. A dropped field made each save
     # answer differ from what the browser sent, so the browser applied the
     # answer over its own newer edits and reset these two preferences.
@@ -479,6 +500,7 @@ def sanitize_shared_state(value):
             "highlightRecovery": defaults.get("highlightRecovery") is True,
             "bandingCorrection": defaults.get("bandingCorrection") is not False,
         },
+        "experimental": {"precalibration": experimental.get("precalibration") is True},
     }
     if schema < 6:
         result["scanner"].update({
@@ -2401,11 +2423,31 @@ class State:
     def _prepared_store_for(self, item: Dict[str, object]):
         return PreparedImageStore(Path(item["metadata"]) / "nkcolor"), "cache"
 
+    def precalibration_enabled(self) -> bool:
+        """Whether the experimental pre-calibration preference is on."""
+        return self.shared_state_service.value(
+            "preferences", "experimental", "precalibration", default=False
+        ) is True
+
+    def require_precalibration(self) -> None:
+        """Refuse pre-calibration work while the preference is off."""
+        if not self.precalibration_enabled():
+            raise ValueError(PRECALIBRATION_OFF)
+
+    def render_payload(self, payload: Mapping[str, object]) -> Dict[str, object]:
+        """A render request as the server runs it: with pre-calibration off,
+        without its pre-calibration settings."""
+        if self.precalibration_enabled():
+            return dict(payload)
+        return nikon_only_payload(payload)
+
     def _roll_conversion_for_item(self, item: Mapping[str, object]):
         """Return the roll film base, grey line and this frame's film process
         correction (the roll's film settings with the frame's light) for a
-        Nikon negative."""
+        Nikon negative. None while pre-calibration is off."""
         if item.get("process") != "negative" or not item.get("nikon_available"):
+            return None
+        if not self.precalibration_enabled():
             return None
         return self.roll_negative_service.conversion(
             self.roll_analysis_service.frame_light(Path(str(item["path"])))
@@ -2551,6 +2593,7 @@ class State:
     def update_shared_ui_state(self, data: Dict[str, object]) -> Dict[str, object]:
         data = SharedStateUpdateEnvelope.from_mapping(data).to_mapping()
         media_loaded = self.scan_service.media_loaded
+        precalibration_before = self.precalibration_enabled()
         change = self.shared_state_service.update(data, media_loaded=media_loaded)
         if not change.changed:
             return self.shared_ui_state()
@@ -2560,6 +2603,12 @@ class State:
         persistence = self._persist_ui_state(saved, revision)
         if persistence["skipped_stale"]:
             return self.shared_ui_state()
+        if self.precalibration_enabled() != precalibration_before:
+            # The pre-calibration preference changed: every frame is prepared
+            # again, with or without the roll conversion and density axis
+            log_status(LOGGER, "NKCOLOR_PRECALIBRATION", "preference changed",
+                       on=self.precalibration_enabled())
+            self._rebuild_derived_pixels(self.project_generation)
         self._refresh_crop_density_bounds(change.changed_crop_ids)
         result = self.shared_ui_state()
         result.update({"revision": revision, "author": author})
@@ -2930,6 +2979,7 @@ class State:
 
     def queue_roll_analysis(self) -> Dict[str, object]:
         """Collect the roll data that every automatic step uses."""
+        self.require_precalibration()
         paths = self._roll_analysis_paths()
 
         def work(token: int, generation: int) -> None:
@@ -2957,6 +3007,7 @@ class State:
         roll input analyzes the roll first when its analysis is missing or
         out of date.
         """
+        self.require_precalibration()
         eligible = self._roll_analysis_paths()
         lights = [light for light, on in (("daylight", daylight), ("tungsten", tungsten)) if on]
         if not lights and not charts:
@@ -3147,6 +3198,7 @@ class State:
 
     def set_test_chart(self, capture_id: str, corners, patches, rect_transform=None) -> Dict[str, object]:
         """Save one frame's test chart marks and measure its patches."""
+        self.require_precalibration()
         self.chart_mark_service.set_chart(
             self._roll_analysis_capture_path(capture_id), corners, patches,
             open_editor=self._test_chart_editor,
@@ -3161,6 +3213,7 @@ class State:
         corners (user direction, 2026-10-30), at the chart's own resolution
         within ``test_chart.VIEW_MIN`` and ``VIEW_MAX`` on the long side.
         """
+        self.require_precalibration()
         path = self._roll_analysis_capture_path(capture_id)
         chart = self.chart_mark_service.chart(path) if view == "chart" else None
         if view == "chart" and not (chart and chart.get("corners")):
@@ -3183,6 +3236,7 @@ class State:
 
     def set_grey_line_on(self, on: bool) -> Dict[str, object]:
         """Switch the roll's test chart grey line on or off."""
+        self.require_precalibration()
         generation = self.project_generation
         if self.roll_negative_service.set_grey_line_on(on):
             self._rebuild_derived_pixels(generation)
@@ -3190,6 +3244,7 @@ class State:
         return self.roll_analysis_status()
 
     def set_roll_frame_light(self, capture_id: str, light: str) -> Dict[str, object]:
+        self.require_precalibration()
         generation = self.project_generation
         path = self._roll_analysis_capture_path(capture_id)
         before = self.roll_negative_service.conversion(self.roll_analysis_service.frame_light(path))
@@ -3209,6 +3264,7 @@ class State:
         Choosing an ECN-2 film type measures the roll film base at once when
         the roll has none (the film-base step of the analysis only).
         """
+        self.require_precalibration()
         generation = self.project_generation
         if self.roll_negative_service.set_film(dict(film)):
             log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **self.roll_negative_service.film())
@@ -3302,7 +3358,7 @@ class State:
 
     def _refresh_crop_density_bounds(self, capture_ids) -> None:
         changed = [str(value) for value in capture_ids]
-        if not changed:
+        if not changed or not self.precalibration_enabled():
             return
         self.editor_service.invalidate_density_bounds()
         with self.capture_lock:
@@ -3334,7 +3390,13 @@ class State:
         self._prepared_density_bounds()
 
     def project_density_bounds(self) -> np.ndarray:
-        """Return one per-channel density range for all negative images."""
+        """Return one per-channel density range for all negative images.
+
+        With pre-calibration off nothing is measured: the unused axis.
+        """
+        if not self.precalibration_enabled():
+            return np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)
+
         def build() -> np.ndarray:
             with self.capture_lock:
                 items = [
@@ -3429,6 +3491,7 @@ class State:
 
     def current_histograms(self, wait_for_project: bool = True) -> Dict[str, object]:
         """Measure only the open frame while using the folder-wide density axis."""
+        self.require_precalibration()
         with self.capture_lock:
             editor = self.editor
             capture_id = self.active_capture_id
@@ -3608,7 +3671,7 @@ class State:
             profile.add("crop_analysis", (time.perf_counter() - stage_started) * 1000.0)
 
             payload = requested_item.get("edit", {})
-            payload = dict(payload) if isinstance(payload, dict) else {}
+            payload = self.render_payload(payload) if isinstance(payload, dict) else {}
             if not editor.cms_supported:
                 payload["cms"] = False
             output = render_export_pixels(
@@ -3787,16 +3850,19 @@ class State:
             geometry = dict(payload.get("geometry", {}))
             geometry.setdefault("quarter_turns", scanner_quarter_turns(item["frame_rotation"]))
             payload["geometry"] = geometry
-        shared_edit = saved.get("edit", {})
-        if isinstance(shared_edit, dict):
-            for key in ("curves", "matrix"):
-                if key in shared_edit:
-                    payload[key] = shared_edit[key]
-        bounds = self._prepared_density_bounds()
-        if bounds is None and item.get("density_bounds") is not None:
-            bounds = np.asarray(item["density_bounds"], dtype=np.float32).reshape(3, 2)
-        if bounds is not None:
-            payload["density_bounds"] = bounds.tolist()
+        if self.precalibration_enabled():
+            shared_edit = saved.get("edit", {})
+            if isinstance(shared_edit, dict):
+                for key in ("curves", "matrix"):
+                    if key in shared_edit:
+                        payload[key] = shared_edit[key]
+            bounds = self._prepared_density_bounds()
+            if bounds is None and item.get("density_bounds") is not None:
+                bounds = np.asarray(item["density_bounds"], dtype=np.float32).reshape(3, 2)
+            if bounds is not None:
+                payload["density_bounds"] = bounds.tolist()
+        else:
+            payload = nikon_only_payload(payload)
         preferences = saved.get("preferences", {})
         if isinstance(preferences, dict):
             payload["edit_preview_pixels"] = _bounded_int(
@@ -4060,9 +4126,15 @@ class State:
                 autocrop.bounds,
                 editor.full_source_shape,
             )
-            density_bounds = editor.density_bounds_for_crop(density_crop)
-            if prepared is not None:
-                prepared_store.update_density_bounds(prepared_key, image, density_bounds)
+            if self.precalibration_enabled():
+                density_bounds = editor.density_bounds_for_crop(density_crop)
+                density_method = None
+                if prepared is not None:
+                    prepared_store.update_density_bounds(prepared_key, image, density_bounds)
+            else:
+                # No pre-calibration code runs: the frame gets the unused axis
+                density_bounds = np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)
+                density_method = NIKON_ONLY_DENSITY_METHOD
             if prepared is None and transform is None:
                 prepared = prepared_store.save(
                     prepared_key,
@@ -4072,6 +4144,7 @@ class State:
                     editor.full_source_shape,
                     layout,
                     infrared_sources=editor.infrared_sources,
+                    density_bounds_method=density_method,
                 )
             if prepared_editor is not None:
                 editor.sources = dict(prepared.sources)
@@ -4442,8 +4515,11 @@ class State:
             geometry = dict(payload.get("geometry", {}))
             geometry.setdefault("quarter_turns", scanner_quarter_turns(item["frame_rotation"]))
             payload["geometry"] = geometry
+        precalibration = self.precalibration_enabled()
+        if not precalibration:
+            payload = nikon_only_payload(payload)
         shared_edit = saved.get("edit", {})
-        if isinstance(shared_edit, dict):
+        if precalibration and isinstance(shared_edit, dict):
             for key in ("curves", "matrix"):
                 if key in shared_edit:
                     payload[key] = shared_edit[key]
@@ -4457,7 +4533,8 @@ class State:
                 return self.capture_thumbnail(capture_id)
             self._prepare_capture_context(capture_id, banding=False)
             density_bounds = self.project_density_bounds()
-        payload["density_bounds"] = density_bounds.tolist()
+        if precalibration:
+            payload["density_bounds"] = density_bounds.tolist()
         if not item.get("nikon_available"):
             payload["cms"] = False
         geometry = payload.get("geometry")
@@ -4635,7 +4712,9 @@ class State:
                 raise ValueError("this image has no complete Nikon capture")
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
-        prepared_payload = dict(payload)
+        prepared_payload = self.render_payload(payload)
+        if not self.precalibration_enabled():
+            prepared_payload["density_bounds"] = [list(row) for row in NIKON_ONLY_DENSITY_BOUNDS]
         if prepared_payload.get("density_bounds") is None:
             bounds = self._prepared_density_bounds()
             if bounds is None:

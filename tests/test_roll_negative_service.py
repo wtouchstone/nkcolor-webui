@@ -12,6 +12,15 @@ from nkcolor_webui.services.roll_negative_service import (
     FORMAT, FORMAT_V1, IDLE_MESSAGE, RollNegativeService,
 )
 
+
+@pytest.fixture(autouse=True)
+def precalibration_on(monkeypatch):
+    """These tests cover pre-calibration, an experimental preference that is
+    off by default (user direction, 2026-11-09)."""
+    from nkcolor_webui import app
+
+    monkeypatch.setattr(app.State, "precalibration_enabled", lambda self: True)
+
 REPO = Path(__file__).resolve().parents[2]
 ROLL_250D = REPO / "images/nikon-capture/ls50/vision3 250d london roll"
 
