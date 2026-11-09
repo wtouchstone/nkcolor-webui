@@ -264,6 +264,7 @@
       this._overwriteExisting = false;
       this._autofocusOffered = true;
       this._fullWidthOffered = false;
+      this._monochromeMeter = false;
       this._focusRange = [0, 65535];
     }
 
@@ -616,7 +617,9 @@
       const meter = this._controls.nikonMeter;
       if (!control || !meter) return;
       const film = this._controls.film ? String(this._controls.film.value) : 'negative';
-      const metered = meter.checked && !meter.disabled && film === 'negative';
+      // Black and white negatives get Nikon's meter on the LS-50 and LS-5000
+      const nikonFilm = film === 'negative' || (film === 'mono' && this._monochromeMeter);
+      const metered = meter.checked && !meter.disabled && nikonFilm;
       control.disabled = metered;
       control.title = metered
         ? 'The Nikon negative meter sets each channel\'s exposure, so white balance has no effect. Turn the meter off to choose it.'
@@ -740,6 +743,7 @@
       const exactNikon = Boolean(caps.exact_nikon);
       const nikonCms = Boolean(caps.nikon_cms);
       const nikonMeter = Boolean(caps.nikon_negative_meter);
+      this._monochromeMeter = Boolean(caps.nikon_monochrome_meter);
       this._notify('cms-availability', nikonCms);
 
       const pipeline = this._control('lockPipeline');

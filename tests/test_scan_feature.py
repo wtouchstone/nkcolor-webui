@@ -1711,6 +1711,45 @@ def test_white_balance_is_greyed_out_while_the_nikon_negative_meter_runs(browser
     assert result == {"metered": [True, True], "meterOff": [False, True], "mono": [False, True]}
 
 
+def test_white_balance_is_greyed_out_for_a_nikon_metered_black_and_white_negative(browser):
+    """User request, 2026-11-09: "implement black and white". The LS-50 and
+    LS-5000 meter a B&W negative with Nikon's rule, which ignores white balance."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ScanFeature} = globalThis.NkcolorScanFeature;
+          const controls = makeScanFeatureControls();
+          const controller = new ScanFeature({
+            controls,
+            request: async () => ({
+              product: 'LS-50 ED', framing: 'holder', optical_dpi: 4000,
+              x_dpi_range: [200, 4000], max_samples: 4, multi_line: false,
+              eject: false, autofocus: true, focus_range: [0, 65000],
+              exposure_range: [10, 100000], exact_nikon: true,
+              nikon_cms: true, nikon_negative_meter: true, nkscan_dust: false,
+              nikon_monochrome_meter: true,
+            }),
+            serializers: {capabilities: value => value},
+            frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
+          });
+          controller.bind();
+          await controller.loadCapabilities();
+          const state = () => controls.whiteBalance.disabled;
+          controls.film.value = 'mono';
+          controls.film.dispatchEvent(new Event('change'));
+          const mono = state();
+          controls.film.value = 'positive';
+          controls.film.dispatchEvent(new Event('change'));
+          const positive = state();
+          controller.dispose();
+          return {mono, positive};
+        })()
+        """
+    )
+
+    assert result == {"mono": True, "positive": False}
+
+
 def test_a_poll_requested_during_a_poll_runs_after_it(browser):
     # User report, 2026-10-30: banding calibration stayed on "Calibrating…".
     # A poll in flight returned the old finished job and polling stopped.

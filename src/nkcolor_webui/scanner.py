@@ -15,6 +15,8 @@ from typing import Dict, List, Mapping, Optional, Tuple
 import numpy as np
 
 from nkcolor.nikon.pipeline import (
+    MONOCHROME_NEGATIVE,
+    NEGATIVE,
     supports_cms_model,
     supports_nikon_negative_meter,
     supports_scanner_model,
@@ -125,9 +127,20 @@ def _frame_offset(value: object) -> Tuple[int, int]:
     return int(values[0]), int(values[1])
 
 
-def _uses_nikon_negative_meter(scanner_model: object, film: str) -> bool:
-    """Select the recovered meter only for the scanner family it came from."""
-    return film == "negative" and supports_nikon_negative_meter(scanner_model)
+# The scan form's films that Nikon's negative meter covers, as Nikon's film
+# types: colour negative (0x20) and black and white negative (0x21)
+NIKON_METER_FILMS = {"negative": NEGATIVE, "mono": MONOCHROME_NEGATIVE}
+
+
+def uses_nikon_negative_meter(scanner_model: object, film: str) -> bool:
+    """Select the recovered meter only for the scanner family and film it came from."""
+    nikon_film = NIKON_METER_FILMS.get(film)
+    return nikon_film is not None and supports_nikon_negative_meter(scanner_model, nikon_film)
+
+
+def exact_nikon_film(film: object) -> str:
+    """The film an exact Nikon scan uses: black and white stays, all else is colour negative."""
+    return "mono" if film == "mono" else "negative"
 
 
 def frame_table_base_density(items) -> Optional[List[float]]:
@@ -519,6 +532,7 @@ class DirectNkscan:
             result["exact_nikon"] = supports_scanner_model(caps.product)
             result["nikon_cms"] = supports_cms_model(caps.product)
             result["nikon_negative_meter"] = supports_nikon_negative_meter(caps.product)
+            result["nikon_monochrome_meter"] = uses_nikon_negative_meter(caps.product, "mono")
             result["nkscan_dust"] = nkscan_dust_supported(caps.product)
             return result
 
@@ -693,7 +707,7 @@ class DirectNkscan:
                     lock_white_balance=lock,
                     film=film,
                     base_density=None if base is None else tuple(base),
-                    nikon_negative_meter=_uses_nikon_negative_meter(
+                    nikon_negative_meter=uses_nikon_negative_meter(
                         session.capabilities.product,
                         film,
                     ),

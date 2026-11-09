@@ -25,9 +25,9 @@ from nkcolor_webui.services import ProjectService
 from nkcolor_webui.scanner import (
     DirectNkscan,
     NkscanCli,
-    _uses_nikon_negative_meter,
     build_scan_command,
     frame_table_base_density,
+    uses_nikon_negative_meter,
 )
 
 
@@ -157,9 +157,61 @@ def test_ls8000_scan_uses_its_nikon_meter_and_keeps_unmodified_rgb(tmp_path, mon
 
 
 def test_ls8000_direct_preview_uses_the_nikon_meter():
-    assert _uses_nikon_negative_meter("LS-8000 ED", "negative")
-    assert _uses_nikon_negative_meter("LS-50 ED", "negative")
-    assert not _uses_nikon_negative_meter("LS-50 ED", "positive")
+    assert uses_nikon_negative_meter("LS-8000 ED", "negative")
+    assert uses_nikon_negative_meter("LS-50 ED", "negative")
+    assert not uses_nikon_negative_meter("LS-50 ED", "positive")
+
+
+def test_black_and_white_uses_nikons_bw_meter_where_it_is_ported():
+    """User request, 2026-11-09: "implement black and white"."""
+    assert uses_nikon_negative_meter("LS-50 ED", "mono")
+    assert uses_nikon_negative_meter("LS-5000 ED", "mono")
+    assert not uses_nikon_negative_meter("LS-8000 ED", "mono")
+
+
+def test_an_exact_black_and_white_scan_keeps_its_film_and_the_nikon_meter():
+    options, exact = prepare_preview_capture_options(
+        {"film": "mono", "nikon_pipeline": True, "ir_dust_removal": "none"}, "LS-50 ED"
+    )
+    assert exact is True
+    assert (options["film"], options["meter"], options["nikon_meter"]) == ("mono", True, True)
+    command = build_scan_command("nkscan", Path("/tmp/preview/scan"), options)
+    assert command[command.index("--film") + 1] == "mono"
+    assert "--nikon-meter" in command
+
+    # The LS-8000's black and white path is not ported: generic meter, B&W kept
+    options, exact = prepare_preview_capture_options(
+        {"film": "mono", "nikon_pipeline": True, "ir_dust_removal": "none"}, "LS-8000 ED"
+    )
+    assert exact is False
+    assert (options["film"], options["nikon_meter"]) == ("mono", False)
+
+
+def test_a_black_and_white_scan_job_meters_with_nikons_bw_rule(tmp_path, monkeypatch):
+    class Cli:
+        executable = "nkscan"
+
+    class Thread:
+        def __init__(self, *, target, args, daemon):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(webapp.threading, "Thread", Thread)
+    job = ScanJob(Cli(), tmp_path)
+    status = job.start({
+        "film": "mono",
+        "frames": [1],
+        "frame_items": [{"frame": 1, "queued": True}],
+        "scanner_model": "LS-50 ED",
+        "nikon_pipeline": True,
+        "ir_dust_removal": "none",
+    })
+    command = status["command"]
+    assert command[command.index("--film") + 1] == "mono"
+    assert "--meter" in command and "--nikon-meter" in command
+    job.close()
 
 
 def test_ls8000_full_nikon_preview_forces_fresh_nikon_autoexposure():

@@ -31,7 +31,6 @@ from nkcolor.capture import package_nkscan_frame
 from nkcolor.nikon import EditSettings, NikonEditSession
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
-    supports_nikon_negative_meter,
     supports_scanner_model,
 )
 from nkcolor.packed_tiff import pack_capture_tiff
@@ -44,7 +43,13 @@ from nkcolor_webui.models import FramePlacementRecord, ScanFrameRequest, ScanJob
 from nkcolor_webui.project import Project
 from nkcolor_webui.services import banding_diagnostics_service as diagnostics
 from nkcolor_webui.services.banding_record_service import BandingRecordService
-from nkcolor_webui.scanner import NkscanCli, build_scan_command, frame_table_base_density
+from nkcolor_webui.scanner import (
+    NkscanCli,
+    build_scan_command,
+    exact_nikon_film,
+    frame_table_base_density,
+    uses_nikon_negative_meter,
+)
 from nkcolor_webui.status_logging import log_status
 from nkcolor_webui.nikon_evidence import exact_nikon_warning, nikon_evidence
 from nkcolor_webui.services.scan_naming import (
@@ -173,12 +178,17 @@ def prepare_preview_capture_options(
 ) -> tuple[Dict[str, object], bool]:
     """Require a fresh Nikon meter whenever a preview requests full Nikon data."""
     result = dict(options)
+    film = str(result.get("film", "negative"))
     exact_nikon = bool(result.get("nikon_pipeline", True)) and supports_scanner_model(
         scanner_model
     )
-    result["film"] = "negative" if exact_nikon else str(result.get("film", "negative"))
+    if exact_nikon:
+        # Nikon's two negative film types: black and white keeps its own curves
+        film = exact_nikon_film(film)
+        exact_nikon = uses_nikon_negative_meter(scanner_model, film)
+    result["film"] = film
     result["meter"] = True
-    result["nikon_meter"] = exact_nikon and supports_nikon_negative_meter(scanner_model)
+    result["nikon_meter"] = exact_nikon
     result["nikon_pipeline"] = exact_nikon
     # A supplied exposure makes nkscan skip metering. A preview must meter its
     # own frame so it can produce both a correctly exposed image and evidence.
@@ -1459,13 +1469,13 @@ class ScanJob:
                     options["frame_rects"] = frame_rects
             scanner_model = str(options.get("scanner_model", "")).strip() or None
             exact = bool(options.get("nikon_pipeline", True)) and supports_scanner_model(scanner_model)
+            if exact:
+                film = exact_nikon_film(options.get("film"))
+                exact = uses_nikon_negative_meter(scanner_model, film)
             notices = []
             if exact:
-                options.update({
-                    "film": "negative",
-                    "meter": True,
-                    "nikon_meter": supports_nikon_negative_meter(scanner_model),
-                })
+                # Nikon's two negative film types: black and white keeps its own curves
+                options.update({"film": film, "meter": True, "nikon_meter": True})
             else:
                 options.update({"nikon_pipeline": False, "meter": True, "nikon_meter": False})
                 warning = exact_nikon_warning(scanner_model)
