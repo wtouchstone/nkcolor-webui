@@ -19,6 +19,7 @@
     // (user direction, 2026-11-04), so Preferences can neither hide nor move it.
     modules: Object.freeze([
       'crop-rotate',
+      'quick-tones',
       'curves',
       'color-balance',
       'lch',
@@ -34,6 +35,7 @@
 
   const DEFAULT_MODULES = Object.freeze([
     Object.freeze(['crop-rotate', 'Crop and rotate']),
+    Object.freeze(['quick-tones', 'Tone']),
     Object.freeze(['curves', 'Curves']),
     Object.freeze(['color-balance', 'Color balance']),
     Object.freeze(['lch', 'LCH Editor']),

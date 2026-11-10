@@ -189,6 +189,9 @@ class OutputKey:
         if output.hsl.any():
             # Only set HSL values extend the key, so older keys stay valid.
             settings += (("hsl", _array_tuple(output.hsl)),)
+        if any(output.quick_tones):
+            # Only set quick tone sliders extend the key, so older keys stay valid.
+            settings += (("quick_tones", output.quick_tones),)
         return cls(cms=cms, apply_output=True, settings=settings)
 
 

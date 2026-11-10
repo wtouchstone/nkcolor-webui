@@ -25,7 +25,7 @@ import pytest
 
 from browser_harness import _PLAYWRIGHT_CHROMIUM, CML4, STATIC, ChromePage
 
-SCRIPTS = ["curve-editor.js", "hue-curve.js", "features/edit-pixels.js", "native-math.js", "gpu-math.js", "precal-worker.js"]
+SCRIPTS = ["curve-editor.js", "hue-curve.js", "features/edit-pixels.js", "features/edit-quick-tones.js", "native-math.js", "gpu-math.js", "precal-worker.js"]
 CML4_PARTS = [
     "lch-atan-u16le.bin", "lch-sincos-i16le.bin", "lch-reciprocal-u16le.bin",
     "cml4-stage1-input-lut0.bin", "cml4-stage1-clut0.bin", "cml4-stage1-output-lut0.bin",

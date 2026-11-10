@@ -57,6 +57,7 @@ _STATIC_TYPES = {
     "features/precalibration-client.js": "text/javascript; charset=utf-8",
     "features/banding.js": "text/javascript; charset=utf-8",
     "features/edit-hsl.js": "text/javascript; charset=utf-8",
+    "features/edit-quick-tones.js": "text/javascript; charset=utf-8",
     "features/roll-analysis.js": "text/javascript; charset=utf-8",
     "features/test-chart-identifier.js": "text/javascript; charset=utf-8",
     "features/precalibration.js": "text/javascript; charset=utf-8",

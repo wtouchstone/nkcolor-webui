@@ -54,6 +54,7 @@ class OutputRenderer:
             settings.color_balance.tobytes(),
             settings.temperature,
             settings.grading.tobytes(),
+            settings.quick_tones,
         )
 
     def prepare(self, value: object) -> Optional[PreparedOutput]:

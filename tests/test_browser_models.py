@@ -260,7 +260,7 @@ def test_model_versions_are_explicit():
     )
     assert result == {
         "ok": True,
-        "value": {"model": 1, "sharedState": 11, "scanTurns": 3},
+        "value": {"model": 1, "sharedState": 12, "scanTurns": 3},
     }
 
 

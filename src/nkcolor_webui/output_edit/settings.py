@@ -17,6 +17,7 @@ from .curves import (
     normalize_hue_curve,
 )
 from .hsl import hsl_values
+from .quick_tones import IDENTITY as QUICK_TONES_IDENTITY, QuickTones, quick_tone_values
 
 
 TONE_CHANNELS = ("master", "red", "green", "blue")
@@ -58,6 +59,10 @@ class OutputSettings:
     hsl: np.ndarray = field(
         default_factory=lambda: np.zeros((8, 3), dtype=np.float32)
     )
+    # These are the quick tone sliders (``quick_tones.py``): whites,
+    # highlights, mids, shadows, and blacks, each from -1 to 1. All 0 leaves
+    # the image unchanged.
+    quick_tones: QuickTones = QUICK_TONES_IDENTITY
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, object]) -> "OutputSettings":
@@ -126,6 +131,7 @@ class OutputSettings:
             hue_offset=_clamped(raw_lch.get("hue_offset", 0.0), "hue offset", -1.0, 1.0),
             curve_gamma=curve_gamma,  # type: ignore[arg-type]
             hsl=hsl,
+            quick_tones=quick_tone_values(value.get("quick_tones")),
         )
 
     @classmethod

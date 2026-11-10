@@ -26,7 +26,7 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def page():
     sources = [STATIC / "curve-editor.js", STATIC / "hue-curve.js", STATIC / "features" / "edit-pixels.js",
-               STATIC / "native-math.js"]
+               STATIC / "features" / "edit-quick-tones.js", STATIC / "native-math.js"]
     with running_blank_browser(profile_prefix="nkcolor-native-math-") as browser_page:
         browser_page.evaluate(f"(0, eval)({json.dumps(chr(10).join(path.read_text() for path in sources))})")
         encoded = base64.b64encode(WASM.read_bytes()).decode()

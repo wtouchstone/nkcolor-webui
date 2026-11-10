@@ -171,14 +171,26 @@
       return typeof gamma === 'number' && Number.isFinite(gamma) ? gamma : 1;
     }
 
+    // The quick tone sliders (features/edit-quick-tones.js) run last, as on
+    // the server (output_edit/tones.py). With every slider at 0 the step is
+    // skipped and the tables stay exactly as before.
+    function quickTones(output) {
+      if (!output?.quick_tones) return null;
+      const module = root.NkcolorEditQuickTones;
+      if (!module) throw new Error('The quick tone sliders need features/edit-quick-tones.js.');
+      const tones = module.values(output);
+      return tones ? value => module.apply(tones, clamp01(value)) : null;
+    }
+
     function outputLuts(output) {
-      const result=CHANNELS.map(()=>new Uint8Array(256)),master=output.curves.master,masterGamma=curveGamma(output,'master'),temp=output.temperature,effective=[output.balance[0]+.35*temp,output.balance[1],output.balance[2]-.35*temp];
+      const result=CHANNELS.map(()=>new Uint8Array(256)),master=output.curves.master,masterGamma=curveGamma(output,'master'),temp=output.temperature,effective=[output.balance[0]+.35*temp,output.balance[1],output.balance[2]-.35*temp],tones=quickTones(output);
       for(let channel=0;channel<3;channel++)for(let code=0;code<256;code++){
         let value=toneCurveValue(output.curves[CHANNELS[channel]],curveGamma(output,CHANNELS[channel]),code/255);
         value=Math.pow(clamp01(value),Math.pow(2,-effective[channel]));
         value=toneCurveValue(master,masterGamma,value);
         if(output.contrast!==0)value=Math.min((value-.5)*(1+output.contrast)+.5,.1*value+.9);
         if(output.brightness!==0)value=Math.pow(clamp01(value),Math.pow(2,-output.brightness));
+        if(tones)value=tones(value);
         result[channel][code]=Math.round(clamp01(value)*255);
       }
       return result;

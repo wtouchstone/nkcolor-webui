@@ -172,6 +172,16 @@
             <div class="slider-row"><label class="slider-label" for="enhancementDeeThreshold">Threshold</label><input id="enhancementDeeThreshold" type="range" min="0" max="255" step="1" value="0" disabled><input id="enhancementDeeThresholdValue" class="slider-value" type="number" min="0" max="255" step="1" value="0" aria-label="Digital DEE threshold value" disabled></div>
           </div>
         </details>
+        <details id="quickTonesSection" class="subtool" data-control-module="quick-tones" open>
+          <summary>Tone</summary>
+          <div class="color-balance-controls">
+            <div class="slider-row"><label class="slider-label" for="quickToneWhites">Whites</label><input id="quickToneWhites" class="quick-tone-slider" data-quick-tone="whites" type="range" min="-100" max="100" step="1" value="0"><input id="quickToneWhitesValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Whites value"></div>
+            <div class="slider-row"><label class="slider-label" for="quickToneHighlights">Highlights</label><input id="quickToneHighlights" class="quick-tone-slider" data-quick-tone="highlights" type="range" min="-100" max="100" step="1" value="0"><input id="quickToneHighlightsValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Highlights value"></div>
+            <div class="slider-row"><label class="slider-label" for="quickToneMids">Mids</label><input id="quickToneMids" class="quick-tone-slider" data-quick-tone="mids" type="range" min="-100" max="100" step="1" value="0"><input id="quickToneMidsValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Mids value"></div>
+            <div class="slider-row"><label class="slider-label" for="quickToneShadows">Shadows</label><input id="quickToneShadows" class="quick-tone-slider" data-quick-tone="shadows" type="range" min="-100" max="100" step="1" value="0"><input id="quickToneShadowsValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Shadows value"></div>
+            <div class="slider-row"><label class="slider-label" for="quickToneBlacks">Blacks</label><input id="quickToneBlacks" class="quick-tone-slider" data-quick-tone="blacks" type="range" min="-100" max="100" step="1" value="0"><input id="quickToneBlacksValue" class="slider-value" type="number" min="-100" max="100" step="1" value="0" aria-label="Blacks value"></div>
+          </div>
+        </details>
         <details id="toneCurveSection" class="subtool" data-control-module="curves" open>
           <summary>Curves</summary>
           <div class="curve-auto-actions"><button id="autoBlack" type="button">Auto black</button><button id="autoWhite" type="button">Auto white</button><button id="autoBlackWhite" type="button">Auto B+W</button></div>
@@ -401,6 +411,7 @@
   <script src="/static/features/edit-render.js"></script>
   <script src="/static/features/edit-color.js"></script>
   <script src="/static/features/edit-hsl.js"></script>
+  <script src="/static/features/edit-quick-tones.js"></script>
   <script src="/static/features/saved-edit-state.js"></script>
   <script src="/static/features/session-document.js"></script>
   <script src="/static/features/workspace-state.js"></script>

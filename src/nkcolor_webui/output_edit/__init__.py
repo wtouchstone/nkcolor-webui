@@ -1,6 +1,7 @@
 """Output edits: the stage after the inversion and Nikon CMS.
 
-Tone curves (master, red, green, blue, with Nikon's Curves gamma), brightness,
+The quick tone sliders (whites, highlights, mids, shadows, and blacks), tone
+curves (master, red, green, blue, with Nikon's Curves gamma), brightness,
 contrast, RGB balance, temperature, luminance, saturation, vibrance, hue, the
 LCH curves, and color grading. The stage takes the post-CMS 16-bit RGB image
 and the ``output`` object of a saved edit. It does not import nkcolor. Only

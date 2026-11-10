@@ -2,7 +2,7 @@
   'use strict';
 
   const MODEL_VERSION = 1;
-  const SHARED_STATE_SCHEMA = 11;
+  const SHARED_STATE_SCHEMA = 12;
   const DEFAULT_SCAN_QUARTER_TURNS = 3;
 
   function record(value, name) {
@@ -383,6 +383,15 @@
           throw new RangeError(`unknown HSL color: ${name}`);
         }
         fixedNumbers(values, 3, `output.hsl.${name}`);
+      }
+    }
+    if (output.quick_tones !== undefined) {
+      const tones = record(output.quick_tones, 'output.quick_tones');
+      for (const [name, value] of Object.entries(tones)) {
+        if (!['whites', 'highlights', 'mids', 'shadows', 'blacks'].includes(name)) {
+          throw new RangeError(`unknown quick tone slider: ${name}`);
+        }
+        finite(value, `output.quick_tones.${name}`);
       }
     }
     const lch = output.lch === undefined ? {} : record(output.lch, 'output.lch');

@@ -4,6 +4,7 @@
 //! JavaScript in the same order and in float64; see `js` for the number rules.
 
 use crate::js;
+use crate::quick_tones;
 use std::f64::consts::{PI, SQRT_2};
 use std::sync::OnceLock;
 
@@ -141,7 +142,8 @@ impl<'a> Reader<'a> {
 
 /// `outputLuts`. Parameters: temperature, balance (3), contrast, brightness,
 /// gammas (red, green, blue, master), then the red, green, blue and master
-/// curves (each a count and points).
+/// curves (each a count and points), then the five quick tone sliders
+/// (whites, highlights, mids, shadows, blacks).
 pub fn output_luts(params: &[f64], out: &mut [u8]) {
     let mut reader = Reader::new(params);
     let temperature = reader.next();
@@ -150,6 +152,8 @@ pub fn output_luts(params: &[f64], out: &mut [u8]) {
     let brightness = reader.next();
     let gammas = [reader.next(), reader.next(), reader.next(), reader.next()];
     let curves: Vec<Curve> = (0..4).map(|_| Curve::new(reader.points())).collect();
+    let tones = [reader.next(), reader.next(), reader.next(), reader.next(), reader.next()];
+    let tones_on = !quick_tones::is_identity(&tones);
     let effective = [balance[0] + 0.35 * temperature, balance[1], balance[2] - 0.35 * temperature];
     for channel in 0..3 {
         for code in 0..256 {
@@ -161,6 +165,10 @@ pub fn output_luts(params: &[f64], out: &mut [u8]) {
             }
             if brightness != 0.0 {
                 value = js::pow(clamp01(value), js::pow(2.0, -brightness));
+            }
+            // The quick tone sliders run last; all at 0 skips them.
+            if tones_on {
+                value = quick_tones::apply(&tones, clamp01(value));
             }
             out[channel * 256 + code] = js::round(clamp01(value) * 255.0) as u8;
         }

@@ -49,6 +49,7 @@ STATIC_ASSETS = (
     "features/precalibration-client.js",
     "features/banding.js",
     "features/edit-hsl.js",
+    "features/edit-quick-tones.js",
     "features/roll-analysis.js",
     "features/test-chart-identifier.js",
     "features/precalibration.js",

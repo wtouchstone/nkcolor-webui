@@ -7,6 +7,7 @@
 mod edit;
 mod js;
 mod precal;
+mod quick_tones;
 
 use std::slice;
 

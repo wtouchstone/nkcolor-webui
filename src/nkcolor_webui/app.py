@@ -53,6 +53,7 @@ from .file_editor import FileEditSession
 from .image_primitives import display_negative, encode_jpeg
 from .output_edit import OutputSettings, default_output_renderer, lch_is_identity
 from .output_edit.hsl import HSL_COLORS
+from .output_edit.quick_tones import QUICK_TONE_NAMES
 from .level import guided_correction, horizontal_correction, vertical_correction
 from .models import (
     ApiError,
@@ -184,13 +185,14 @@ from .prepared_image import PreparedImageStore
 from .work_queue import PriorityWorkQueue, WorkContext, WorkPriority, worker_limits
 
 
-SHARED_STATE_SCHEMA = 11
+SHARED_STATE_SCHEMA = 12
 FRAME_PLACEMENT_FILE = "nkcolor-frame-placement.json"
 
 CONTROL_MODULES = (
     "histogram",
     "pre-calibration",
     "crop-rotate",
+    "quick-tones",
     "curves",
     "color-balance",
     "lch",
@@ -207,6 +209,7 @@ DEFAULT_PREFERENCES = {
         "histogram",
         "pre-calibration",
         "crop-rotate",
+        "quick-tones",
         "curves",
         "color-balance",
         "lch",
@@ -474,6 +477,10 @@ def sanitize_shared_state(value):
     preview_pixels = _bounded_int(preferences.get("editPreviewPixels"), 1800, 280, 2400)
     modules = preferences.get("modules", DEFAULT_PREFERENCES["modules"])
     modules = list(dict.fromkeys(item for item in modules if item in CONTROL_MODULES)) if isinstance(modules, list) else list(DEFAULT_PREFERENCES["modules"])
+    if schema < 12 and "quick-tones" not in modules:
+        # Show the new Tone section once in a saved module list (2026-11-10).
+        # The user can hide it again in Preferences.
+        modules.insert(modules.index("curves") if "curves" in modules else len(modules), "quick-tones")
     quick_actions = preferences.get("quickActions", DEFAULT_PREFERENCES["quickActions"])
     quick_actions = list(dict.fromkeys(item for item in quick_actions if item in QUICK_ACTIONS)) if isinstance(quick_actions, list) else list(DEFAULT_PREFERENCES["quickActions"])
     open_zoom = preferences.get("openZoom")
@@ -1025,6 +1032,11 @@ class EditorPreviewCache:
                 name: output_settings.hsl[index].tolist()
                 for index, name in enumerate(HSL_COLORS)
             }
+        if any(output_settings.quick_tones):
+            # Only set quick tone sliders add the key, as with HSL above.
+            settings_payload["output"]["quick_tones"] = dict(
+                zip(QUICK_TONE_NAMES, output_settings.quick_tones)
+            )
         source_quality = (
             "draft" if preview_pixels <= 280 else "display" if preview_pixels <= 1000 else "editor"
         )

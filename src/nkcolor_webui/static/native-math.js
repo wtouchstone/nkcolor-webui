@@ -120,6 +120,9 @@
       const values = [output.temperature, output.balance[0], output.balance[1], output.balance[2], output.contrast, output.brightness];
       for (const name of [...CHANNELS, 'master']) values.push(curveGamma(output, name));
       for (const name of [...CHANNELS, 'master']) writePoints(values, output.curves[name]);
+      // The five quick tone sliders come last. They are zeros when the image has none.
+      const tones = output.quick_tones ? globalThis.NkcolorEditQuickTones?.values(output) : null;
+      values.push(...(tones || [0, 0, 0, 0, 0]));
       return Float64Array.from(values);
     }
 
@@ -284,6 +287,7 @@
       output.vibrance = signed() * 0.5;
       output.hue = index === 2 ? 0 : signed() * 0.2;
       output.hsl = index % 2 ? {red: [signed(), signed(), signed()], blue: [signed(), 0, signed()], aqua: [0, signed(), 0]} : {};
+      if (index % 3 !== 1) output.quick_tones = {whites: signed(), highlights: signed(), mids: index === 2 ? 0 : signed(), shadows: signed(), blacks: signed()};
       output.lch = {
         lightness: index === 3 ? identity() : testCurve(random, 4),
         chroma: index === 4 ? identity() : testCurve(random, 3),
