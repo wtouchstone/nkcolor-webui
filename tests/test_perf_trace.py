@@ -1,5 +1,7 @@
 """The verbose performance trace (user request, 2026-11-04)."""
 
+import functools
+from pathlib import Path
 import sys
 import time
 import types
@@ -56,7 +58,7 @@ def test_short_calls_are_counted_and_slow_calls_written_with_their_callers(trace
         return calls.slow() + calls.quick()
 
     for function in (quick, slow, outer):
-        setattr(calls, function.__name__, perf_trace._wrap(function, function.__name__, tracer))
+        setattr(calls, function.__name__, perf_trace._wrap(function, function.__name__))
     assert calls.outer() == 2
     tracer.summary(1.0, 0.1)
     lines = _lines(tracer)
@@ -111,3 +113,129 @@ def test_browser_events_land_on_the_trace_clock(tracer):
     line = _lines(tracer)[0]
     assert line.split()[1:5] == ["browser", "CLIENT", "resource", "/api/status"]
     assert abs(float(line.split()[0]) - 500.0) < 50.0 and '"ms":12.5' in line
+
+
+# Runtime switch (user request, 2026-11-10) --------------------------------
+
+@pytest.fixture
+def switchable(monkeypatch):
+    """A process with no trace and no timing wrappers, as after a plain start."""
+    monkeypatch.setattr(perf_trace, "_TRACER", None)
+    monkeypatch.setattr(perf_trace, "_LAST_PATH", None)
+    monkeypatch.setattr(perf_trace, "_INSTRUMENTED", False)
+    yield
+    perf_trace.stop("test end")
+
+
+def _wrapped_functions():
+    """Every timing wrapper in the loaded nkcolor and nkcolor_webui modules."""
+    found = []
+    for name, module in list(sys.modules.items()):
+        if module is None or not name.startswith(("nkcolor.", "nkcolor_webui.")):
+            continue
+        for value in list(vars(module).values()):
+            if hasattr(value, "__nkcolor_traced__"):
+                found.append(f"{name}.{getattr(value, '__name__', '?')}")
+            elif isinstance(value, type) and value.__module__ == name:
+                for attribute in vars(value).values():
+                    target = getattr(attribute, "__func__", attribute)
+                    if hasattr(target, "__nkcolor_traced__"):
+                        found.append(f"{name}.{value.__name__}.{target.__name__}")
+    return found
+
+
+def test_the_light_level_switches_on_and_off_live_without_wrapping(switchable, tmp_path, monkeypatch, request):
+    import logging
+
+    import nkcolor_webui.services.scan_service  # noqa: F401  (load the scanner code)
+
+    def no_wrapping(_packages=()):
+        raise AssertionError("the light level must not wrap functions")
+
+    monkeypatch.setattr(perf_trace, "instrument", no_wrapping)
+    # The server log level (``configure_logging``)
+    logger = logging.getLogger("nkcolor")
+    request.addfinalizer(functools.partial(logger.setLevel, logger.level))
+    logger.setLevel(logging.INFO)
+    before = _wrapped_functions()
+    status = perf_trace.switch(True, level=perf_trace.LIGHT, minutes=30, log_folder=tmp_path)
+    assert status["on"] and status["level"] == "light" and not status["full_available"]
+    assert abs(status["ends_at"] - (time.time() + 1800)) < 60
+    first = perf_trace.trace_path()
+    assert first.parent == tmp_path and first.name.startswith("nkcolor-trace-")
+    with perf_trace.span("work slow-preview", key="frame-1"):
+        pass
+    logging.getLogger("nkcolor.webui").info("scanner lifecycle: nkscan scan process started pid=%s", 42)
+    status = perf_trace.switch(False)
+    assert status == {"on": False, "path": "", "level": "", "ends_at": None, "full_available": False}
+    text = first.read_text()
+    assert "START  work slow-preview" in text and "END    work slow-preview" in text
+    assert "LOG    INFO nkcolor.webui scanner lifecycle: nkscan scan process started pid=42" in text
+    assert '"reason":"request"' in text and "SUMMARY end" in text
+    # Off leaves nothing behind: no wrappers, no log handler, no trace
+    assert _wrapped_functions() == before == []
+    assert all(perf_trace._LOG_HANDLER not in logging.getLogger(name).handlers for name in perf_trace.LOGGERS)
+    perf_trace.event("after off")
+    assert "after off" not in first.read_text() and perf_trace.last_trace_path() == first
+
+
+def test_each_switch_on_starts_a_new_file(switchable, tmp_path):
+    first = perf_trace.switch(True, log_folder=tmp_path)["path"]
+    second = perf_trace.switch(True, log_folder=tmp_path)["path"]
+    assert first != second
+    assert '"reason":"restart"' in open(first).read()
+    assert perf_trace.trace_path() == Path(second)
+
+
+def test_the_time_limit_turns_the_trace_off(switchable, tmp_path):
+    path = perf_trace.start(tmp_path, level=perf_trace.LIGHT, minutes=0.002)
+    deadline = time.time() + 5
+    while perf_trace.enabled() and time.time() < deadline:
+        time.sleep(0.02)
+    assert not perf_trace.enabled()
+    assert '"reason":"time limit"' in path.read_text()
+
+
+def test_the_full_level_needs_a_start_with_the_trace_on(switchable, tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="--trace"):
+        perf_trace.switch(True, level=perf_trace.FULL, log_folder=tmp_path)
+    assert not perf_trace.enabled()
+
+    # A server started with --trace has its wrappers: the full level switches
+    # live, and the light level and off leave each wrapper calling through.
+    monkeypatch.setattr(perf_trace, "_INSTRUMENTED", True)
+
+    def slow():
+        time.sleep(0.003)
+        return "done"
+
+    timed = perf_trace._wrap(slow, "fake.slow")
+    first = Path(perf_trace.switch(True, level=perf_trace.FULL, log_folder=tmp_path)["path"])
+    assert timed() == "done"
+    second = Path(perf_trace.switch(True, level=perf_trace.LIGHT, log_folder=tmp_path)["path"])
+    assert timed() == "done"
+    perf_trace.switch(False)
+    assert timed() == "done"
+    assert "START  fake.slow" in first.read_text()
+    assert "fake.slow" not in second.read_text()
+
+
+def test_work_failures_and_nkscan_output_reach_the_light_trace(switchable, tmp_path):
+    from nkcolor_webui.services.scan_service import ScanJob
+    from nkcolor_webui.work_queue import PriorityWorkQueue, WorkPriority
+
+    path = Path(perf_trace.switch(True, log_folder=tmp_path)["path"])
+    queue = PriorityWorkQueue(workers=1)
+
+    def broken(_context):
+        raise RuntimeError("the preview source is missing")
+
+    future = queue.submit("edit-preview", WorkPriority.INTERACTIVE, broken)
+    with pytest.raises(RuntimeError):
+        future.result(timeout=5)
+    queue.shutdown()
+    ScanJob(object(), tmp_path / "library")._append("NKSCAN_PROGRESS phase=scan bytes=10 total=20\n")
+    perf_trace.switch(False)
+    text = path.read_text()
+    assert "END    work edit-preview" in text and "RuntimeError: the preview source is missing" in text
+    assert '"line":"NKSCAN_PROGRESS phase=scan bytes=10 total=20"' in text

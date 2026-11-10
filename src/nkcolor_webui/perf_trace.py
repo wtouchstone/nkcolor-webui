@@ -5,16 +5,36 @@ separate step, so one run explains a slow roll open. The trace is off unless
 ``NKCOLOR_TRACE=1`` is set or the server starts with ``--trace``. When it is
 on, it writes one file, ``nkcolor-trace-<date>-<time>.log``, beside the
 server log. Each start keeps its own file, so the next start does not delete
-it. The file holds:
+it.
 
-- START and END of every HTTP request and every work task;
-- START and END of every function and method in the ``nkcolor`` and
-  ``nkcolor_webui`` packages that takes ``MIN_MS`` or longer. A shorter call
-  is counted in the summaries only. A call that runs longer than
-  ``OPEN_SECONDS`` shows its START while it still runs;
+The trace has two levels. The light level holds:
+
+- START and END of every HTTP request and every work task, with the error
+  of a task that fails;
+- every record of the ``nkcolor`` and ``nkcolor_webui`` loggers, so the
+  scanner lifecycle lines, failures and warnings are in the trace too;
+- every nkscan output line of a scanner job;
 - a stack sample of every busy thread ``SAMPLE_HZ`` times a second, with
   the process CPU time, summarized every ``SUMMARY_SECONDS``;
 - the browser's own events, sent to ``/api/trace``.
+
+The full level adds START and END of every function and method in the
+``nkcolor`` and ``nkcolor_webui`` packages that takes ``MIN_MS`` or longer.
+A shorter call is counted in the summaries only. A call that runs longer
+than ``OPEN_SECONDS`` shows its START while it still runs.
+
+``switch`` turns the trace on or off while the server runs (user request,
+2026-11-10: "dynamic trace logs you can flip on for live debugging"). Each
+switch on starts a new file, and a switch off closes the file. The light
+level can be switched at any time. The full level replaces every package
+function with a timing wrapper, and the server can only do that safely when
+it starts: a callback, thread target or stored bound method that the server
+took before the switch keeps the old function, and one taken during the
+trace keeps the wrapper after it. So the full level is only available when
+the server started with the trace on. Those wrappers then stay for the life
+of the process; while the trace is off or light, each one only checks the
+trace and calls the original function. A server that started without the
+trace has no wrappers at all.
 
 Line format: milliseconds since the trace started, thread, kind, name, then
 the duration and a JSON object where they apply.
@@ -38,6 +58,7 @@ import sys
 import threading
 import time
 import types
+import logging
 from typing import Dict, Iterable, List, Optional
 
 #: A call shorter than this is counted, not written.
@@ -48,6 +69,18 @@ SAMPLE_HZ = 20
 SUMMARY_SECONDS = 15.0
 #: Stack frames kept for each sample, innermost first.
 SAMPLE_DEPTH = 14
+#: Trace levels. ``full`` adds the per-function timing to ``light``.
+LIGHT = "light"
+FULL = "full"
+LEVELS = (LIGHT, FULL)
+#: A trace switched on while the server runs turns itself off after this many
+#: minutes, unless the request names another limit. A trace that someone
+#: forgets grows without limit, so the default is long enough for one live
+#: problem and short enough that a forgotten trace cannot fill the disk.
+#: A trace turned on when the server starts has no time limit.
+DEFAULT_MINUTES = 30
+#: The loggers whose records the trace copies.
+LOGGERS = ("nkcolor", "nkcolor_webui")
 #: Packages whose functions are timed.
 PACKAGES = ("nkcolor", "nkcolor_webui")
 #: Modules not timed: this module, the log writers, the route models, which
@@ -68,6 +101,13 @@ IDLE_FUNCTIONS = frozenset({
 })
 
 _TRACER: Optional["Tracer"] = None
+#: The trace file of this process that was written last, on or off.
+_LAST_PATH: Optional[Path] = None
+#: True when the package functions have their timing wrappers.
+_INSTRUMENTED = False
+#: Serializes start, stop and switch.
+_CONTROL = threading.RLock()
+_TIMER: Optional[threading.Timer] = None
 
 
 def enabled() -> bool:
@@ -76,6 +116,28 @@ def enabled() -> bool:
 
 def trace_path() -> Optional[Path]:
     return None if _TRACER is None else _TRACER.path
+
+
+def last_trace_path() -> Optional[Path]:
+    """The current trace file, or the last one of this process when off."""
+    return _LAST_PATH
+
+
+def full_available() -> bool:
+    """True when the full level can be switched on (see the module notes)."""
+    return _INSTRUMENTED
+
+
+def status() -> dict:
+    """Describe the trace for the status route."""
+    tracer = _TRACER
+    return {
+        "on": tracer is not None,
+        "path": "" if tracer is None else str(tracer.path),
+        "level": "" if tracer is None else tracer.level,
+        "ends_at": None if tracer is None else tracer.ends_at,
+        "full_available": _INSTRUMENTED,
+    }
 
 
 class _Frame:
@@ -101,11 +163,20 @@ def _json(value: object) -> str:
 class Tracer:
     """Write trace lines from every thread through one background writer."""
 
-    def __init__(self, path: Path, *, min_ms: float = MIN_MS):
+    def __init__(self, path: Path, *, min_ms: float = MIN_MS, level: str = FULL,
+                 minutes: Optional[float] = None):
+        if level not in LEVELS:
+            raise ValueError(f"The trace level must be one of {', '.join(LEVELS)}.")
         self.path = Path(path)
         self.min_ms = float(min_ms)
+        self.level = level
+        #: True when the function wrappers write their calls.
+        self.timing = level == FULL
         self.origin = time.perf_counter()
         self.wall_origin = time.time()
+        #: The wall time, in seconds, when the time limit ends the trace.
+        self.ends_at = None if not minutes else self.wall_origin + float(minutes) * 60.0
+        self.closed = False
         self.lock = threading.Lock()
         self.pending: List[str] = []
         self.local = threading.local()
@@ -120,7 +191,6 @@ class Tracer:
         self.sampler = threading.Thread(target=self._sample_loop, name="nkcolor-trace-sampler", daemon=True)
         self.writer.start()
         self.sampler.start()
-        atexit.register(self.close)
 
     # Lines ---------------------------------------------------------------
 
@@ -128,8 +198,17 @@ class Tracer:
         return (moment - self.origin) * 1000.0
 
     def _put(self, moment: float, thread: str, kind: str, name: str, rest: str = "") -> None:
+        if self.closed:
+            # A span that began before the trace closed ends here unwritten
+            return
         line = f"{self._ms(moment):12.3f} {thread[:28]:<28} {kind:<6} {name}"
         self.pending.append(line + (" " + rest if rest else "") + "\n")
+
+    def text(self, kind: str, name: str, body: str, *, thread: str, epoch: float) -> None:
+        """Write one line of plain text, such as a log record, at a wall time."""
+        rest = str(body).rstrip("\n").replace("\n", "\n" + " " * 8)
+        with self.lock:
+            self._put(self.origin + (epoch - self.wall_origin), thread, kind, name, rest)
 
     def _start_line(self, frame: _Frame) -> None:
         frame.written = True
@@ -282,7 +361,11 @@ class Tracer:
         self.summary(0.0, 0.0)
         self.stopping.set()
         self.writer.join(timeout=2.0)
+        self.sampler.join(timeout=2.0)
         self.flush()
+        with self.lock:
+            self.closed = True
+            self.pending = []
         try:
             self.stream.close()
         except OSError:
@@ -389,11 +472,58 @@ def client_events(events: Iterable[dict]) -> int:
     return count
 
 
+class _LogHandler(logging.Handler):
+    """Copy every log record into the trace while it is on."""
+
+    _formatter = logging.Formatter()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        tracer = _TRACER
+        if tracer is None:
+            return
+        try:
+            message = record.getMessage()
+            if record.exc_info:
+                message += "\n" + self._formatter.formatException(record.exc_info)
+            tracer.text(
+                "LOG", f"{record.levelname} {record.name}", message,
+                thread=record.threadName or "?", epoch=record.created,
+            )
+        except Exception:
+            # The trace must never break the code that logs
+            pass
+
+
+_LOG_HANDLER = _LogHandler()
+
+
+def _attach_log_handler() -> None:
+    for name in LOGGERS:
+        logger = logging.getLogger(name)
+        if _LOG_HANDLER not in logger.handlers:
+            logger.addHandler(_LOG_HANDLER)
+
+
+def _detach_log_handler() -> None:
+    for name in LOGGERS:
+        logging.getLogger(name).removeHandler(_LOG_HANDLER)
+
+
 # Function timing --------------------------------------------------------
 
-def _wrap(function, name: str, tracer: Tracer):
+def _wrap(function, name: str):
+    """Time a function while the trace is on at the full level.
+
+    The wrapper reads the current trace on each call, so it keeps working
+    across a switch off and on, and it calls the function directly while the
+    trace is off or light.
+    """
+
     @functools.wraps(function)
     def traced(*args, **kwargs):
+        tracer = _TRACER
+        if tracer is None or not tracer.timing:
+            return function(*args, **kwargs)
         frame = tracer.begin(name)
         try:
             return function(*args, **kwargs)
@@ -438,8 +568,7 @@ def _modules(packages: Iterable[str]) -> List[types.ModuleType]:
 
 def instrument(packages: Iterable[str] = PACKAGES) -> int:
     """Time every function and method defined in the packages."""
-    tracer = _TRACER
-    if tracer is None:
+    if _TRACER is None:
         return 0
     replaced: Dict[int, tuple] = {}
     methods = 0
@@ -452,11 +581,11 @@ def instrument(packages: Iterable[str] = PACKAGES) -> int:
             if _skip_name(attribute):
                 continue
             if _timed_attribute(value) and value.__module__ == module.__name__:
-                wrapped = _wrap(value, f"{module.__name__}.{value.__qualname__}", tracer)
+                wrapped = _wrap(value, f"{module.__name__}.{value.__qualname__}")
                 setattr(module, attribute, wrapped)
                 replaced[id(value)] = (value, wrapped)
             elif inspect.isclass(value) and value.__module__ == module.__name__:
-                methods += _instrument_class(value, module.__name__, tracer)
+                methods += _instrument_class(value, module.__name__)
     # ``from x import f`` copies: point them at the timed function too
     for module in list(sys.modules.values()):
         name = getattr(module, "__name__", "")
@@ -469,7 +598,7 @@ def instrument(packages: Iterable[str] = PACKAGES) -> int:
     return len(replaced) + methods
 
 
-def _instrument_class(cls, module_name: str, tracer: Tracer) -> int:
+def _instrument_class(cls, module_name: str) -> int:
     count = 0
     for attribute, value in list(vars(cls).items()):
         if _skip_name(attribute):
@@ -477,11 +606,11 @@ def _instrument_class(cls, module_name: str, tracer: Tracer) -> int:
         name = f"{module_name}.{cls.__qualname__}.{attribute}"
         try:
             if isinstance(value, staticmethod) and _timed_attribute(value.__func__):
-                setattr(cls, attribute, staticmethod(_wrap(value.__func__, name, tracer)))
+                setattr(cls, attribute, staticmethod(_wrap(value.__func__, name)))
             elif isinstance(value, classmethod) and _timed_attribute(value.__func__):
-                setattr(cls, attribute, classmethod(_wrap(value.__func__, name, tracer)))
+                setattr(cls, attribute, classmethod(_wrap(value.__func__, name)))
             elif _timed_attribute(value):
-                setattr(cls, attribute, _wrap(value, name, tracer))
+                setattr(cls, attribute, _wrap(value, name))
             else:
                 continue
             count += 1
@@ -491,15 +620,108 @@ def _instrument_class(cls, module_name: str, tracer: Tracer) -> int:
     return count
 
 
-def start(log_folder: Path, *, packages: Iterable[str] = PACKAGES) -> Path:
-    """Turn the trace on, describe the machine, and time the packages."""
-    global _TRACER
-    if _TRACER is not None:
-        return _TRACER.path
+def _new_path(log_folder: Path) -> Path:
+    """Name a new trace file. A second start in the same second gets a suffix."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    _TRACER = Tracer(Path(log_folder) / f"nkcolor-trace-{stamp}.log")
+    path = Path(log_folder) / f"nkcolor-trace-{stamp}.log"
+    count = 2
+    while path.exists():
+        path = Path(log_folder) / f"nkcolor-trace-{stamp}-{count}.log"
+        count += 1
+    return path
+
+
+def start(log_folder: Path, *, level: str = FULL, minutes: Optional[float] = None,
+          packages: Iterable[str] = PACKAGES) -> Path:
+    """Turn the trace on, describe the machine, and time the packages.
+
+    The full level wraps the package functions the first time it starts. Only
+    the server start calls it at that level (see the module notes).
+    """
+    global _TRACER, _LAST_PATH, _INSTRUMENTED, _TIMER
+    with _CONTROL:
+        if _TRACER is not None:
+            return _TRACER.path
+        tracer = Tracer(_new_path(log_folder), level=level, minutes=minutes)
+        _TRACER = tracer
+        _LAST_PATH = tracer.path
+        _attach_log_handler()
+        if minutes:
+            _TIMER = threading.Timer(float(minutes) * 60.0, _time_limit, (tracer,))
+            _TIMER.name = "nkcolor-trace-time-limit"
+            _TIMER.daemon = True
+            _TIMER.start()
+        _describe(level, minutes)
+        if level == FULL and not _INSTRUMENTED:
+            with span("trace.instrument") as result:
+                result["functions"] = instrument(packages)
+            _INSTRUMENTED = True
+        return tracer.path
+
+
+def stop(reason: str = "request") -> Optional[Path]:
+    """Turn the trace off and close its file. Return the closed file."""
+    global _TRACER, _TIMER
+    with _CONTROL:
+        tracer = _TRACER
+        if tracer is None:
+            return None
+        tracer.write("EVENT", "trace.stop", {"reason": reason})
+        _TRACER = None
+        _detach_log_handler()
+        if _TIMER is not None:
+            _TIMER.cancel()
+            _TIMER = None
+        tracer.close()
+        return tracer.path
+
+
+@atexit.register
+def _close_at_exit() -> None:
+    stop("exit")
+
+
+def _time_limit(tracer: Tracer) -> None:
+    with _CONTROL:
+        if _TRACER is tracer:
+            stop("time limit")
+
+
+def switch(on: bool, *, level: str = LIGHT, minutes: Optional[float] = DEFAULT_MINUTES,
+           log_folder: Optional[Path] = None) -> dict:
+    """Turn the trace on or off while the server runs, and describe it.
+
+    On always starts a new file, and closes the current one first. The full
+    level needs the wrappers from a server start with the trace on.
+    """
+    with _CONTROL:
+        if not on:
+            stop("request")
+            return status()
+        if level not in LEVELS:
+            raise ValueError(f"The trace level must be one of {', '.join(LEVELS)}.")
+        if level == FULL and not _INSTRUMENTED:
+            raise ValueError(
+                "The full trace level is only available when the server starts with --trace "
+                "or NKCOLOR_TRACE=1. Use the light level."
+            )
+        if log_folder is None:
+            if _LAST_PATH is not None:
+                log_folder = _LAST_PATH.parent
+            else:
+                from .runtime_logging import default_log_path
+
+                log_folder = default_log_path().parent
+        stop("restart")
+        start(log_folder, level=level, minutes=minutes)
+        return status()
+
+
+def _describe(level: str, minutes: Optional[float]) -> None:
     event(
         "trace.start",
+        level=level,
+        minutes=minutes,
         wall_time=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         epoch=_TRACER.wall_origin,
         platform=platform.platform(),
@@ -511,9 +733,6 @@ def start(log_folder: Path, *, packages: Iterable[str] = PACKAGES) -> Path:
         argv=sys.argv,
         environment={k: v for k, v in os.environ.items() if k.startswith(("NKCOLOR", "PYTHON"))},
     )
-    with span("trace.instrument") as result:
-        result["functions"] = instrument(packages)
-    return _TRACER.path
 
 
 def requested(argv: Iterable[str] = ()) -> bool:
@@ -521,6 +740,7 @@ def requested(argv: Iterable[str] = ()) -> bool:
 
 
 __all__ = (
-    "MIN_MS", "Tracer", "client_events", "enabled", "event", "instrument",
-    "requested", "span", "start", "trace_path",
+    "DEFAULT_MINUTES", "FULL", "LEVELS", "LIGHT", "MIN_MS", "Tracer", "client_events",
+    "enabled", "event", "full_available", "instrument", "last_trace_path", "requested",
+    "span", "start", "status", "stop", "switch", "trace_path",
 )

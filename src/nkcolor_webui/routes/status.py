@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Union
 
-from nkcolor_webui import perf_trace
+from nkcolor_webui import log_tail, perf_trace
 from nkcolor_webui.services.export_service import export_format_availability
 from nkcolor_webui.models import (
     DebugEventRequest,
     DebugLogResponse,
     EmptyJsonRequest,
     EmptyRequest,
+    LogTailQuery,
     OkResponse,
     RootQuery,
     SharedStateEnvelope,
@@ -20,6 +21,7 @@ from nkcolor_webui.models import (
     StatusResponse,
     TraceEventsRequest,
     TraceStatusResponse,
+    TraceSwitchRequest,
 )
 
 from .primitives import HttpRequest, HttpResponse, HttpStatusResponse, NOT_FOUND
@@ -103,6 +105,26 @@ _STATIC_TYPES = {
 
 def _json(model, status: int = 200) -> HttpResponse:
     return HttpResponse.json_response(model.to_mapping(), status=status)
+
+
+def _log_tail(path: Optional[Path], query: LogTailQuery) -> RouteResponse:
+    """Send the end of one log file as text, with the offset for the next read."""
+    if path is None:
+        return NOT_FOUND
+    try:
+        tail = log_tail.read_tail(Path(path), query.lines, query.since)
+    except FileNotFoundError:
+        return NOT_FOUND
+    return HttpResponse.bytes(
+        tail.body,
+        "text/plain; charset=utf-8",
+        headers={
+            "X-Nkcolor-Log-File": Path(path).name,
+            "X-Nkcolor-Log-Offset": str(tail.offset),
+            "X-Nkcolor-Log-Size": str(tail.size),
+            "X-Nkcolor-Log-Reset": "1" if tail.reset else "0",
+        },
+    )
 
 
 def _status_response(state) -> StatusResponse:
@@ -203,8 +225,14 @@ def get(
 
     if request.path == "/api/trace":
         EmptyRequest.from_mapping(request.query)
-        path = perf_trace.trace_path()
-        return _json(TraceStatusResponse(on=path is not None, path="" if path is None else str(path)))
+        return _json(TraceStatusResponse.from_mapping(perf_trace.status()))
+
+    if request.path == "/api/trace.txt":
+        # The current trace, or the last one of this server run when it is off
+        return _log_tail(perf_trace.last_trace_path(), LogTailQuery.from_mapping(request.query))
+
+    if request.path == "/api/server-log.txt":
+        return _log_tail(getattr(state, "crash_log_path", None), LogTailQuery.from_mapping(request.query))
 
     if request.path == "/api/debug-log.txt":
         EmptyRequest.from_mapping(request.query)
@@ -239,6 +267,17 @@ def post(request: HttpRequest, state) -> RouteResponse:
     if request.path == "/api/trace":
         written = perf_trace.client_events(TraceEventsRequest.from_mapping(request.json).events)
         return _json(OkResponse.from_mapping({"ok": True, "written": written}))
+
+    if request.path == "/api/trace/switch":
+        switch = TraceSwitchRequest.from_mapping(request.json)
+        server_log = getattr(state, "crash_log_path", None)
+        result = perf_trace.switch(
+            switch.on,
+            level=switch.level,
+            minutes=perf_trace.DEFAULT_MINUTES if switch.minutes is None else switch.minutes,
+            log_folder=None if server_log is None else Path(server_log).parent,
+        )
+        return _json(TraceStatusResponse.from_mapping(result))
 
     if request.path == "/api/debug-log/clear":
         EmptyJsonRequest.from_mapping(request.json)

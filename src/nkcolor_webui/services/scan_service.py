@@ -35,7 +35,7 @@ from nkcolor.nikon.pipeline import (
 )
 from nkcolor.packed_tiff import pack_capture_tiff
 
-from nkcolor_webui import thumbnail_source
+from nkcolor_webui import perf_trace, thumbnail_source
 from nkcolor_webui.dust import nkscan_dust_supported, prepare_scan_options, selected_mode
 from nkcolor_webui.file_editor import FileEditSession
 from nkcolor_webui.image_primitives import encode_jpeg, thumbnail_film_pixels
@@ -1621,6 +1621,7 @@ class ScanJob:
 
     def _append(self, line: str) -> None:
         line = line.rstrip()
+        perf_trace.event("nkscan", line=line)
         if (
             line.startswith(("NKSCAN_CLI_COMMAND", "NKSCAN_FRAME_REQUEST", "NKSCAN_FRAME_PLACEMENT"))
             or " WARN " in line

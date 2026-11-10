@@ -774,6 +774,47 @@ class TraceEventsRequest:
         return {"events": [dict(item) for item in self.events]}
 
 
+#: The longest time limit a trace switch can ask for, in minutes.
+TRACE_MAX_MINUTES = 24 * 60
+
+
+@dataclass(frozen=True)
+class TraceSwitchRequest:
+    """Turn the trace on or off while the server runs (user request, 2026-11-10).
+
+    ``level`` is "light" or "full". ``minutes`` is the time limit; without
+    it, the trace uses its default limit (``perf_trace.DEFAULT_MINUTES``).
+    """
+
+    on: bool
+    level: str = "light"
+    minutes: Optional[int] = None
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "TraceSwitchRequest":
+        data = require_mapping(value, "trace switch")
+        if "on" not in data:
+            raise ValueError("trace switch needs on")
+        unknown = sorted(set(data) - {"on", "level", "minutes"})
+        if unknown:
+            raise ValueError(f"trace switch does not accept {', '.join(unknown)}")
+        level = text(data.get("level", "light"), "trace level")
+        if level not in ("light", "full"):
+            raise ValueError("trace level must be light or full")
+        minutes = data.get("minutes")
+        if minutes is not None:
+            minutes = integer(minutes, "trace minutes")
+            if not 1 <= minutes <= TRACE_MAX_MINUTES:
+                raise ValueError(f"trace minutes must be from 1 to {TRACE_MAX_MINUTES}")
+        return cls(on=boolean(data["on"], "trace on"), level=level, minutes=minutes)
+
+    def to_mapping(self) -> dict:
+        result: dict = {"on": self.on, "level": self.level}
+        if self.minutes is not None:
+            result["minutes"] = self.minutes
+        return result
+
+
 @dataclass(frozen=True)
 class ScannerCapabilitiesRequest:
     device: str = ""

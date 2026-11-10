@@ -526,20 +526,45 @@ class LibraryDeleteResponse:
 
 @dataclass(frozen=True)
 class TraceStatusResponse:
-    """Whether the performance trace is on (``perf_trace``)."""
+    """Whether the performance trace is on (``perf_trace``).
+
+    ``level`` is "light" or "full" while it is on. ``ends_at`` is the wall
+    time, in seconds since 1970, when its time limit turns it off; it is
+    null when the trace has no limit. ``full_available`` tells whether the
+    full level can be switched on.
+    """
 
     on: bool
     path: str = ""
+    level: str = ""
+    ends_at: Optional[float] = None
+    full_available: bool = False
 
     @classmethod
     def from_mapping(cls, value: object) -> "TraceStatusResponse":
         data = require_mapping(value, "trace status")
         if "on" not in data:
             raise ValueError("trace status needs on")
-        return cls(boolean(data["on"], "trace on"), text(data.get("path", ""), "trace path"))
+        level = text(data.get("level", ""), "trace level")
+        if level not in ("", "light", "full"):
+            raise ValueError("trace level must be light or full")
+        ends_at = data.get("ends_at")
+        return cls(
+            boolean(data["on"], "trace on"),
+            text(data.get("path", ""), "trace path"),
+            level,
+            None if ends_at is None else finite_float(ends_at, "trace end time"),
+            boolean(data.get("full_available", False), "trace full level availability"),
+        )
 
     def to_mapping(self) -> dict:
-        return {"on": self.on, "path": self.path}
+        return {
+            "on": self.on,
+            "path": self.path,
+            "level": self.level,
+            "ends_at": self.ends_at,
+            "full_available": self.full_available,
+        }
 
 
 @dataclass(frozen=True)

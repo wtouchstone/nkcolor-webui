@@ -2,16 +2,26 @@
   'use strict';
 
   // Browser half of the performance trace (user request, 2026-11-04). The
-  // server writes the trace file (perf_trace.py) when it starts with the
-  // trace on; then this page sends its own events to /api/trace: every
-  // request and image load, every main-thread block, every method of the
-  // page's classes and app.js functions that takes MIN_MS or longer, and
-  // errors. When the trace is off, it records nothing and sends nothing.
+  // server writes the trace file (perf_trace.py) while the trace is on; then
+  // this page sends its own events to /api/trace: every request and image
+  // load, every main-thread block, and errors. At the full level it also
+  // sends every method of the page's classes and app.js functions that takes
+  // MIN_MS or longer. When the trace is off, it records nothing and sends
+  // nothing.
+  //
+  // The trace can be switched on and off while the server runs (user
+  // request, 2026-11-10), from Preferences or from another machine. This page
+  // reads the trace state every POLL_MS while it is visible, so it joins a
+  // trace that someone else switched on.
 
   const MIN_MS = 2;
   const FLUSH_MS = 2000;
+  const POLL_MS = 20000;
   const LIMIT = 20000;
-  const state = {on: null, events: [], observers: [], timer: null, wrapped: 0};
+  const state = {
+    on: null, level: '', status: null, events: [], observers: [], timer: null, poll: null, wrapped: 0,
+    switchInput: null, switchStatus: null, switchError: '',
+  };
   const now = () => performance.now();
   const epoch = moment => performance.timeOrigin + moment;
 
@@ -37,7 +47,7 @@
   function timed(fn, name) {
     if (typeof fn !== 'function' || fn.__nkcolorTraced) return fn;
     const traced = function (...args) {
-      if (state.on === false) return fn.apply(this, args);
+      if (state.on === false || state.level === 'light') return fn.apply(this, args);
       const start = now();
       let result;
       try {
@@ -112,10 +122,10 @@
     }
   }
 
-  function observe(type, handle, options = {}) {
+  function observeEntries(type, handle, options = {}, buffered = true) {
     try {
       const observer = new PerformanceObserver(list => { for (const entry of list.getEntries()) handle(entry); });
-      observer.observe({type, buffered: true, ...options});
+      observer.observe({type, buffered, ...options});
       state.observers.push(observer);
     } catch (_error) {
       // This browser does not offer the entry type
@@ -131,7 +141,10 @@
     }
   }
 
-  function startObservers() {
+  // A trace switched on later in the life of the page does not replay the
+  // entries from before it (buffered false).
+  function startObservers(buffered = true) {
+    const observe = (type, handle, options = {}) => observeEntries(type, handle, options, buffered);
     try { performance.setResourceTimingBufferSize(20000); } catch (_error) { /* not offered */ }
     observe('navigation', entry => record('navigation', entry.name, entry.startTime, entry.duration, {
       dom_interactive: entry.domInteractive, dom_content_loaded: entry.domContentLoadedEventEnd,
@@ -183,6 +196,7 @@
 
   function stop() {
     state.on = false;
+    state.level = '';
     state.events.length = 0;
     for (const observer of state.observers) observer.disconnect();
     state.observers.length = 0;
@@ -190,15 +204,99 @@
     state.timer = null;
   }
 
-  function start() {
-    root.fetch('/api/trace').then(response => response.json()).then(value => {
-      if (!value || !value.on) { stop(); return; }
+  // Follow the server's trace state: start or stop recording to match it.
+  function apply(value) {
+    state.status = value && typeof value === 'object' ? value : null;
+    if (!state.status || !state.status.on) {
+      if (state.on) flush();
+      stop();
+      render();
+      return;
+    }
+    state.level = String(state.status.level || 'full');
+    if (!state.on) {
+      const restarted = state.on === false;
       state.on = true;
-      record('browser', 'trace on', now(), 0, {wrapped: state.wrapped, server_file: value.path});
+      if (restarted) startObservers(false);
+      record('browser', 'trace on', now(), 0, {wrapped: state.wrapped, server_file: state.status.path, level: state.level});
       flush();
-      state.timer = root.setInterval(flush, FLUSH_MS);
-      root.addEventListener('pagehide', flush);
-    }).catch(stop);
+      if (state.timer === null) state.timer = root.setInterval(flush, FLUSH_MS);
+    }
+    render();
+  }
+
+  function refresh() {
+    return root.fetch('/api/trace').then(response => response.json()).then(apply).catch(() => {
+      if (state.on === null) stop();
+    });
+  }
+
+  function start() {
+    refresh();
+    root.addEventListener('pagehide', flush);
+    state.poll = root.setInterval(() => {
+      if (root.document && root.document.visibilityState === 'hidden') return;
+      refresh();
+    }, POLL_MS);
+  }
+
+  // The Preferences switch. It acts at once, without the Save button.
+  function describe(value) {
+    if (!value || !value.on) return '';
+    if (typeof value.ends_at === 'number') {
+      const time = new Date(value.ends_at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+      return `The trace is on until ${time}.`;
+    }
+    return 'The trace is on until the server stops.';
+  }
+
+  function render() {
+    if (!state.switchInput) return;
+    state.switchInput.checked = Boolean(state.status && state.status.on);
+    if (state.switchStatus) state.switchStatus.textContent = state.switchError || describe(state.status);
+  }
+
+  async function switchTrace(on) {
+    const response = await root.fetch('/api/trace/switch', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on}),
+    });
+    const value = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(String(value && value.error || response.statusText || response.status));
+    return value;
+  }
+
+  function bindSwitch(input, status) {
+    if (!input || state.switchInput === input) return;
+    state.switchInput = input;
+    state.switchStatus = status || null;
+    input.addEventListener('change', () => {
+      input.disabled = true;
+      switchTrace(input.checked).then(value => {
+        state.switchError = '';
+        apply(value);
+      }).catch(error => {
+        state.switchError = `The trace did not change. ${String(error && error.message || error)}`;
+        return refresh();
+      }).finally(() => {
+        input.disabled = false;
+        render();
+      });
+    });
+    render();
+  }
+
+  function bindPreferences() {
+    const document = root.document;
+    if (!document) return;
+    bindSwitch(document.getElementById('traceSwitch'), document.getElementById('traceStatus'));
+    const dialog = document.getElementById('preferencesDialog');
+    if (!dialog || typeof root.MutationObserver !== 'function') return;
+    // Read the state again each time Preferences opens
+    new root.MutationObserver(() => {
+      if (!dialog.open) return;
+      state.switchError = '';
+      refresh();
+    }).observe(dialog, {attributes: true, attributeFilter: ['open']});
   }
 
   root.addEventListener('error', event => record('error', event.message || 'error', now(), 0, {
@@ -213,11 +311,12 @@
   describeBrowser();
   // app.js loads after this file; time its functions once it has run
   root.addEventListener('DOMContentLoaded', () => {
+    bindPreferences();
     if (state.on === false) return;
     instrumentGlobals();
     record('browser', 'app functions timed', now(), 0, {wrapped: state.wrapped});
   });
   start();
 
-  root.NkcolorTrace = Object.freeze({record, flush, timed, state});
+  root.NkcolorTrace = Object.freeze({record, flush, timed, state, refresh, bindSwitch});
 })(typeof globalThis === 'undefined' ? this : globalThis);

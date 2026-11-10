@@ -297,6 +297,48 @@ class NegativeDownloadQuery:
         result.update({"id": self.id, "max_side": self.max_side})
         return result
 
+#: Lines in a log tail when the request does not name a number.
+LOG_TAIL_DEFAULT_LINES = 200
+#: The most lines one log tail holds. A larger request gets this many.
+LOG_TAIL_MAX_LINES = 5000
+
+
+@dataclass(frozen=True)
+class LogTailQuery:
+    """The end of the server log or the trace, as text (user request, 2026-11-10).
+
+    ``lines`` is the number of lines, up to ``LOG_TAIL_MAX_LINES``. ``since``
+    is the byte offset that an earlier reply gave in its
+    ``X-Nkcolor-Log-Offset`` header; the reply then holds the lines written
+    after it. The route chooses the file: a request cannot name one, so any
+    other field is an error.
+    """
+
+    lines: int = LOG_TAIL_DEFAULT_LINES
+    since: Optional[int] = None
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "LogTailQuery":
+        data = _query(value, "log tail query")
+        unknown = sorted(set(data) - {"lines", "since"})
+        if unknown:
+            raise ValueError(f"log tail query does not accept {', '.join(unknown)}")
+        lines = integer(data.get("lines", LOG_TAIL_DEFAULT_LINES), "log tail lines")
+        if lines < 1:
+            raise ValueError("log tail lines must be at least 1")
+        since = data.get("since")
+        since = None if since in (None, "") else integer(since, "log tail since")
+        if since is not None and since < 0:
+            raise ValueError("log tail since must not be negative")
+        return cls(lines=min(lines, LOG_TAIL_MAX_LINES), since=since)
+
+    def to_mapping(self) -> dict:
+        result: dict = {"lines": self.lines}
+        if self.since is not None:
+            result["since"] = self.since
+        return result
+
+
 @dataclass(frozen=True)
 class TestChartImageQuery(LibraryThumbnailQuery):
     """One frame's large render for marking its test chart.

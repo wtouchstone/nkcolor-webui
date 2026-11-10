@@ -39,6 +39,8 @@ ROUTES = (
         "GET", "/api/debug-log.txt", "EmptyRequest", "TextResponseMetadata", "text"
     ),
     RouteBoundary("GET", "/api/trace", "EmptyRequest", "TraceStatusResponse", "json"),
+    RouteBoundary("GET", "/api/trace.txt", "LogTailQuery", "TextResponseMetadata", "text"),
+    RouteBoundary("GET", "/api/server-log.txt", "LogTailQuery", "TextResponseMetadata", "text"),
     RouteBoundary(
         "GET",
         "/api/histograms",
@@ -253,6 +255,7 @@ ROUTES = (
     ),
     RouteBoundary("POST", "/api/debug-log", "DebugEventRequest", "OkResponse", "json"),
     RouteBoundary("POST", "/api/trace", "TraceEventsRequest", "OkResponse", "json"),
+    RouteBoundary("POST", "/api/trace/switch", "TraceSwitchRequest", "TraceStatusResponse", "json"),
     RouteBoundary(
         "POST", "/api/debug-log/clear", "EmptyJsonRequest", "DebugLogResponse", "json"
     ),
