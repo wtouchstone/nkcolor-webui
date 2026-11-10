@@ -393,3 +393,43 @@ def test_activate_saves_the_old_frame_and_brings_in_the_new_one(browser):
         "turns": 2,
         "savedA": 0.2,
     }
+
+
+def test_each_frame_keeps_its_own_ls5000_black_choice(browser):
+    """User request, 2026-11-10: a frame with a saved choice keeps it; a frame
+    without one takes the default edit's value (the Defaults preference)."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const identity=()=>[[0,0],[1,1]];
+          const defaults=()=>({
+            curves:{red:identity(),green:identity(),blue:identity()},
+            matrix:[[1,0,0],[0,1,0],[0,0,1]],analysis_rect:null,
+            output:{curves:{master:identity()},brightness:0,lch:{hue:[]}},
+            cms:true,highlight_recovery:false,ls5000_black:{clip:true,channel_mix:false},
+            geometry:{quarter_turns:0,rotation:0,crop:[0,0,1,1],debug_crop:false},
+          });
+          const state=defaults();
+          const controller=new NkcolorSavedEditState.SavedEditState({
+            state,defaults,cleanGeometry:value=>value,
+            frameEdits:{'capture:saved':{ls5000_black:{clip:false,channel_mix:true}}},
+          });
+          controller.activate({id:'saved'},true);
+          const saved=JSON.parse(JSON.stringify(state.ls5000_black));
+          state.ls5000_black={clip:true,channel_mix:true};
+          controller.commitBatch();
+          const snapshot=controller.frameSnapshot().ls5000_black;
+          controller.activate({id:'new'},true);
+          const fresh=JSON.parse(JSON.stringify(state.ls5000_black));
+          controller.activate({id:'saved'},true);
+          return {saved,snapshot,fresh,back:state.ls5000_black,
+            stored:controller.serializeFrameEdits()['capture:saved'].ls5000_black};
+        })()
+        """
+    )
+
+    assert result["saved"] == {"clip": False, "channel_mix": True}
+    assert result["snapshot"] == {"clip": True, "channel_mix": True}
+    assert result["fresh"] == {"clip": True, "channel_mix": False}
+    assert result["back"] == {"clip": True, "channel_mix": True}
+    assert result["stored"] == {"clip": True, "channel_mix": True}

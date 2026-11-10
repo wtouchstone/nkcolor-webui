@@ -26,8 +26,14 @@
       'output',
     ]),
     quickActions: Object.freeze(['rotate-ccw', 'rotate-cw', 'auto-black']),
-    // Edit settings that every newly scanned image starts with.
-    defaults: Object.freeze({highlightRecovery: false, bandingCorrection: true}),
+    // Edit settings that every newly scanned image starts with. The two
+    // LS-5000 black settings change only LS-8000 scans (2026-11-10).
+    defaults: Object.freeze({
+      highlightRecovery: false,
+      bandingCorrection: true,
+      ls5000BlackClip: false,
+      ls5000ChannelMix: false,
+    }),
     // Pre-calibration is experimental and off by default: the release is
     // "nikonscan but headless" (user direction, 2026-11-09).
     experimental: Object.freeze({precalibration: false}),
@@ -117,6 +123,8 @@
     merged.defaults = {
       highlightRecovery: merged.defaults?.highlightRecovery === true,
       bandingCorrection: merged.defaults?.bandingCorrection !== false,
+      ls5000BlackClip: merged.defaults?.ls5000BlackClip === true,
+      ls5000ChannelMix: merged.defaults?.ls5000ChannelMix === true,
     };
     merged.experimental = {precalibration: merged.experimental?.precalibration === true};
     merged.hotkeys = normalizedHotkeys(merged.hotkeys, options.hotkeys || HOTKEY_CATALOG);
@@ -410,6 +418,12 @@
       if (elements.defaultBandingCorrection) {
         elements.defaultBandingCorrection.checked = this._preferences.defaults.bandingCorrection;
       }
+      if (elements.defaultLs5000BlackClip) {
+        elements.defaultLs5000BlackClip.checked = this._preferences.defaults.ls5000BlackClip;
+      }
+      if (elements.defaultLs5000ChannelMix) {
+        elements.defaultLs5000ChannelMix.checked = this._preferences.defaults.ls5000ChannelMix;
+      }
       if (elements.experimentalPrecalibration) {
         elements.experimentalPrecalibration.checked = this._preferences.experimental.precalibration;
       }
@@ -548,6 +562,12 @@
           bandingCorrection: this._elements.defaultBandingCorrection
             ? this._elements.defaultBandingCorrection.checked
             : this._preferences.defaults.bandingCorrection,
+          ls5000BlackClip: this._elements.defaultLs5000BlackClip
+            ? this._elements.defaultLs5000BlackClip.checked
+            : this._preferences.defaults.ls5000BlackClip,
+          ls5000ChannelMix: this._elements.defaultLs5000ChannelMix
+            ? this._elements.defaultLs5000ChannelMix.checked
+            : this._preferences.defaults.ls5000ChannelMix,
         },
         experimental: {
           precalibration: this._elements.experimentalPrecalibration

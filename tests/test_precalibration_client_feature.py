@@ -501,3 +501,30 @@ def test_stateful_renderer_rejects_a_nonexact_browser_for_each_tab(browser):
         "cmsJobs": 1,
         "sourceTransfers": [1, 1],
     }
+
+
+def test_the_ls5000_black_clip_renders_on_the_server(browser):
+    """The browser builds Nikon's tables without the LS-5000 black clip
+    (user request, 2026-11-10), so a render with the clip on goes to the server."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makePrecalibrationClientFixture(),{renderer,item,edit}=fixture;
+          renderer._serializeCapture=value=>value;
+          const values={};
+          for(const [name,value] of [['absent',undefined],['none',null],
+            ['off',{clip:false,channel_mix:true}],['clip',{clip:true,channel_mix:false}]]){
+            const changed={...edit,ls5000_black:value};
+            values[name]=[renderer.eligible(item,changed,true),renderer.editorEligible(item,changed)];
+          }
+          renderer.dispose();return values;
+        })()
+        """
+    )
+
+    assert result == {
+        "absent": [True, True],
+        "none": [True, True],
+        "off": [True, True],
+        "clip": [False, False],
+    }

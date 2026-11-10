@@ -91,7 +91,12 @@ def browser():
                 inversionBalanceRedValue=numberOutput(),inversionBalanceBlueValue=numberOutput();
               inversionBalanceControls.append(inversionBalanceRed,inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue);
               const nikonBalanceRequests=[];
-              sidebar.append(nikonColorBalance,inversionBalanceControls);
+              const ls5000BlackSection=document.createElement('div');ls5000BlackSection.className='hidden';
+              const ls5000BlackClip=document.createElement('input');ls5000BlackClip.type='checkbox';
+              const ls5000ChannelMix=document.createElement('input');ls5000ChannelMix.type='checkbox';
+              const ls5000ChannelMixControl=document.createElement('label');ls5000ChannelMixControl.append(ls5000ChannelMix);
+              ls5000BlackSection.append(ls5000BlackClip,ls5000ChannelMixControl);
+              sidebar.append(nikonColorBalance,inversionBalanceControls,ls5000BlackSection);
               sidebar.append(overviewCanvas,shadowClipping,highlightClipping,histogramModeToggle,
                 toneChannel,tonePlot,lchChannel,lchPlot,brightness,brightnessValue,wheel,
                 gradeHue,gradeStrength,exactModeStatus,cmsControl,highlightRecovery,bandingCorrection,
@@ -138,7 +143,8 @@ def browser():
                   enhancementDeeHighlight,enhancementDeeHighlightValue,
                   enhancementDeeThreshold,enhancementDeeThresholdValue,resetAll,
                   nikonColorBalance,inversionBalanceControls,inversionBalanceRed,
-                  inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue},
+                  inversionBalanceRedValue,inversionBalanceBlue,inversionBalanceBlueValue,
+                  ls5000BlackSection,ls5000BlackClip,ls5000ChannelMix,ls5000ChannelMixControl},
                 state,
                 inversion:{requestNikonBalance:async()=>{nikonBalanceRequests.push(1);return options.nikonBalance||{red:.2,blue:.05}},
                   setBanding:options.setBanding},
@@ -187,6 +193,7 @@ def browser():
                 enhancementDeeControls,enhancementDeeShadow,enhancementDeeHighlight,
                 enhancementDeeThreshold,resetAll,nikonColorBalance,inversionBalanceControls,
                 inversionBalanceRedValue,inversionBalanceBlueValue,nikonBalanceRequests,
+                ls5000BlackSection,ls5000BlackClip,ls5000ChannelMix,ls5000ChannelMixControl,
                 lifecycleSnapshots,setAnalysis:value=>{analysis=value},setCrop:value=>{cropPixels=value}};
             };
             """
@@ -1054,3 +1061,84 @@ def test_banding_switch_is_disabled_only_on_a_certain_super_fine_scan(browser):
     }
     assert result["back"] == {"disabled": False, "title": ""}
     assert result["afterToggle"] is False
+
+
+def test_ls5000_black_shows_only_for_an_ls8000_scan_and_rebuilds_nikon(browser):
+    """User request, 2026-11-10: the setting shows only for an LS-8000 scan."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditColorFeature({lifecycle:true});
+          const {feature,state,events}=fixture;
+          feature.bind();
+          const view=()=>({hidden:fixture.ls5000BlackSection.classList.contains('hidden'),
+            clip:fixture.ls5000BlackClip.checked,mix:fixture.ls5000ChannelMix.checked,
+            mixDisabled:fixture.ls5000ChannelMix.disabled,
+            mixTitle:fixture.ls5000ChannelMixControl.title,payload:feature.ls5000BlackPayload()});
+          const start=view();
+          state.ls5000_black={clip:true,channel_mix:true};feature.sync();
+          const otherScanner=view();
+          feature.setLs5000BlackAvailability(true);
+          const ls8000=view();
+          fixture.ls5000BlackClip.checked=false;
+          fixture.ls5000BlackClip.dispatchEvent(new Event('change',{bubbles:true}));
+          const clipOff=view();
+          const stateAfterClipOff=JSON.parse(JSON.stringify(state.ls5000_black));
+          fixture.ls5000BlackClip.checked=true;
+          fixture.ls5000BlackClip.dispatchEvent(new Event('change',{bubbles:true}));
+          fixture.ls5000ChannelMix.checked=false;
+          fixture.ls5000ChannelMix.dispatchEvent(new Event('change',{bubbles:true}));
+          const clipOnly=view();
+          feature.setLs5000BlackAvailability(false);
+          const hiddenAgain=view();
+          return {start,otherScanner,ls8000,clipOff,stateAfterClipOff,clipOnly,hiddenAgain,
+            events:events.filter(event=>event[2]==='ls5000-black').map(event=>event[1])};
+        })()
+        """
+    )
+    assert result["start"]["hidden"] is True
+    assert result["start"]["payload"] is None
+    assert result["start"]["mixDisabled"] is True
+    assert result["start"]["mixTitle"] == "Turn on the LS-5000 black clip to use the channel mix."
+    # A saved choice on another scanner stays saved but is not sent
+    assert result["otherScanner"]["hidden"] is True
+    assert result["otherScanner"]["clip"] is True
+    assert result["otherScanner"]["payload"] is None
+    assert result["ls8000"]["hidden"] is False
+    assert result["ls8000"]["payload"] == {"clip": True, "channel_mix": True}
+    assert result["ls8000"]["mixDisabled"] is False
+    assert result["ls8000"]["mixTitle"] == ""
+    # The channel mix works only with the clip; its choice is kept
+    assert result["clipOff"]["payload"] is None
+    assert result["clipOff"]["mixDisabled"] is True
+    assert result["stateAfterClipOff"] == {"clip": False, "channel_mix": True}
+    assert result["clipOnly"]["payload"] == {"clip": True, "channel_mix": False}
+    assert result["hiddenAgain"]["hidden"] is True
+    assert result["hiddenAgain"]["payload"] is None
+    # Each change saves the edit and rebuilds Nikon's tables
+    assert result["events"] == ["commit-batch", "schedule", "rebuild", "settled"] * 3
+
+
+def test_ls5000_black_marks_the_inversion_as_modified_only_where_it_applies(browser):
+    result = browser.evaluate(
+        """
+        (()=>{
+          const changes=NkcolorEditColorFeature.exactDeviations;
+          const identity=()=>[[0,0],[1,1]];
+          const state={analysis_rect:null,curves:{red:identity(),green:identity(),blue:identity()},
+            matrix:[[1,0,0],[0,1,0],[0,0,1]]};
+          return {
+            off:changes({...state,ls5000_black:{clip:false,channel_mix:true}},{ls5000Black:true}),
+            clip:changes({...state,ls5000_black:{clip:true}},{ls5000Black:true}),
+            both:changes({...state,ls5000_black:{clip:true,channel_mix:true}},{ls5000Black:true}),
+            otherScanner:changes({...state,ls5000_black:{clip:true,channel_mix:true}}),
+          };
+        })()
+        """
+    )
+    assert result == {
+        "off": [],
+        "clip": ["LS-5000 black clip"],
+        "both": ["LS-5000 black clip and channel mix"],
+        "otherScanner": [],
+    }

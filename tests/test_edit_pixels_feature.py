@@ -337,6 +337,7 @@ def test_base_preview_cache_hit_invalidation_and_disposal(browser):
         "enhancement": None,
         "infrared_dust": None,
         "inversion_balance": None,
+        "ls5000_black": None,
         "edit_preview_pixels": None,
         "original": False,
     }

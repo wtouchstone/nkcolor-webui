@@ -166,6 +166,10 @@
         && item?.nikon_available
         && !edit?.highlight_recovery
         && edit?.inversion_balance?.nikon !== false
+        // The browser builds Nikon's tables without the LS-5000 black clip.
+        // A saved frame edit does not tell the scanner, so any frame with the
+        // clip on renders on the server; the clip has no effect off the LS-8000.
+        && edit?.ls5000_black?.clip !== true
         && !this._requiresServer(item)
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
@@ -182,6 +186,8 @@
         && item?.nikon_available
         && !edit?.highlight_recovery
         && edit?.inversion_balance?.nikon !== false
+        // The browser builds Nikon's tables without the LS-5000 black clip.
+        && edit?.ls5000_black?.clip !== true
         && !this._requiresServer(item)
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)

@@ -219,6 +219,9 @@
       this.state.write({exportFormats});
       this.features.export.setFormats(exportFormats);
       this.features.color.setCmsAvailability(Boolean(status.cms_supported));
+      if (typeof this.features.color.setLs5000BlackAvailability === 'function') {
+        this.features.color.setLs5000BlackAvailability(Boolean(status.ls5000_black_available));
+      }
       const currentEditState = requireObject(this.state.readEditState(), 'edit state');
       this.elements.cms.checked = Boolean(currentEditState.cms);
       this.elements.connection.textContent = status.nkscan_version || 'nkscan executable not found';

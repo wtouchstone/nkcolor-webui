@@ -136,6 +136,9 @@
       if (typeof color.setInfraredAvailability === 'function') {
         color.setInfraredAvailability(false);
       }
+      if (typeof color.setLs5000BlackAvailability === 'function') {
+        color.setLs5000BlackAvailability(false);
+      }
       color.sync();
     }
 
@@ -191,6 +194,9 @@
       }
       if (typeof this.features.color.setBandingAvailability === 'function') {
         this.features.color.setBandingAvailability(!context.superFine);
+      }
+      if (typeof this.features.color.setLs5000BlackAvailability === 'function') {
+        this.features.color.setLs5000BlackAvailability(Boolean(context.ls5000BlackAvailable));
       }
       if (!context.cmsSupported) this.state.cms = false;
       this.elements.cms.checked = Boolean(this.state.cms);
@@ -479,6 +485,7 @@
             nikonAvailable: Boolean(result.nikon_available),
             infraredAvailable: Boolean(activeItem.infrared_available),
             superFine: Boolean(activeItem.super_fine),
+            ls5000BlackAvailable: Boolean(result.ls5000_black_available),
           });
           this.services.acceptSelection(context);
           this._startBackground(

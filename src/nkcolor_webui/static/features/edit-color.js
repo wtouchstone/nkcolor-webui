@@ -169,8 +169,12 @@
       && points[1][1] === 0.5;
   }
 
-  /** List what makes the inversion itself differ from Nikon's. */
-  function exactDeviations(state) {
+  /**
+   * List what makes the inversion itself differ from Nikon's.
+   * `options.ls5000Black` tells whether the LS-5000 black setting changes the
+   * open image (LS-8000 scans only).
+   */
+  function exactDeviations(state, options = {}) {
     const changes = [];
     if (state.analysis_rect) changes.push('Analysis rectangle');
     if (
@@ -180,6 +184,11 @@
       ))
     ) changes.push('Pre-calibration');
     if (state.inversion_balance?.nikon === false) changes.push('Manual color balance');
+    if (options.ls5000Black && state.ls5000_black?.clip === true) {
+      changes.push(state.ls5000_black.channel_mix === true
+        ? 'LS-5000 black clip and channel mix'
+        : 'LS-5000 black clip');
+    }
     // Only the inversion decides exactness. Color edits, highlight recovery,
     // dust removal and the enhancement processors work on Nikon's output.
     return changes;
@@ -377,6 +386,13 @@
           elements.inversionBalanceBlueValue,
           'inversion blue value',
         ),
+        ls5000BlackSection: optionalElement(elements.ls5000BlackSection, 'LS-5000 black section'),
+        ls5000BlackClip: optionalElement(elements.ls5000BlackClip, 'LS-5000 black clip input'),
+        ls5000ChannelMix: optionalElement(elements.ls5000ChannelMix, 'LS-5000 channel mix input'),
+        ls5000ChannelMixControl: optionalElement(
+          elements.ls5000ChannelMixControl,
+          'LS-5000 channel mix control',
+        ),
         infraredDust: optionalElement(elements.infraredDust, 'infrared dust input'),
         infraredDustControl: optionalElement(
           elements.infraredDustControl,
@@ -542,7 +558,7 @@
       this._exactChanges = optionalFunction(
         exact.changes,
         'exact.changes',
-        () => exactDeviations(this.state),
+        () => exactDeviations(this.state, {ls5000Black: this._ls5000BlackAvailable}),
       );
 
       this._histogramMode = 'source';
@@ -561,6 +577,7 @@
       this._disposed = false;
       this._infraredAvailable = false;
       this._bandingAvailable = true;
+      this._ls5000BlackAvailable = false;
 
       this._overviewView = new this._HistogramView({
         mode: 'combined-rgb-canvas',
@@ -710,8 +727,69 @@
       this._bindOutputControls();
       this._bindEnhancementControls();
       this._bindInversionBalance();
+      this._bindLs5000Black();
       this.sync();
       return this;
+    }
+
+    _ls5000Black() {
+      if (!this.state.ls5000_black || typeof this.state.ls5000_black !== 'object') {
+        this.state.ls5000_black = {clip: false, channel_mix: false};
+      }
+      return this.state.ls5000_black;
+    }
+
+    // The LS-5000 black setting changes Nikon's tables, so it rebuilds them
+    // as the inversion balance does.
+    _bindLs5000Black() {
+      const {ls5000BlackClip, ls5000ChannelMix} = this._elements;
+      for (const [input, key] of [[ls5000BlackClip, 'clip'], [ls5000ChannelMix, 'channel_mix']]) {
+        if (!input) continue;
+        this._listen(input, 'change', () => {
+          if (input.disabled) return;
+          this._ls5000Black()[key] = input.checked;
+          this._syncLs5000Black();
+          this._commitInversion('ls5000-black');
+        });
+      }
+    }
+
+    _syncLs5000Black() {
+      const {ls5000BlackSection, ls5000BlackClip, ls5000ChannelMix, ls5000ChannelMixControl} = this._elements;
+      const value = this._ls5000Black();
+      const clip = value.clip === true;
+      if (ls5000BlackSection) {
+        ls5000BlackSection.classList.toggle('hidden', !this._ls5000BlackAvailable);
+      }
+      if (ls5000BlackClip) ls5000BlackClip.checked = clip;
+      if (ls5000ChannelMix) {
+        ls5000ChannelMix.checked = value.channel_mix === true;
+        ls5000ChannelMix.disabled = !clip;
+      }
+      const why = 'Turn on the LS-5000 black clip to use the channel mix.';
+      for (const element of [ls5000ChannelMix, ls5000ChannelMixControl]) {
+        if (!element) continue;
+        if (clip) element.removeAttribute('title');
+        else element.title = why;
+      }
+    }
+
+    /**
+     * Show the LS-5000 black setting only for an LS-8000 scan (user request,
+     * 2026-11-10). It has no effect on other scanners.
+     */
+    setLs5000BlackAvailability(available) {
+      this._ls5000BlackAvailable = Boolean(available);
+      this._syncLs5000Black();
+      this.syncExactStatus();
+      return this._ls5000BlackAvailable;
+    }
+
+    /** The setting for a render request: null when it is off or does not apply. */
+    ls5000BlackPayload() {
+      const value = this._ls5000Black();
+      if (!this._ls5000BlackAvailable || value.clip !== true) return null;
+      return {clip: true, channel_mix: value.channel_mix === true};
     }
 
     _inversionBalance() {
@@ -1918,6 +1996,7 @@
       }
       this._syncEnhancementControls();
       this._syncInversionBalance();
+      this._syncLs5000Black();
       for (const control of this._rangeControls) control.sync();
       this.setHistogramMode(this._histogramMode);
       this.drawLchCurve();

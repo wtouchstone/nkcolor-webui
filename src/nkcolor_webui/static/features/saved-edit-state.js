@@ -13,13 +13,14 @@
     'infrared_dust',
     'inversion_balance',
     'banding_correction',
+    'ls5000_black',
     'geometry',
   ]);
   // The fields that belong to one frame. The other document fields
   // (density curves, matrix, light) are shared by the roll.
   const FRAME_KEYS = Object.freeze([
     'analysis_rect', 'output', 'grading_set', 'enhancement', 'infrared_dust',
-    'inversion_balance', 'banding_correction', 'geometry',
+    'inversion_balance', 'banding_correction', 'ls5000_black', 'geometry',
   ]);
 
   function clone(value) {
@@ -166,6 +167,7 @@
         infrared_dust: this.state.infrared_dust,
         inversion_balance: this.state.inversion_balance,
         banding_correction: this.state.banding_correction,
+        ls5000_black: this.state.ls5000_black,
         geometry,
       });
     }

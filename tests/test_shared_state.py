@@ -521,7 +521,12 @@ def test_preferences_keep_the_open_zoom_and_hotkeys_the_browser_saves(tmp_path):
     sent = {
         "editPreviewPixels": 1800,
         "openZoom": "fit",
-        "defaults": {"highlightRecovery": True, "bandingCorrection": True},
+        "defaults": {
+            "highlightRecovery": True,
+            "bandingCorrection": True,
+            "ls5000BlackClip": True,
+            "ls5000ChannelMix": False,
+        },
         "hotkeys": {"rotate-cw": "Shift+R"},
         "modules": ["curves"],
         "quickActions": ["auto-black"],

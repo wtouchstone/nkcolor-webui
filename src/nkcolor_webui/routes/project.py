@@ -170,6 +170,10 @@ def post(request: HttpRequest, state) -> RouteResponse:
                 "active_capture_id": active_capture_id,
                 "active_serial": active_serial,
                 "cms_supported": bool(state.editor and state.editor.cms_supported),
+                # Whether the LS-5000 black setting changes this image (LS-8000 only)
+                "ls5000_black_available": bool(
+                    getattr(state.editor, "ls5000_black_applies", False)
+                ),
                 "nikon_available": bool(
                     active_capture_id
                     and state.captures[active_capture_id].get("nikon_available")

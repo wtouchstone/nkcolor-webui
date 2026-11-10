@@ -68,7 +68,7 @@ def test_normalization_clamps_preview_filters_ids_and_removes_old_memory_limit(b
 
     assert result == {
         "normalized": {
-            "defaults": {"highlightRecovery": False, "bandingCorrection": True},
+            "defaults": {"highlightRecovery": False, "bandingCorrection": True, "ls5000BlackClip": False, "ls5000ChannelMix": False},
         "experimental": {"precalibration": False},
             "experimental": {"precalibration": False},
             "editPreviewPixels": 2400,
@@ -162,7 +162,7 @@ def test_open_renders_current_values_and_complete_module_order(browser):
             {"id": "right", "label": "Rotate right", "checked": True, "buttons": 0},
         ],
         "openedValue": {
-            "defaults": {"highlightRecovery": False, "bandingCorrection": True},
+            "defaults": {"highlightRecovery": False, "bandingCorrection": True, "ls5000BlackClip": False, "ls5000ChannelMix": False},
         "experimental": {"precalibration": False},
             "experimental": {"precalibration": False},
             "editPreviewPixels": 1000,
@@ -229,7 +229,7 @@ def test_row_moves_and_save_preserve_visible_order_without_old_memory_limit(brow
     )
 
     expected = {
-        "defaults": {"highlightRecovery": False, "bandingCorrection": True},
+        "defaults": {"highlightRecovery": False, "bandingCorrection": True, "ls5000BlackClip": False, "ls5000ChannelMix": False},
         "experimental": {"precalibration": False},
         "editPreviewPixels": 600,
         "openZoom": "buffer",
@@ -483,3 +483,41 @@ def test_reapplying_the_same_layout_keeps_the_active_slider_mounted(browser):
         "after": True,
         "sameParent": True,
     }
+
+
+def test_the_ls5000_black_defaults_open_and_save(browser):
+    """User request, 2026-11-10: the LS-5000 black setting has a default."""
+    result = browser.evaluate(
+        """
+        (() => {
+          const {PreferencesFeature} = globalThis.NkcolorPreferencesFeature;
+          const make = tag => document.createElement(tag);
+          const checkbox = () => { const input = make('input'); input.type = 'checkbox'; return input; };
+          const elements = {
+            dialog: make('dialog'), fileMenu: null, previewPixels: make('input'),
+            moduleList: make('div'), quickList: make('div'), saveButton: make('button'),
+            defaultLs5000BlackClip: checkbox(), defaultLs5000ChannelMix: checkbox(),
+          };
+          elements.dialog.showModal = () => {};
+          elements.dialog.close = () => {};
+          const saved = [];
+          const feature = new PreferencesFeature({
+            elements, modules: [], quickActions: [], onSave: value => saved.push(value),
+          });
+          feature.open({defaults: {ls5000BlackClip: true}});
+          const opened = [elements.defaultLs5000BlackClip.checked, elements.defaultLs5000ChannelMix.checked];
+          elements.defaultLs5000ChannelMix.checked = true;
+          elements.saveButton.click();
+          feature.dispose();
+          return {opened, saved: saved.map(value => value.defaults)};
+        })()
+        """
+    )
+
+    assert result["opened"] == [True, False]
+    assert result["saved"] == [{
+        "highlightRecovery": False,
+        "bandingCorrection": True,
+        "ls5000BlackClip": True,
+        "ls5000ChannelMix": True,
+    }]

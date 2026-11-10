@@ -37,6 +37,7 @@ from nkcolor.nikon import (
     NikonEditSession,
     NikonFrameContext,
 )
+from nkcolor.nikon import ls5000_black
 from nkcolor.nikon.edit import full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
@@ -216,8 +217,14 @@ DEFAULT_PREFERENCES = {
         "output",
     ],
     "quickActions": list(QUICK_ACTIONS),
-    # Edit settings that every newly scanned image starts with.
-    "defaults": {"highlightRecovery": False, "bandingCorrection": True},
+    # Edit settings that every newly scanned image starts with. The two
+    # LS-5000 black settings change only LS-8000 scans (2026-11-10).
+    "defaults": {
+        "highlightRecovery": False,
+        "bandingCorrection": True,
+        "ls5000BlackClip": False,
+        "ls5000ChannelMix": False,
+    },
     # Pre-calibration is experimental and off by default: the release is
     # "nikonscan but headless" (user direction, 2026-11-09). Off, no
     # pre-calibration code runs and images render with Nikon's inversion only.
@@ -259,6 +266,7 @@ def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -
     # On unless the user turned the default off; a single-line scan has
     # nothing to correct and the server skips it (2026-11-03).
     edit.setdefault("banding_correction", _default_banding(saved))
+    edit.setdefault("ls5000_black", _default_ls5000_black(saved))
 
 
 def _default_banding(saved: Mapping[str, object]) -> bool:
@@ -266,6 +274,36 @@ def _default_banding(saved: Mapping[str, object]) -> bool:
     preferences = saved.get("preferences") if isinstance(saved, Mapping) else None
     defaults = preferences.get("defaults") if isinstance(preferences, Mapping) else None
     return not (isinstance(defaults, Mapping) and defaults.get("bandingCorrection") is False)
+
+
+def _default_ls5000_black(saved: Mapping[str, object]) -> Dict[str, bool]:
+    """The Defaults preference for the LS-5000 black setting: off unless turned on.
+
+    An image with no saved choice takes it (user request, 2026-11-10: "put it
+    in prefs as a defaultable setting"). It changes only LS-8000 scans.
+    """
+    preferences = saved.get("preferences") if isinstance(saved, Mapping) else None
+    defaults = preferences.get("defaults") if isinstance(preferences, Mapping) else None
+    defaults = defaults if isinstance(defaults, Mapping) else {}
+    return {
+        "clip": defaults.get("ls5000BlackClip") is True,
+        "channel_mix": defaults.get("ls5000ChannelMix") is True,
+    }
+
+
+def _resolve_ls5000_black(payload: Dict[str, object], saved: Mapping[str, object]) -> None:
+    """Put the image's LS-5000 black mode in a render payload built from saved state.
+
+    An image with no saved choice takes the Defaults preference, as in the
+    Edit tab. Only an active mode stays in the payload, so the cache keys of
+    the other images stay the same.
+    """
+    value = payload["ls5000_black"] if "ls5000_black" in payload else _default_ls5000_black(saved)
+    mode = ls5000_black.mode_from_mapping(value)
+    if mode == ls5000_black.OFF:
+        payload.pop("ls5000_black", None)
+    else:
+        payload["ls5000_black"] = mode
 
 
 def _bounded_int(value, default: int, low: int, high: int) -> int:
@@ -507,6 +545,8 @@ def sanitize_shared_state(value):
         "defaults": {
             "highlightRecovery": defaults.get("highlightRecovery") is True,
             "bandingCorrection": defaults.get("bandingCorrection") is not False,
+            "ls5000BlackClip": defaults.get("ls5000BlackClip") is True,
+            "ls5000ChannelMix": defaults.get("ls5000ChannelMix") is True,
         },
         "experimental": {"precalibration": experimental.get("precalibration") is True},
     }
@@ -1026,6 +1066,9 @@ class EditorPreviewCache:
                 "red": -red_shift,
                 "blue": blue_shift,
             }
+        if settings.ls5000_black != ls5000_black.OFF:
+            # Only an active LS-5000 black setting adds the key, as above.
+            settings_payload["ls5000_black"] = settings.ls5000_black
         if output_settings.hsl.any():
             # Only set HSL values add the key, so older payloads stay the same.
             settings_payload["output"]["hsl"] = {
@@ -3687,6 +3730,7 @@ class State:
 
             payload = requested_item.get("edit", {})
             payload = self.render_payload(payload) if isinstance(payload, dict) else {}
+            _resolve_ls5000_black(payload, self.shared_state_service.snapshot().state)
             if not editor.cms_supported:
                 payload["cms"] = False
             output = render_export_pixels(
@@ -3861,6 +3905,7 @@ class State:
         edit_key = f"capture:{item['id']}"
         frame_edits = saved.get("frame_edits", {})
         payload = dict(frame_edits.get(edit_key, {})) if isinstance(frame_edits, dict) else {}
+        _resolve_ls5000_black(payload, saved)
         if item.get("frame_rotation") is not None:
             geometry = dict(payload.get("geometry", {}))
             geometry.setdefault("quarter_turns", scanner_quarter_turns(item["frame_rotation"]))
@@ -4526,6 +4571,7 @@ class State:
         edit_key = f"capture:{capture_id}"
         frame_edits = saved.get("frame_edits", {})
         payload = dict(frame_edits.get(edit_key, {})) if isinstance(frame_edits, dict) else {}
+        _resolve_ls5000_black(payload, saved)
         if item.get("frame_rotation") is not None:
             geometry = dict(payload.get("geometry", {}))
             geometry.setdefault("quarter_turns", scanner_quarter_turns(item["frame_rotation"]))

@@ -326,6 +326,14 @@
       return this.lifecycle.syncControls();
     }
 
+    // The LS-5000 black setting as a render sends it: null when it is off or
+    // the open image is not an LS-8000 scan, so other scans keep their
+    // browser rendering and their cache keys.
+    _ls5000BlackPayload() {
+      const color = this.features.color;
+      return typeof color.ls5000BlackPayload === 'function' ? color.ls5000BlackPayload() : null;
+    }
+
     payload(quality = 'display', original = false) {
       const defaults = requireObject(this.services.defaultEdit(), 'default edit');
       const preferences = requireObject(this.services.readPreferences(), 'preferences');
@@ -343,6 +351,7 @@
         enhancement: original ? defaults.enhancement : this.state.enhancement,
         infrared_dust: original ? 'off' : this.state.infrared_dust,
         inversion_balance: original ? null : (this.state.inversion_balance ?? null),
+        ls5000_black: original ? null : this._ls5000BlackPayload(),
         preview_resolution: this.features.preview.viewSnapshot().resolution || 'fast',
         edit_preview_pixels: preferences.editPreviewPixels,
         quality,

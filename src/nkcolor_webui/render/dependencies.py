@@ -62,6 +62,8 @@ class PrecalibrationKey:
     density_bounds: object
     analysis_rect: object
     inversion_balance: object = None
+    #: The LS-5000 black mode (``nkcolor.nikon.ls5000_black``); "off" is Nikon's.
+    ls5000_black: str = "off"
 
     @classmethod
     def from_payload(cls, source: SourceKey, payload: Mapping[str, object]):
@@ -78,6 +80,7 @@ class PrecalibrationKey:
             ),
             analysis_rect=settings.analysis_rect,
             inversion_balance=settings.inversion_balance,
+            ls5000_black=settings.ls5000_black,
         )
 
 

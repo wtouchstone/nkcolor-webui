@@ -556,6 +556,7 @@
         enhancement: payload.enhancement ?? null,
         infrared_dust: payload.infrared_dust ?? null,
         inversion_balance: payload.inversion_balance ?? null,
+        ls5000_black: payload.ls5000_black ?? null,
         edit_preview_pixels: payload.edit_preview_pixels ?? null,
         original,
       });
