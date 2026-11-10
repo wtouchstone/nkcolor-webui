@@ -12,8 +12,7 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # the removed banding status and Calibrate banding routes.
     # 2026-11-05: +1 for the roll's film settings.
     # 2026-11-07: +1 for the negative download.
-    # 2026-11-10: +2 to dismiss one work failure and to clear them all.
-    assert len(route_keys()) == len(ROUTES) == 67
+    assert len(route_keys()) == len(ROUTES) == 65
 
 
 def test_dispatch_table_assigns_each_path_once():

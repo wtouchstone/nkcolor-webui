@@ -250,17 +250,8 @@ def test_the_default_failure_age_is_thirty_minutes():
     assert queue.failure_max_age_s == FAILURE_MAX_AGE_S
 
 
-def test_dismiss_removes_one_failure_and_clear_removes_all():
+def test_a_failure_record_keeps_its_status_fields():
     queue = PriorityWorkQueue(workers=1)
-    for name in ("first", "second", "third"):
-        queue.record_failure(name, "failed")
-    first, second, third = queue.snapshot()["failed"]
-
-    assert queue.dismiss_failure(second["id"]) is True
-    assert queue.dismiss_failure(second["id"]) is False
-    assert [item["id"] for item in queue.snapshot()["failed"]] == [first["id"], third["id"]]
-    assert queue.clear_failures() == 2
-    assert queue.snapshot()["failed"] == []
     queue.record_failure("fourth", "failed")
     status = queue.snapshot()
     queue.shutdown()

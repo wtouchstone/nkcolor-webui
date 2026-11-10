@@ -562,30 +562,6 @@ class OkResponse:
 
 
 @dataclass(frozen=True)
-class WorkStatusResponse:
-    """The work status after a change to it, such as a dismissed failure."""
-
-    work: WorkQueueState
-    extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "WorkStatusResponse":
-        data = require_mapping(value, "work status response")
-        if "work" not in data:
-            raise ValueError("work status response needs work")
-        return cls(
-            work=WorkQueueState.from_mapping(data["work"]),
-            extra_fields=extras_from(data, ("work",)),
-        )
-
-    def to_mapping(self) -> dict:
-        result = thaw_json(self.extra_fields)
-        assert isinstance(result, dict)
-        result["work"] = self.work.to_mapping()
-        return result
-
-
-@dataclass(frozen=True)
 class ScannerCancelResponse:
     state: str = "cancelling"
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)

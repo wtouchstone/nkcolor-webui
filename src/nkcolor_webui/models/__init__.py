@@ -6,7 +6,6 @@ from .common import (
     EmptyJsonRequest,
     FolderCreateRequest,
     FolderOpenRequest,
-    WorkFailureRequest,
 )
 from .geometry import GeometryState
 from .http_boundaries import (
@@ -105,7 +104,6 @@ from .responses import (
     ScannerCancelResponse,
     ScannerStatusResponse,
     StatusResponse,
-    WorkStatusResponse,
 )
 from .shared_state import SharedStateEnvelope, SharedStateUpdateEnvelope
 
@@ -123,7 +121,6 @@ __all__ = [
     "EmptyJsonRequest",
     "CaptureIdRequest",
     "FolderOpenRequest",
-    "WorkFailureRequest",
     "FolderCreateRequest",
     "GeometryState",
     "EmptyRequest",
@@ -206,5 +203,4 @@ __all__ = [
     "OkResponse",
     "TraceStatusResponse",
     "ScannerCancelResponse",
-    "WorkStatusResponse",
 ]

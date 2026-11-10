@@ -63,11 +63,6 @@
       this._relayout = requiredFunction(layout.relayout || noAction, 'layout.relayout');
       this._request = requiredFunction(options.request || (async () => ({})), 'request');
       this._serializeEmpty = requiredFunction(options.serializeEmpty || (() => ({})), 'serializeEmpty');
-      this._serializeWorkFailure = requiredFunction(
-        options.serializeWorkFailure || (value => ({...value})),
-        'serializeWorkFailure',
-      );
-      this._glyphs = options.glyphs || root.NkcolorGlyphs;
       this._storage = options.localStorage || root.localStorage;
       this._notifyCallback = options.notify || noAction;
       if (typeof this._notifyCallback !== 'function') {
@@ -361,14 +356,14 @@
           : `Next · ${Math.round(item.wait_ms || 0)} ms`,
       }));
       // Show the newest failure first. A failure stays until the same work
-      // succeeds, it ages out on the server, or the user dismisses it.
+      // succeeds or it ages out on the server.
       const failures = [...failed].reverse().map(item => ({
         id: item.id,
         name: item.name,
         status: `Failed · ${item.error}`,
       }));
       // The status poll calls this often. Rebuild the list only when its
-      // content changes, so a dismiss button is not replaced under a click.
+      // content changes.
       const signature = JSON.stringify([rows, failures]);
       if (signature === this._workListSignature) return;
       this._workListSignature = signature;
@@ -393,50 +388,14 @@
       for (const item of failures) {
         const row = this._document.createElement('div');
         row.className = 'scanner-task failed';
-        row.dataset.failureId = item.id;
         const name = this._document.createElement('span');
         name.textContent = item.name;
         const status = this._document.createElement('span');
         status.className = 'scanner-task-status';
         status.textContent = item.status;
-        const dismiss = this._document.createElement('button');
-        dismiss.type = 'button';
-        dismiss.className = 'icon-button scanner-task-dismiss';
-        dismiss.setAttribute('aria-label', 'Dismiss');
-        this._glyphs.render(dismiss, 'close');
-        dismiss.addEventListener('click', () => {
-          this._safe(() => this.dismissWorkFailure(item.id), 'dismiss-work-failure');
-        });
-        row.append(name, status, dismiss);
+        row.append(name, status);
         list.append(row);
       }
-      if (failures.length > 1) {
-        const row = this._document.createElement('div');
-        row.className = 'scanner-task-actions';
-        const clear = this._document.createElement('button');
-        clear.type = 'button';
-        clear.className = 'scanner-task-clear';
-        clear.textContent = 'Dismiss all';
-        clear.addEventListener('click', () => {
-          this._safe(() => this.clearWorkFailures(), 'clear-work-failures');
-        });
-        row.append(clear);
-        list.append(row);
-      }
-    }
-
-    async dismissWorkFailure(id) {
-      if (this._disposed) return null;
-      const result = await this._request('/api/work/failures/dismiss', this._serializeWorkFailure({id}));
-      if (!this._disposed && result?.work) this.renderWork(result.work);
-      return result;
-    }
-
-    async clearWorkFailures() {
-      if (this._disposed) return null;
-      const result = await this._request('/api/work/failures/clear', this._serializeEmpty({}));
-      if (!this._disposed && result?.work) this.renderWork(result.work);
-      return result;
     }
 
     renderDebugLog(data = {}) {

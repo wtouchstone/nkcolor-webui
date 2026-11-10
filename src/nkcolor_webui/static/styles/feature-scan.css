@@ -15,11 +15,7 @@
 .scanner-task{display:grid;grid-template-columns:1fr auto;gap:8px;padding:6px;border-bottom:1px solid #363636}
 .scanner-task:last-child{border:0}
 .scanner-task span:last-child{color:var(--muted);font-size:11px}
-.scanner-task.failed{grid-template-columns:1fr auto auto;align-items:center}
 .scanner-task .scanner-task-status{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
-.scanner-task .scanner-task-dismiss{width:21px;height:21px;padding:3px;line-height:1}
-.scanner-task-actions{display:flex;justify-content:flex-end;padding:6px 6px 0}
-.scanner-task-actions button{padding:3px 8px;font-size:11px}
 .manual-exposure{display:grid;gap:12px;--slider-label-width:42px;--slider-value-width:84px}
 
 

@@ -69,30 +69,6 @@ class CaptureIdRequest:
 
 
 @dataclass(frozen=True)
-class WorkFailureRequest:
-    """Name one failure in the work status by its id."""
-
-    id: str
-    extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "WorkFailureRequest":
-        data = require_mapping(value, "work failure request")
-        if "id" not in data:
-            raise ValueError("work failure request needs an id")
-        return cls(
-            id=text(data["id"], "work failure id", empty=False),
-            extra_fields=extras_from(data, ("id",)),
-        )
-
-    def to_mapping(self) -> dict:
-        result = thaw_json(self.extra_fields)
-        assert isinstance(result, dict)
-        result["id"] = self.id
-        return result
-
-
-@dataclass(frozen=True)
 class FolderOpenRequest:
     path: str
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)

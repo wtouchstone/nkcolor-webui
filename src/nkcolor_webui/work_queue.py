@@ -176,21 +176,6 @@ class PriorityWorkQueue:
                 "elapsed_ms": 0.0,
             })
 
-    def dismiss_failure(self, failure_id: str) -> bool:
-        """Remove one failure from the work status. Return whether it was there."""
-        with self.condition:
-            kept = [entry for entry in self.failures if entry[2]["id"] != str(failure_id)]
-            removed = len(kept) != len(self.failures)
-            self.failures = deque(kept, maxlen=self.failures.maxlen)
-        return removed
-
-    def clear_failures(self) -> int:
-        """Remove every failure from the work status. Return how many it removed."""
-        with self.condition:
-            count = len(self.failures)
-            self.failures.clear()
-        return count
-
     def cancelled(self, task_id: str) -> bool:
         with self.condition:
             task = self.tasks.get(task_id)

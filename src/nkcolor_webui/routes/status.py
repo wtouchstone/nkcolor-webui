@@ -20,8 +20,6 @@ from nkcolor_webui.models import (
     StatusResponse,
     TraceEventsRequest,
     TraceStatusResponse,
-    WorkFailureRequest,
-    WorkStatusResponse,
 )
 
 from .primitives import HttpRequest, HttpResponse, HttpStatusResponse, NOT_FOUND
@@ -245,15 +243,5 @@ def post(request: HttpRequest, state) -> RouteResponse:
         EmptyJsonRequest.from_mapping(request.json)
         response = DebugLogResponse.from_mapping(state.clear_debug_log())
         return _json(response)
-
-    if request.path == "/api/work/failures/dismiss":
-        failure = WorkFailureRequest.from_mapping(request.json)
-        state.work_queue.dismiss_failure(failure.id)
-        return _json(WorkStatusResponse.from_mapping({"work": state.work_queue.snapshot()}))
-
-    if request.path == "/api/work/failures/clear":
-        EmptyJsonRequest.from_mapping(request.json)
-        state.work_queue.clear_failures()
-        return _json(WorkStatusResponse.from_mapping({"work": state.work_queue.snapshot()}))
 
     return None

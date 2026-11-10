@@ -854,18 +854,6 @@
     return adaptCaptureIdRequest(value);
   }
 
-  function adaptWorkFailureRequest(value) {
-    const source = scanRecord(value, 'work failure request');
-    if (!Object.prototype.hasOwnProperty.call(source, 'id')) throw new RangeError('work failure request needs an id');
-    const id = string(source.id, 'work failure id');
-    if (!id) throw new RangeError('work failure id must not be empty');
-    return {...extraFields(source, ['id']), id};
-  }
-
-  function serializeWorkFailureRequest(value) {
-    return adaptWorkFailureRequest(value);
-  }
-
   function adaptFolderOpenRequest(value) {
     const source = scanRecord(value, 'folder-open request');
     if (!Object.prototype.hasOwnProperty.call(source, 'path')) throw new RangeError('folder-open request needs a path');
@@ -1100,8 +1088,6 @@
     serializeEmptyJsonRequest,
     adaptCaptureIdRequest,
     serializeCaptureIdRequest,
-    adaptWorkFailureRequest,
-    serializeWorkFailureRequest,
     adaptFolderOpenRequest,
     serializeFolderOpenRequest,
     adaptFolderCreateRequest,

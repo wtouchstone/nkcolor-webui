@@ -445,39 +445,6 @@ def test_debug_post_and_clear_preserve_calls_and_responses():
     assert state.clear_count == 1
 
 
-def test_work_failure_routes_dismiss_one_failure_and_clear_all():
-    from nkcolor_webui.work_queue import PriorityWorkQueue
-
-    state = FakeState()
-    state.work_queue = PriorityWorkQueue(workers=1)
-    try:
-        for name in ("Update thumbnail a", "Update thumbnail b", "Open frame.tif"):
-            state.work_queue.record_failure(name, "failed")
-        first, second, third = state.work_queue.snapshot()["failed"]
-
-        dismissed = post(
-            request("POST", "/api/work/failures/dismiss", {"id": second["id"]}), state
-        )
-        assert_json_response(dismissed)
-        assert [item["id"] for item in decoded(dismissed)["work"]["failed"]] == [
-            first["id"], third["id"],
-        ]
-
-        unknown = post(
-            request("POST", "/api/work/failures/dismiss", {"id": "gone"}), state
-        )
-        assert len(decoded(unknown)["work"]["failed"]) == 2
-
-        with pytest.raises(ValueError):
-            post(request("POST", "/api/work/failures/dismiss", {}), state)
-
-        cleared = post(request("POST", "/api/work/failures/clear", {}), state)
-        assert_json_response(cleared)
-        assert decoded(cleared)["work"]["failed"] == []
-    finally:
-        state.work_queue.shutdown()
-
-
 def test_unmatched_paths_and_wrong_methods_are_not_claimed(static_root):
     state = FakeState()
     assert get(

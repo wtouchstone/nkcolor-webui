@@ -506,94 +506,33 @@ def test_work_display_and_page_cleanup_have_one_owner(browser):
     }
 
 
-def test_failed_work_rows_can_be_dismissed_one_at_a_time_or_all_together(browser):
+def test_failed_work_rows_show_newest_first_without_buttons(browser):
     result = browser.evaluate(
         """
-        (async () => {
+        (() => {
           const {ShellFeature} = NkcolorShellFeature;
           const made = makeShell();
-          const calls = [];
           const failure = (id, name) => ({id, name, error: 'decode failed'});
-          let failed = [failure('a', 'Update thumbnail a'), failure('b', 'Update thumbnail b')];
-          const work = () => ({active: [], queued: [], failed: [...failed]});
-          const request = async (path, body) => {
-            calls.push([path, body]);
-            if (path === '/api/work/failures/dismiss') failed = failed.filter(item => item.id !== body.id);
-            if (path === '/api/work/failures/clear') failed = [];
-            return {work: work()};
-          };
+          const failed = [failure('a', 'Update thumbnail a'), failure('b', 'Update thumbnail b')];
           const feature = new ShellFeature({
             elements: made.elements,
             workspaces: made.workspaces,
             localStorage: made.storage,
-            request,
-            serializeEmpty: value => ({empty: value}),
-            serializeWorkFailure: value => ({...value, serialized: true}),
             setInterval: () => 5,
             clearInterval: () => {},
           }).bind();
           const list = made.elements.workTaskList;
-          const rows = () => [...list.children].map(row => ({
-            id: row.dataset.failureId || '',
-            text: row.children.length
-              ? [...row.children].map(item => item.textContent)
-              : [row.textContent],
-            label: row.querySelector('button')?.getAttribute('aria-label') || '',
-            glyph: row.querySelector('button')?.dataset.glyph || '',
-          }));
-          feature.renderWork(work());
-          const first = rows();
-          const button = list.querySelector('[data-failure-id="a"] button');
-          feature.renderWork(work());
-          const stable = list.querySelector('[data-failure-id="a"] button') === button;
-          button.click();
-          await flushShellEvents();
-          const afterDismiss = rows();
-          failed = [failure('c', 'Open frame.tif'), failure('d', 'Prepare frame.tif'), ...failed];
-          feature.renderWork(work());
-          list.querySelector('.scanner-task-clear').click();
-          await flushShellEvents();
-          const afterClear = {
-            rows: rows(),
-            text: made.elements.workActivityText.textContent,
-            dot: made.elements.workActivityDot.className,
-          };
+          feature.renderWork({active: [], queued: [], failed});
+          const rows = [...list.children].map(row => [...row.children].map(item => item.textContent));
+          const buttons = list.querySelectorAll('button').length;
           feature.dispose();
-          return {first, stable, afterDismiss, afterClear, calls};
+          return {rows, buttons};
         })()
         """
     )
 
-    assert result["first"] == [
-        {
-            "id": "b",
-            "text": ["Update thumbnail b", "Failed · decode failed", "×"],
-            "label": "Dismiss",
-            "glyph": "close",
-        },
-        {
-            "id": "a",
-            "text": ["Update thumbnail a", "Failed · decode failed", "×"],
-            "label": "Dismiss",
-            "glyph": "close",
-        },
-        {"id": "", "text": ["Dismiss all"], "label": "", "glyph": ""},
+    assert result["rows"] == [
+        ["Update thumbnail b", "Failed · decode failed"],
+        ["Update thumbnail a", "Failed · decode failed"],
     ]
-    assert result["stable"] is True
-    assert result["afterDismiss"] == [
-        {
-            "id": "b",
-            "text": ["Update thumbnail b", "Failed · decode failed", "×"],
-            "label": "Dismiss",
-            "glyph": "close",
-        },
-    ]
-    assert result["afterClear"] == {
-        "rows": [{"id": "", "text": ["No software work is queued."], "label": "", "glyph": ""}],
-        "text": "Software ready",
-        "dot": "scanner-activity-dot ready",
-    }
-    assert result["calls"] == [
-        ["/api/work/failures/dismiss", {"id": "a", "serialized": True}],
-        ["/api/work/failures/clear", {"empty": {}}],
-    ]
+    assert result["buttons"] == 0
