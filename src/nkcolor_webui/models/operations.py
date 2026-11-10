@@ -51,13 +51,24 @@ SCAN_PRESET_SETTING_KEYS = (
 )
 
 
+#: The lights a roll's test charts can be shot in (user direction, 2026-11-09).
+CHART_LIGHTS = ("tungsten", "sunlight", "flash", "overcast")
+
+
+def default_chart_light(balance: str) -> str:
+    """The film's own light: the charts' light until the user picks one."""
+    return "tungsten" if balance == "tungsten" else "sunlight"
+
+
 @dataclass(frozen=True)
 class RollFilmRequest:
-    """The roll's film settings (user direction, 2026-11-05)."""
+    """The roll's film settings (user direction, 2026-11-05), and the light
+    its test charts were shot in (2026-11-09)."""
 
     type: str
     ecn2_development: bool
     balance: str
+    chart_light: str = "sunlight"
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollFilmRequest":
@@ -70,11 +81,15 @@ class RollFilmRequest:
         balance = text(data["balance"], "film balance")
         if balance not in ("daylight", "tungsten"):
             raise ValueError("film balance must be daylight or tungsten")
+        chart_light = text(data.get("chart_light", default_chart_light(balance)), "test chart light")
+        if chart_light not in CHART_LIGHTS:
+            raise ValueError("test chart light must be tungsten, sunlight, flash or overcast")
         return cls(type=film_type, ecn2_development=boolean(data["ecn2_development"], "developed in ECN-2"),
-                   balance=balance)
+                   balance=balance, chart_light=chart_light)
 
     def to_mapping(self) -> dict:
-        return {"type": self.type, "ecn2_development": self.ecn2_development, "balance": self.balance}
+        return {"type": self.type, "ecn2_development": self.ecn2_development, "balance": self.balance,
+                "chart_light": self.chart_light}
 
 
 @dataclass(frozen=True)

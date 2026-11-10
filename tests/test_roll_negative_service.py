@@ -114,12 +114,15 @@ def test_film_settings_are_saved_and_give_each_frame_its_correction(tmp_path):
 
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
-    assert service.film() == {"type": "c41", "ecn2_development": False, "balance": "daylight"}
+    assert service.film() == {"type": "c41", "ecn2_development": False, "balance": "daylight",
+                              "chart_light": "sunlight"}
     # Plain C-41 with no measurement renders as plain Nikon
     assert service.conversion("daylight") is None and not service.needs_base()
     assert service.set_film({"type": "ecn2", "ecn2_development": True, "balance": "tungsten"})
     # ECN-2 film is not "C-41 developed in ECN-2"
-    assert service.film() == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten"}
+    # The charts keep the film's own light until the user picks one
+    assert service.film() == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten",
+                              "chart_light": "tungsten"}
     assert not service.set_film(service.film())
     # Choosing ECN-2 asks for the film base; before it, each frame uses its own
     assert service.needs_base()
@@ -184,6 +187,44 @@ def test_the_grey_line_is_saved_switched_and_reaches_the_conversion(tmp_path):
     again.set_grey_line_on(True)
     assert again.conversion().grey_line == path
 
+
+
+def test_the_test_chart_light_reaches_the_grey_line(tmp_path):
+    """User direction (2026-11-09): "test charts shot in" tungsten,
+    sunlight, flash or overcast. The grey line carries that light's change
+    against the film's own light; it is saved with the film settings."""
+    from nkcolor.nikon import process_correction as pc
+    from nkcolor.nikon.grey_line import fit_path
+
+    service = RollNegativeService()
+    service.bind(tmp_path / "roll")
+    service.commit_measurement(service.begin_measurement(3), calibration())
+    green = np.linspace(0.6, 1.6, 6)
+    path = fit_path(np.column_stack((0.737 * green + 0.108, green, 1.010 * green - 0.084)))
+    service.set_grey_line(path, {"lift": 0.12, "patches": 6})
+    own = service.conversion()
+    assert own.grey_line == path and own.grey_line.light == (0.0, 0.0, 0.0)
+    assert service.set_film({**service.film(), "chart_light": "tungsten"})
+    lit = service.conversion()
+    assert lit.grey_line.light == pc.chart_light_change("tungsten", "daylight") == pc.TUNGSTEN_ON_DAYLIGHT
+    assert lit.fingerprint() != own.fingerprint()
+    # Tungsten film with tungsten charts needs no change
+    assert service.set_film({**service.film(), "balance": "tungsten"})
+    assert service.conversion().grey_line.light == (0.0, 0.0, 0.0)
+    again = RollNegativeService()
+    again.bind(tmp_path / "roll")
+    assert again.film()["chart_light"] == "tungsten"
+    assert RollNegativeStatusResponse.from_mapping(again.status()).to_mapping()["film"] == again.film()
+    with pytest.raises(ValueError):
+        service.set_film({**service.film(), "chart_light": "moonlight"})
+    # The request carries it; an older client without it gets the film's own light
+    from nkcolor_webui.models.operations import RollFilmRequest
+
+    request = {"type": "c41", "ecn2_development": False, "balance": "tungsten"}
+    assert RollFilmRequest.from_mapping(request).chart_light == "tungsten"
+    assert RollFilmRequest.from_mapping({**request, "chart_light": "flash"}).to_mapping()["chart_light"] == "flash"
+    with pytest.raises(ValueError):
+        RollFilmRequest.from_mapping({**request, "chart_light": "moonlight"})
 
 def test_the_roll_reads_an_own_base_scan_at_nikons_exposures(tmp_path):
     """The LS-8000 scans each channel at its own film base. The roll

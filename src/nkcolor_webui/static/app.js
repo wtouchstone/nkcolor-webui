@@ -597,7 +597,7 @@ bandingFeature=new BandingFeature({
   },
 });
 rollNegativeFeature=new RollNegativeFeature({
-  elements:{status:$('rollNegativeStatus'),filmType:$('rollFilmType'),ecn2Development:$('rollEcn2Development'),ecn2DevelopmentHost:$('rollEcn2DevelopmentHost'),filmBalance:$('rollFilmBalance')},
+  elements:{status:$('rollNegativeStatus'),filmType:$('rollFilmType'),ecn2Development:$('rollEcn2Development'),ecn2DevelopmentHost:$('rollEcn2DevelopmentHost'),filmBalance:$('rollFilmBalance'),chartLight:$('rollChartLight'),chartLightHost:$('rollChartLightHost')},
   services:{
     requestStatus:()=>api('/api/precalibration/roll-negative'),
     requestFilm:film=>api('/api/precalibration/roll-film',apiModels.serializeRollFilmRequest(film)),
@@ -625,6 +625,7 @@ rollAnalysisFeature=new RollAnalysisFeature({
     onIdentifyChanged:enabled=>{precalibrationFeature.setIdentifyMode(enabled,globalThis.NkcolorRollAnalysisFeature.COPY.identifyHover)},
     applyCurves:curves=>precalibrationFeature.applyDensityCurves(curves),
     onFramesChanged:()=>{frameLists?.render({sections:['precalibration','edit'],force:true})},
+    onTestChartsChanged:()=>{rollNegativeFeature?.setChartsUsable(rollAnalysisFeature?.chartsUsable(),globalThis.NkcolorRollAnalysisFeature.COPY.chartNeedsGreys)},
     onError:error=>{setRenderStatus(error.message)},
   },
 });

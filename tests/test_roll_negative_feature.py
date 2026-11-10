@@ -144,11 +144,64 @@ def test_film_settings_post_draw_and_decide_server_renders(browser):
     assert result["plain"] == {"hidden": False, "daylight": False, "tungsten": True, "none": False}
     assert result["ecn2"] == {"hidden": True, "corrects": True}
     assert result["posted"] == [
-        {"type": "ecn2", "ecn2_development": False, "balance": "daylight"},
-        {"type": "c41", "ecn2_development": False, "balance": "daylight"},
-        {"type": "c41", "ecn2_development": True, "balance": "daylight"},
-        {"type": "c41", "ecn2_development": True, "balance": "tungsten"},
+        {"type": "ecn2", "ecn2_development": False, "balance": "daylight", "chart_light": "sunlight"},
+        {"type": "c41", "ecn2_development": False, "balance": "daylight", "chart_light": "sunlight"},
+        {"type": "c41", "ecn2_development": True, "balance": "daylight", "chart_light": "sunlight"},
+        # With no chart light control, the charts keep the film's own light
+        {"type": "c41", "ecn2_development": True, "balance": "tungsten", "chart_light": "tungsten"},
     ]
     assert result["repeat"] is False
-    assert result["film"] == {"type": "c41", "ecn2_development": True, "balance": "tungsten"}
+    assert result["film"] == {"type": "c41", "ecn2_development": True, "balance": "tungsten",
+                              "chart_light": "tungsten"}
     assert result["afterDispose"] == 4
+
+
+def test_the_test_chart_light_is_greyed_out_until_charts_are_marked(browser):
+    """User direction (2026-11-09): "test charts shot in" tungsten, sunlight,
+    flash or overcast; "grey it out if no test charts are identified"."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const status=document.createElement('p'),type=document.createElement('select');
+          for(const value of ['c41','ecn2']){const o=document.createElement('option');o.value=value;type.append(o)}
+          const balance=document.createElement('select');
+          for(const value of ['daylight','tungsten']){const o=document.createElement('option');o.value=value;balance.append(o)}
+          const light=document.createElement('select'),host=document.createElement('label');
+          for(const value of ['tungsten','sunlight','flash','overcast']){const o=document.createElement('option');o.value=value;light.append(o)}
+          host.append(light);document.body.append(status,type,balance,host);
+          const posted=[];let film={type:'c41',ecn2_development:false,balance:'daylight'};
+          const base={available:true,measured:true,state:'ready',image_count:3,measured_image_count:3,
+            base_frames:[3,3,3],message:'Measured.'};
+          let revision=1;
+          const controller=new NkcolorRollNegativeFeature.RollNegativeFeature({
+            elements:{status,filmType:type,filmBalance:balance,chartLight:light,chartLightHost:host},
+            services:{
+              requestStatus:async()=>({...base,revision,film}),
+              requestFilm:async value=>{posted.push(value);film=value;revision++;return{...base,revision,film}},
+              schedule:()=>0,cancel:()=>{},
+            }});
+          controller.setContext('/roll',[{id:'a',process:'negative'}]);
+          await new Promise(resolve=>setTimeout(resolve,0));
+          controller.setChartsUsable(false,'Mark at least 2 grey patches.');
+          const before={disabled:light.disabled,value:light.value,title:host.title,balance:balance.disabled};
+          controller.setChartsUsable(true,'Mark at least 2 grey patches.');
+          const usable={disabled:light.disabled,title:host.title};
+          light.value='flash';light.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          balance.value='tungsten';balance.dispatchEvent(new Event('change'));
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const answer={before,usable,posted,shown:light.value};
+          controller.dispose();status.remove();type.remove();balance.remove();host.remove();
+          return answer;
+        })()
+        """
+    )
+    assert result["before"] == {"disabled": True, "value": "sunlight", "title": "Mark at least 2 grey patches.",
+                                "balance": False}
+    assert result["usable"] == {"disabled": False, "title": ""}
+    assert result["posted"] == [
+        {"type": "c41", "ecn2_development": False, "balance": "daylight", "chart_light": "flash"},
+        # A picked chart light stays when the film balance changes
+        {"type": "c41", "ecn2_development": False, "balance": "tungsten", "chart_light": "flash"},
+    ]
+    assert result["shown"] == "flash"

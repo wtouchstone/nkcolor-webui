@@ -17,7 +17,7 @@ from ._values import (
     text,
     thaw_json,
 )
-from .operations import EXPORT_BIT_DEPTHS, EXPORT_FORMAT_ERROR, EXPORT_FORMATS
+from .operations import CHART_LIGHTS, EXPORT_BIT_DEPTHS, EXPORT_FORMAT_ERROR, EXPORT_FORMATS, default_chart_light
 from .project import ProjectItemApiRecord
 from .requests import EditInput
 from .shared_state import SharedStateEnvelope
@@ -312,7 +312,7 @@ class RollNegativeStatusResponse:
     base_frames: Tuple[int, int, int]
     revision: int
     message: str
-    film: Tuple[str, bool, str] = ("c41", False, "daylight")
+    film: Tuple[str, bool, str, str] = ("c41", False, "daylight", "sunlight")
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollNegativeStatusResponse":
@@ -351,17 +351,21 @@ class RollNegativeStatusResponse:
             "base_frames": list(self.base_frames),
             "revision": self.revision,
             "message": self.message,
-            "film": {"type": self.film[0], "ecn2_development": self.film[1], "balance": self.film[2]},
+            "film": {"type": self.film[0], "ecn2_development": self.film[1], "balance": self.film[2],
+                     "chart_light": self.film[3]},
         }
 
 
-def _film(value: object) -> Tuple[str, bool, str]:
+def _film(value: object) -> Tuple[str, bool, str, str]:
     data = require_mapping(value, "roll film settings")
     film_type = text(data.get("type"), "film type")
     balance = text(data.get("balance"), "film balance")
     if film_type not in ("c41", "ecn2") or balance not in ("daylight", "tungsten"):
         raise ValueError("roll film settings are invalid")
-    return film_type, boolean(data.get("ecn2_development"), "developed in ECN-2"), balance
+    chart_light = text(data.get("chart_light", default_chart_light(balance)), "test chart light")
+    if chart_light not in CHART_LIGHTS:
+        raise ValueError("roll film settings are invalid")
+    return film_type, boolean(data.get("ecn2_development"), "developed in ECN-2"), balance, chart_light
 
 
 @dataclass(frozen=True)

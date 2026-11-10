@@ -546,7 +546,11 @@
     if (!['c41', 'ecn2'].includes(type)) throw new RangeError('film type must be c41 or ecn2');
     const balance = String(source.balance || '');
     if (!['daylight', 'tungsten'].includes(balance)) throw new RangeError('film balance must be daylight or tungsten');
-    return {type, ecn2_development: type === 'c41' && Boolean(source.ecn2_development), balance};
+    const chartLight = String(source.chart_light || (balance === 'tungsten' ? 'tungsten' : 'sunlight'));
+    if (!['tungsten', 'sunlight', 'flash', 'overcast'].includes(chartLight)) {
+      throw new RangeError('test chart light must be tungsten, sunlight, flash or overcast');
+    }
+    return {type, ecn2_development: type === 'c41' && Boolean(source.ecn2_development), balance, chart_light: chartLight};
   }
 
   function serializeNeutralizeRequest(value) {

@@ -290,6 +290,11 @@
     }
 
     /** True when the roll's test chart grey line is on. */
+    /** True when the roll has enough marked chart greys for the test chart correction. */
+    chartsUsable() {
+      return this.value.chartGreys >= 2;
+    }
+
     greyLineOn() {
       return Boolean(this.value.greyLine?.on);
     }

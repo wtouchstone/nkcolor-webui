@@ -9,15 +9,21 @@
   const STATES = ['idle', 'queued', 'measuring', 'ready', 'failed'];
   const FILM_TYPES = ['c41', 'ecn2'];
   const LIGHTS = ['daylight', 'tungsten'];
-  const DEFAULT_FILM = Object.freeze({type: 'c41', ecn2_development: false, balance: 'daylight'});
+  // The lights a roll's test charts can be shot in (user direction, 2026-11-09)
+  const CHART_LIGHTS = ['tungsten', 'sunlight', 'flash', 'overcast'];
+  const DEFAULT_FILM = Object.freeze({type: 'c41', ecn2_development: false, balance: 'daylight', chart_light: 'sunlight'});
 
   function normalizedFilm(value) {
     const film = value && typeof value === 'object' && !Array.isArray(value) ? value : DEFAULT_FILM;
     const type = FILM_TYPES.includes(film.type) ? film.type : DEFAULT_FILM.type;
+    const balance = LIGHTS.includes(film.balance) ? film.balance : DEFAULT_FILM.balance;
     return {
       type,
       ecn2_development: type === 'c41' && Boolean(film.ecn2_development),
-      balance: LIGHTS.includes(film.balance) ? film.balance : DEFAULT_FILM.balance,
+      balance,
+      // Until the user picks one, the charts were shot in the film's own light
+      chart_light: CHART_LIGHTS.includes(film.chart_light)
+        ? film.chart_light : (balance === 'tungsten' ? 'tungsten' : 'sunlight'),
     };
   }
 
@@ -72,6 +78,11 @@
       this.ecn2Development = elements.ecn2Development ? requireElement(elements.ecn2Development, 'ECN-2 development') : null;
       this.ecn2DevelopmentHost = elements.ecn2DevelopmentHost || null;
       this.filmBalance = elements.filmBalance ? requireElement(elements.filmBalance, 'film balance') : null;
+      this.chartLight = elements.chartLight ? requireElement(elements.chartLight, 'test chart light') : null;
+      this.chartLightHost = elements.chartLightHost || null;
+      // The test chart light is greyed out until the roll has usable chart marks
+      this.chartsUsable = false;
+      this.chartsWhy = '';
       this.services = Object.freeze({
         requestStatus: requireFunction(services.requestStatus, 'requestStatus'),
         requestFilm: this.filmType ? requireFunction(services.requestFilm, 'requestFilm') : noAction,
@@ -91,10 +102,22 @@
         type: this.filmType?.value,
         ecn2_development: Boolean(this.ecn2Development?.checked),
         balance: this.filmBalance?.value,
+        chart_light: this.chartLight?.value,
       });
-      for (const element of [this.filmType, this.ecn2Development, this.filmBalance]) {
+      for (const element of this._filmElements()) {
         element?.addEventListener('change', this._filmChange);
       }
+      this._draw();
+    }
+
+    _filmElements() {
+      return [this.filmType, this.ecn2Development, this.filmBalance, this.chartLight];
+    }
+
+    /** Grey out the test chart light while the roll has no usable chart marks; ``why`` is the hover text. */
+    setChartsUsable(usable, why = '') {
+      this.chartsUsable = Boolean(usable);
+      this.chartsWhy = this.chartsUsable ? '' : String(why || '');
       this._draw();
     }
 
@@ -140,8 +163,13 @@
       if (this.ecn2Development) this.ecn2Development.checked = film.ecn2_development;
       if (this.ecn2DevelopmentHost) this.ecn2DevelopmentHost.classList.toggle('hidden', film.type !== 'c41');
       if (this.filmBalance) this.filmBalance.value = film.balance;
-      for (const element of [this.filmType, this.ecn2Development, this.filmBalance]) {
+      if (this.chartLight) this.chartLight.value = film.chart_light;
+      for (const element of this._filmElements()) {
         if (element) element.disabled = !this.value.available;
+      }
+      if (this.chartLight) {
+        this.chartLight.disabled = !this.value.available || !this.chartsUsable;
+        if (this.chartLightHost) this.chartLightHost.title = this.chartsWhy;
       }
     }
 
@@ -209,7 +237,7 @@
       this.disposed = true;
       this.requestVersion += 1;
       this._stopPolling();
-      for (const element of [this.filmType, this.ecn2Development, this.filmBalance]) {
+      for (const element of this._filmElements()) {
         element?.removeEventListener('change', this._filmChange);
       }
     }
