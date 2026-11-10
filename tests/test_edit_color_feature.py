@@ -47,11 +47,11 @@ def browser():
               tonePlot.append(toneHistogram,toneLine,tonePixelProbe,toneHandles,toneAxisHandles,toneMidpoint);
               const toneChannel=document.createElement('select');
               for(const name of ['master','red','green','blue']){const option=document.createElement('option');option.value=name;option.textContent=name;toneChannel.append(option)}
-              const lchPlot=svg(),lchLine=svg('path'),lchHandles=svg('g'),lchHistogram=svg('g'),lchReference=svg('path');
+              const lchPlot=svg(),lchLine=svg('path'),lchHandles=svg('g'),lchHistogram=svg('g');
               lchPlot.setAttribute('viewBox','0 0 320 320');lchPlot.style.cssText='width:320px;height:320px';
               lchPlot.getBoundingClientRect=tonePlot.getBoundingClientRect;
               lchPlot.setPointerCapture=()=>{};lchPlot.releasePointerCapture=()=>{};lchPlot.hasPointerCapture=()=>true;
-              lchPlot.append(lchHistogram,lchReference,lchLine,lchHandles);
+              lchPlot.append(lchHistogram,lchLine,lchHandles);
               const lchChannel=document.createElement('select');
               for(const name of ['lightness','chroma','hue']){const option=document.createElement('option');option.value=name;option.textContent=name;lchChannel.append(option)}
               const brightness=document.createElement('input');brightness.type='range';brightness.min='-100';brightness.max='100';
@@ -127,7 +127,7 @@ def browser():
                   tone:{plot:tonePlot,line:toneLine,handles:toneHandles,histogram:toneHistogram,
                     axisHandles:toneAxisHandles,midpoint:toneMidpoint,pixelProbe:tonePixelProbe,
                     channel:toneChannel,autoBlack,autoWhite,autoBoth},
-                  lch:{plot:lchPlot,line:lchLine,handles:lchHandles,histogram:lchHistogram,reference:lchReference,channel:lchChannel},
+                  lch:{plot:lchPlot,line:lchLine,handles:lchHandles,histogram:lchHistogram,channel:lchChannel},
                   sliders:[{input:brightness,output:brightnessValue,
                     read:()=>state.output.brightness*100,write:value=>{state.output.brightness=value/100}}],
                   gradingWheels:[wheel],gradeNumbers:[gradeHue,gradeStrength],exactModeStatus,
@@ -986,7 +986,10 @@ def test_grey_midpoint_drag_sets_the_channel_gamma_and_adds_no_point(browser):
           fixture.state.output.curves.master=[[0.2,0],[1,1]];
           fixture.feature.drawToneCurve();
           answer.afterBlack=toInput(triangleX());
-          const line=fixture.tonePlot.children[1].getAttribute('d');
+          // The curve line is the plot's only path; the reference lines go
+          // before it (2026-11-10).
+          const curveLine=fixture.tonePlot.querySelector(':scope > path');
+          const line=curveLine.getAttribute('d');
           const marker=fixture.toneMidpoint.firstElementChild;
           const at=input=>30+input*260;
           marker.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:3,
@@ -998,7 +1001,7 @@ def test_grey_midpoint_drag_sets_the_channel_gamma_and_adds_no_point(browser):
           answer.gamma=fixture.state.output.curve_gamma.master;
           answer.points=fixture.state.output.curves.master;
           answer.afterDrag=toInput(triangleX());
-          answer.lineChanged=fixture.tonePlot.children[1].getAttribute('d')!==line;
+          answer.lineChanged=curveLine.getAttribute('d')!==line;
           answer.commits=fixture.events.filter(item=>item[0]==='commit').map(item=>item[1]);
           answer.otherGamma=fixture.state.output.curve_gamma.red;
           fixture.state.output.curves.master=[[0.2,0],[0.6,1]];

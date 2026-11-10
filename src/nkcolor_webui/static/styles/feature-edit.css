@@ -66,6 +66,8 @@ body.busy .viewer{cursor:progress}
 .curve-toolbar button[data-mode=source]{color:var(--muted)}
 .curve-plot{width:100%;height:auto;background:#0f0f0f;border:1px solid var(--line);touch-action:none;user-select:none;-webkit-user-drag:none}
 .curve-plot .grid{fill:none;stroke:#373737;stroke-width:1}
+.curve-reference{fill:none;stroke:#878787;stroke-width:1;vector-effect:non-scaling-stroke;pointer-events:none}
+.curve-reference-black-white{stroke-dasharray:4 4}
 .curve-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
 
 

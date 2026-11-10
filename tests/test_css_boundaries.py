@@ -147,6 +147,8 @@ def test_split_contains_611_unique_rules():
     # handle became the hint, corner outline, and corner handle).
     # 2026-11-06: +6: no text selection on a slider row (2) and plain
     # disabled sliders and switches (4).
+    # 2026-11-10: net 0: the shared curve reference lines (2) replace the
+    # density reference line and its hue graph rule (2).
     proposed = Counter(_rules(_combined_styles()))
 
     assert sum(proposed.values()) == 611

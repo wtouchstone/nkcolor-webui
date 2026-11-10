@@ -584,7 +584,6 @@
         handles: requireElement(source.handles, `${name} curve handles`),
         histogram: requireElement(source.histogram, `${name} histogram`),
         channel: requireElement(source.channel, `${name} channel`),
-        reference: source.reference || null,
         axisHandles: source.axisHandles || null,
         midpoint: source.midpoint || null,
         pixelProbe: source.pixelProbe || null,
@@ -1404,6 +1403,17 @@
       });
     }
 
+    // The shared curve tool draws the reference lines. The black and white
+    // points of these curves are their first and last points. Before bind()
+    // there is no curve tool, and the lines wait for the first draw after it.
+    _drawReferences(editor, elements, points) {
+      editor?.drawReferences({
+        black: points ? points[0] : null,
+        white: points ? points[points.length - 1] : null,
+        before: elements.line,
+      });
+    }
+
     drawToneCurve() {
       const elements = this._elements.tone;
       const channel = elements.channel.value;
@@ -1412,6 +1422,7 @@
       const gamma = this.toneGamma(channel);
       elements.line.setAttribute('d', this._curvePath(points, gamma));
       elements.line.style.stroke = color;
+      this._drawReferences(this.toneEditor, elements, points);
       this._toneHistogramView.draw({
         histograms: this._histogramMode === 'live'
           ? this._liveHistograms
@@ -1475,12 +1486,14 @@
       elements.hueReadout?.classList.toggle('hidden', !hue);
       if (elements.grid) elements.grid.setAttribute('d', hue ? this._hueGridPath() : TONE_GRID);
       if (hue) {
+        // The hue ring has no end points, so it has no reference lines.
+        this._drawReferences(this._lchEditor, elements, null);
         this._drawHueGraph(elements, points);
         return;
       }
       const color = channel === 'lightness' ? COLORS.white : '#d9a7ff';
       elements.hueParts?.replaceChildren();
-      if (elements.reference) elements.reference.setAttribute('d', 'M30 290L290 30');
+      this._drawReferences(this._lchEditor, elements, points);
       elements.line.setAttribute('d', this._curvePath(points));
       elements.line.style.stroke = color;
       elements.line.style.strokeWidth = '';

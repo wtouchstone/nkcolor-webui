@@ -51,7 +51,6 @@
 .lch-curve-plot{background:#0f0f0f}
 .lch-hue-background,.lch-hue-parts{display:none}
 .lch-curve-plot.hue-mode .lch-hue-background,.lch-curve-plot.hue-mode .lch-hue-parts{display:inline}
-.lch-curve-plot.hue-mode #lchReference{display:none}
 .lch-curve-plot.hue-mode #lchGrid{stroke:#c0c0c0;stroke-dasharray:1 1}
 .lch-curve-plot.hue-mode:not(:focus) .hue-point{opacity:0}
 .lch-curve-plot.hue-mode:focus{outline:none}

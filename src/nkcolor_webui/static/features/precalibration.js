@@ -926,6 +926,13 @@
         densityCurvePath(points, this._evaluateCurve),
       );
       this._densityElements.line.style.stroke = DENSITY_COLORS[channel];
+      // The shared curve tool draws the reference lines. The black and white
+      // points of a density curve are its first and last points.
+      this._densityCurveTool.drawReferences({
+        black: points[0],
+        white: points[points.length - 1],
+        before: this._densityElements.line,
+      });
       if (histograms) {
         this._densityHistogramView.draw({
           channel,

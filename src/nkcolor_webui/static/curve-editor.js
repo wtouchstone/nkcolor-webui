@@ -143,6 +143,85 @@
     return value;
   }
 
+  const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+  // The group that holds the reference lines of each plot.
+  const referenceGroups = new WeakMap();
+
+  function modeGeometry(mode) {
+    const geometry = typeof mode === 'string' ? CURVE_EDITOR_MODES[mode] : mode;
+    if (!geometry) throw new RangeError(`Unknown CurveEditor mode: ${mode}`);
+    return geometry;
+  }
+
+  // The part of the line through two curve points that lies inside the plot
+  // area, as two points from 0 to 1. It is null when no part lies inside.
+  function plotAreaSegment(first, second) {
+    const direction = [second[0] - first[0], second[1] - first[1]];
+    let low = -Infinity;
+    let high = Infinity;
+    for (let axis = 0; axis < 2; axis += 1) {
+      if (direction[axis] === 0) {
+        if (first[axis] < 0 || first[axis] > 1) return null;
+        continue;
+      }
+      const enter = -first[axis] / direction[axis];
+      const leave = (1 - first[axis]) / direction[axis];
+      low = Math.max(low, Math.min(enter, leave));
+      high = Math.min(high, Math.max(enter, leave));
+    }
+    if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) return null;
+    return [low, high].map(step => [
+      first[0] + step * direction[0],
+      first[1] + step * direction[1],
+    ]);
+  }
+
+  /**
+   * Draws the reference lines of a curve plot. A thin solid line goes from
+   * the bottom left to the top right of the plot area. A thin dashed line
+   * goes through the black and white points and continues to the edges of
+   * the plot area. Both lines go directly before ``before``, a child of the
+   * plot such as the curve line, so the curve and its points stay on top.
+   * Null black and white points remove both lines, as on the hue ring.
+   */
+  function drawCurveReferences({plot, mode, black, white, before}) {
+    const geometry = modeGeometry(mode);
+    if (!before || before.parentNode !== plot) {
+      throw new TypeError('Curve reference lines need a child of the plot to go before.');
+    }
+    const document = plot.ownerDocument;
+    let group = referenceGroups.get(plot);
+    if (!group) {
+      group = document.createElementNS(SVG_NAMESPACE, 'g');
+      group.setAttribute('data-curve-references', '');
+      referenceGroups.set(plot, group);
+    }
+    if (group.parentNode !== plot || group.nextSibling !== before) plot.insertBefore(group, before);
+    if (!black || !white) {
+      group.replaceChildren();
+      return group;
+    }
+    const x = value => geometry.originX + geometry.contentWidth * value;
+    const y = value => geometry.originY + geometry.contentHeight * (1 - value);
+    const line = (className, start, end) => {
+      const node = document.createElementNS(SVG_NAMESPACE, 'line');
+      node.setAttribute('class', className);
+      node.setAttribute('x1', x(start[0]));
+      node.setAttribute('y1', y(start[1]));
+      node.setAttribute('x2', x(end[0]));
+      node.setAttribute('y2', y(end[1]));
+      return node;
+    };
+    const lines = [line('curve-reference curve-reference-diagonal', [0, 0], [1, 1])];
+    const segment = plotAreaSegment(black, white);
+    if (segment) {
+      lines.push(line('curve-reference curve-reference-black-white', segment[0], segment[1]));
+    }
+    group.replaceChildren(...lines);
+    return group;
+  }
+
   class CurveEditor {
     constructor(options = {}) {
       if (!options.plot || typeof options.plot.addEventListener !== 'function') {
@@ -390,6 +469,12 @@
       } catch {}
     }
 
+    // Draws this plot's reference lines through the given black and white
+    // points. See drawCurveReferences.
+    drawReferences({black, white, before}) {
+      return drawCurveReferences({plot: this.plot, mode: this.options, black, white, before});
+    }
+
     remove(event) {
       if (this.destroyed) return;
       const handle = event.target.closest?.('[data-curve-index]');
@@ -441,6 +526,7 @@
   root.NkcolorCurveEditor = Object.freeze({
     CurveEditor,
     CURVE_EDITOR_MODES,
+    drawCurveReferences,
     evaluateCurve,
     prepareCurve,
     curveFunctionsEqual,
