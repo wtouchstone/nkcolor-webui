@@ -9,14 +9,22 @@
   // shows each found patch; grey ones are the ones Auto neutralize uses.
   // Every patch has a remove control. A corner can be dragged to adjust it,
   // or all corners reset and clicked again; new corners find the patches
-  // again.
+  // again. The grey square tool (user direction, 2026-11-09: "need manual
+  // grey square") marks a found patch grey with a click on it, or adds a
+  // grey square where the finder missed a grey patch; the server measures
+  // it from its histogram peak.
   const SVG = 'http://www.w3.org/2000/svg';
-  const TOOLS = Object.freeze(['corners']);
+  const TOOLS = Object.freeze(['corners', 'grey']);
+  //: Half the side of a grey square, in chart view fractions: the size of a found patch's square.
+  const GREY_HALF = 0.035;
+  //: A click this close to a patch's centre, in chart view fractions, is on that patch.
+  const GREY_REACH = 0.06;
   // "color" is a found patch that is not grey; red, green and blue are the
   // hand-drawn kinds saved before 2026-11-03.
   const KINDS = Object.freeze(['grey', 'color', 'red', 'green', 'blue']);
   const COPY = Object.freeze({
     hint: 'Click the 4 corners of the chart.',
+    greyHint: 'Click a grey patch to mark it grey.',
     found: count => (count === 1 ? 'Found 1 grey patch.' : `Found ${count} grey patches.`),
     noneFound: 'No grey patches found. Check the corners.',
   });
@@ -176,16 +184,17 @@
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', String(active));
       }
+      const marking = this.view === 'chart' && this.tool === 'grey' && this.hasChart();
       const placing = this.view === 'frame' && this.marks.corners.length < 4;
       if (this.resetButton) this.resetButton.classList.toggle('hidden', this.view !== 'frame' || !this.marks.corners.length);
       if (this.hintElement) {
         const greys = this.marks.patches.filter(patch => patch.kind === 'grey').length;
-        const text = placing ? COPY.hint
+        const text = placing ? COPY.hint : marking ? COPY.greyHint
           : this.view === 'chart' && this.hasChart() ? (greys ? COPY.found(greys) : COPY.noneFound) : '';
         this.hintElement.textContent = text;
         this.hintElement.classList.toggle('hidden', !text);
       }
-      this.elements.viewer.classList.toggle('drawing', placing);
+      this.elements.viewer.classList.toggle('drawing', placing || marking);
     }
 
     // A local corner edit makes the reply to an older save stale, so the
@@ -231,8 +240,11 @@
     _down(event) {
       if (event.button !== 0 || !this.captureId) return;
       if (event.target.closest?.('[data-mark-action]')) return;
-      // On the frame a click places a corner; anywhere a drag pans
-      if (this.view === 'frame') this.press = {pointerId: event.pointerId, x: event.clientX, y: event.clientY};
+      // On the frame a click places a corner, on the chart with the grey
+      // square tool it marks a grey patch; anywhere a drag pans
+      if (this.view === 'frame' || this.tool === 'grey') {
+        this.press = {pointerId: event.pointerId, x: event.clientX, y: event.clientY};
+      }
     }
 
     _move(event) {
@@ -247,6 +259,7 @@
         this.press = null;
         const click = Math.hypot(event.clientX - press.x, event.clientY - press.y) < MIN_DRAG;
         if (click && this.view === 'frame' && this.marks.corners.length < 4) this._addCorner(this._point(event));
+        else if (click && this.view === 'chart' && this.tool === 'grey') this.markGrey(this._point(event));
         return;
       }
       const drag = this.drag;
@@ -272,6 +285,29 @@
       if (!this.drag) return;
       this.drag = null;
       this._draw();
+    }
+
+    /**
+     * Mark the patch under a chart view point grey, or add a grey square
+     * there when no patch is under it. The others keep their measured values.
+     */
+    markGrey([x, y]) {
+      if (!this.hasChart() || x < 0 || x > 1 || y < 0 || y > 1) return false;
+      // A click anywhere on a found patch counts, not only inside its square
+      const hit = this.marks.patches.find(({rect: [x0, y0, x1, y1]}) => (
+        Math.abs(x - (x0 + x1) / 2) <= GREY_REACH && Math.abs(y - (y0 + y1) / 2) <= GREY_REACH));
+      if (hit?.kind === 'grey') return false;
+      if (hit) hit.kind = 'grey';
+      else {
+        this.marks.patches.push({
+          id: `grey-${Date.now().toString(36)}-${this.marks.patches.length}`,
+          kind: 'grey',
+          rect: [x - GREY_HALF, y - GREY_HALF, x + GREY_HALF, y + GREY_HALF],
+        });
+      }
+      this._drawControls();
+      this._save({keepPatches: true});
+      return true;
     }
 
     /** Remove one found patch; the others keep their measured values. */

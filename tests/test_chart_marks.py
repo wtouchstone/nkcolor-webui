@@ -233,6 +233,26 @@ def test_new_corners_keep_the_rectangles_on_their_patches(service, tmp_path):
         assert np.allclose(patch["density"], level, atol=0.01)
 
 
+
+def test_a_patch_marked_grey_keeps_its_value_and_a_grey_square_is_measured(service, tmp_path):
+    """User direction (2026-11-09): "need manual grey square" on the test
+    chart. A found patch the user marks grey keeps its measured value; a new
+    grey square is measured from its histogram peak."""
+    path = _frame(tmp_path)
+    editor = FakeEditor()
+    rects = _grey_rects()
+    service.set_chart(path, FULL, [{**rects[0], "kind": "color"}, rects[1]], open_editor=lambda p: editor)
+    before = service.status([path])[0]
+    assert service.grey_count([path]) == 1
+    marked = [{**before["patches"][0], "kind": "grey"}, before["patches"][1], rects[2]]
+    service.set_chart(path, FULL, marked, open_editor=lambda p: editor,
+                      rect_transform=np.asarray(before["transform"]))
+    after = service.status([path])[0]
+    assert [p["kind"] for p in after["patches"]] == ["grey", "grey", "grey"]
+    assert after["patches"][0]["density"] == before["patches"][0]["density"]
+    assert np.allclose(after["patches"][2]["density"], editor.levels[2], atol=1e-4)
+    assert service.grey_count([path]) == 3
+
 def test_marks_saved_with_level_guides_still_load_and_measure(service, tmp_path):
     """Format v1 (level guides) moves to corners over the same scan pixels."""
     path = _frame(tmp_path)
@@ -790,3 +810,45 @@ def test_the_server_finds_the_patches_and_a_removal_keeps_the_rest(service, tmp_
     after = service.status([path])[0]
     assert len(opened) == 1 and service.grey_count([path]) == 5
     assert [p["density"] for p in after["patches"]] == [p["density"] for p in keep]
+
+
+
+@needs_chrome
+def test_the_grey_square_tool_marks_a_patch_grey_or_adds_a_grey_square(page):
+    """User direction (2026-11-09): "need manual grey square apparently on
+    test chart. it's not picking up some of the patches as grey"."""
+    page.evaluate(POPOUT.replace(
+        '<button data-tool="corners"></button>',
+        '<button data-tool="corners"></button><button data-tool="grey"></button>'))
+    page.evaluate("globalThis.chart = {corners: [[0.2, 0.1], [0.8, 0.1], [0.8, 0.9], [0.2, 0.9]],"
+                  "transform: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],"
+                  "patches: [{id: 'g1', kind: 'grey', rect: [0.1, 0.1, 0.2, 0.2]},"
+                  "{id: 'c1', kind: 'color', rect: [0.4, 0.1, 0.5, 0.2]}]}")
+    page.evaluate("identifier.open({id: '7'}); identifier.viewport.setSource({width: 400, height: 600});")
+    page.evaluate("document.querySelector('[data-tool=grey]').click()")
+    state = page.evaluate("({view: identifier.view, tool: identifier.tool, hint: document.getElementById('h').textContent,"
+                          "drawing: document.getElementById('v').classList.contains('drawing')})")
+    assert state == {"view": "chart", "tool": "grey", "drawing": True,
+                     "hint": page.evaluate("NkcolorTestChartIdentifier.COPY.greyHint")}
+    # A click near a found colour patch, outside its square, marks it grey
+    _click(page, [0.51, 0.15])
+    _settle(page)
+    first = page.evaluate("saves[saves.length - 1]")
+    assert [(p["id"], p["kind"]) for p in first["patches"]] == [("g1", "grey"), ("c1", "grey")]
+    # A click on an empty place adds a grey square there
+    _click(page, [0.3, 0.6])
+    _settle(page)
+    second = page.evaluate("saves[saves.length - 1]")
+    assert len(second["patches"]) == 3 and second["patches"][2]["kind"] == "grey"
+    assert np.allclose(second["patches"][2]["rect"], [0.265, 0.565, 0.335, 0.635], atol=0.01)
+    # A click on a grey patch changes nothing; a drag pans and adds nothing
+    count = page.evaluate("saves.length")
+    _click(page, [0.15, 0.15])
+    _drag(page, [0.3, 0.3], [0.5, 0.5])
+    _settle(page)
+    assert page.evaluate("saves.length") == count
+    # Off again, the chart view shows the found count
+    page.evaluate("document.querySelector('[data-tool=grey]').click()")
+    assert page.evaluate("[identifier.tool, document.getElementById('h').textContent]") == [
+        None, page.evaluate("NkcolorTestChartIdentifier.COPY.found(3)")]
+    page.evaluate("identifier.close()")

@@ -203,7 +203,9 @@ class ChartMarkService:
             measured = []
             for patch in patches:
                 if patch["id"] in kept:
-                    measured.append(kept[patch["id"]])
+                    # The user can mark a found patch grey (2026-11-09): keep
+                    # its measured value, take the new kind
+                    measured.append({**kept[patch["id"]], "kind": patch["kind"]})
                     continue
                 if editor is None:
                     editor = open_editor(path)
