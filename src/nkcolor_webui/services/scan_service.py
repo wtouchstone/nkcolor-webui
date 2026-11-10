@@ -1496,14 +1496,8 @@ class ScanJob:
         with self.lock:
             items = self.state.get("items", [])
             if items:
-                items[0].update({
-                    "state": "failed",
-                    "phase": "failed",
-                    "error": str(error),
-                    "eta_seconds": None,
-                })
-            self.state.update({"state": "failed", "error": str(error)})
-            self.process = None
+                items[0]["error"] = str(error)
+        self._finish_failed(error)
 
     def start(self, options: Dict[str, object], background: bool = True) -> Dict[str, object]:
         with self.lock:
@@ -1962,6 +1956,7 @@ class ScanJob:
         eject_after_scan: bool,
     ) -> None:
         packaged = False
+        futures = []
         if self.cancellation_requested:
             shutil.rmtree(staging, ignore_errors=True)
             self._finish_cancelled()
@@ -2020,7 +2015,6 @@ class ScanJob:
                     if self.cancellation_requested:
                         self.request_stop(process)
                     assert process.stdout is not None
-                    futures = []
                     for line in self.lines(process):
                         log.write(line)
                         log.flush()
@@ -2090,9 +2084,17 @@ class ScanJob:
                     self.on_eject()
         except Exception as error:
             if not self.cancellation_requested:
+                # Frames that nkscan finished are still being processed. Let
+                # them finish, so they end complete and only the frames that
+                # never finished are failed.
+                for future in futures:
+                    try:
+                        future.result()
+                    except Exception:
+                        # The frame's own item already records this failure.
+                        pass
                 self._append(str(error))
-                with self.lock:
-                    self.state.update({"state": "failed", "error": str(error)})
+                self._finish_failed(error)
         finally:
             if packaged or self.cancellation_requested:
                 shutil.rmtree(staging, ignore_errors=True)
@@ -2154,6 +2156,26 @@ class ScanJob:
                     })
         if not already_finished:
             self._append("nkscan stopped safely and released the scanner.")
+
+    def _finish_failed(self, error: Exception) -> None:
+        """Mark the job failed, and every item that did not finish with it.
+
+        Items that are complete, failed, or cancelled keep their state. The
+        others stop showing progress, so the job does not look as if it still
+        runs (2026-11-10: a failed LS-8000 scan left its last frame at
+        "scanning", 99.6 %).
+        """
+        with self.lock:
+            self.process = None
+            self.state.update({"state": "failed", "error": str(error)})
+            for item in self.state.get("items", []):
+                if item.get("state") not in ("complete", "failed", "cancelled"):
+                    item.update({
+                        "state": "failed",
+                        "phase": "failed",
+                        "progress": None,
+                        "eta_seconds": None,
+                    })
 
     def close(self) -> None:
         """Stop active scanner work safely before the server exits."""

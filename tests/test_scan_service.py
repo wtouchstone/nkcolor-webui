@@ -1131,3 +1131,98 @@ def test_a_scan_job_without_an_orientation_owner_keeps_the_request():
         assert job.frame_orientation(2, 3) == 3
     finally:
         job.close()
+
+
+@pytest.mark.parametrize("shared_queue", [False, True])
+def test_a_failed_scan_fails_only_the_frames_that_did_not_finish(
+    tmp_path, monkeypatch, shared_queue,
+):
+    """User report (LS-8000, 2026-11-10): nkscan ended frame 4 at 99.6 % with
+    exit code 1. The job failed, but frame 4 stayed "scanning", so the
+    queue looked hung. Frames 1 to 3 had finished and must stay complete."""
+    code = (
+        "import sys, time\n"
+        "for frame in (1, 2, 3):\n"
+        "    print(f'NKSCAN_PROGRESS frame={frame} phase=scan bytes=100 total=100', flush=True)\n"
+        "    print(f'wrote scan_{frame:04d}.tiff', flush=True)\n"
+        "print('NKSCAN_PROGRESS frame=4 phase=scan bytes=996 total=1000', flush=True)\n"
+        "print('Error: scan ended after 185 blocks before the requested frame was complete', flush=True)\n"
+        "sys.exit(1)\n"
+    )
+    start = scan_module._start_nkscan
+    monkeypatch.setattr(
+        scan_module, "_start_nkscan",
+        lambda _command, environment: start([sys.executable, "-c", code], environment),
+    )
+    # The server processes scanned frames on its shared work queue, which
+    # does not wait for them when the scan ends.
+    work_queue = scan_module.PriorityWorkQueue(workers=1) if shared_queue else None
+    job = ScanJob(_Cli(), tmp_path / "library", work_queue=work_queue)
+
+    def finish_frame(_project, _session, _staging, number, *_args):
+        # Frame 3 is still being processed when nkscan exits.
+        if number == 3:
+            time.sleep(0.5)
+        capture = f"capture-{number}"
+        job._update_item(number, state="complete", phase="complete", progress=1.0,
+                         eta_seconds=0.0, capture_id=capture)
+        with job.lock:
+            job.state["captures"] = [*job.state.get("captures", []), capture]
+        return capture
+
+    monkeypatch.setattr(job, "_finish_frame_logged", finish_frame)
+    job.state = {
+        "state": "starting",
+        "kind": "scan",
+        "log": [],
+        "items": [
+            {"slot": slot, "frame": slot, "kind": "scan", "state": "queued", "progress": 0.0}
+            for slot in (1, 2, 3, 4)
+        ],
+        "captures": [],
+    }
+    project = tmp_path / "roll"
+    project.mkdir()
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    try:
+        job._run(project, project / "metadata", staging, ["nkscan"], {"cms": False}, False)
+        status = job.status()
+    finally:
+        job.close()
+        if work_queue is not None:
+            work_queue.shutdown()
+
+    assert status["state"] == "failed"
+    assert status["error"] == "nkscan stopped with exit code 1"
+    assert [item["state"] for item in status["items"]] == [
+        "complete", "complete", "complete", "failed",
+    ]
+    assert [item.get("capture_id") for item in status["items"][:3]] == [
+        "capture-1", "capture-2", "capture-3",
+    ]
+    assert status["captures"] == ["capture-1", "capture-2", "capture-3"]
+    failed = status["items"][3]
+    assert failed["phase"] == "failed"
+    assert failed["progress"] is None
+    assert failed["eta_seconds"] is None
+
+
+def test_a_failed_scanner_operation_stops_showing_progress(tmp_path):
+    job = ScanJob(_Cli(), tmp_path)
+    try:
+        job.begin_aux("preview", 2, "starting preview")
+        job.progress_aux("scan", 60, 100)
+        job.fail_aux(RuntimeError("the scanner stopped answering"))
+        status = job.status()
+    finally:
+        job.close()
+
+    assert status["state"] == "failed"
+    assert status["error"] == "the scanner stopped answering"
+    item = status["items"][0]
+    assert item["state"] == "failed"
+    assert item["phase"] == "failed"
+    assert item["error"] == "the scanner stopped answering"
+    assert item["progress"] is None
+    assert item["eta_seconds"] is None
