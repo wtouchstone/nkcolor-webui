@@ -803,6 +803,7 @@ shellFeature=new ShellFeature({
   isTabAvailable:name=>name!=='precalibration'||precalibrationEnabled(),
   request:api,
   serializeEmpty:apiModels.serializeEmptyJsonRequest,
+  serializeWorkFailure:apiModels.serializeWorkFailureRequest,
   initialFollowing:followSession,
   initialViewerOnly:new URLSearchParams(location.search).get('viewer')==='1',
   flushSession:()=>sessionFeature.flushOnPageHide(),

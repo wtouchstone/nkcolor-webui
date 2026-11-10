@@ -27,6 +27,13 @@ def worker_limits(available_workers: int, requested_workers: Optional[int] = Non
     return workers, background
 
 
+# A failure leaves the work status after 30 minutes. That is long enough for
+# the user to step away during a long scan or export and still see what went
+# wrong on return. It is short enough that a failure from earlier work does
+# not stay on screen for the rest of the session.
+FAILURE_MAX_AGE_S = 30 * 60.0
+
+
 class WorkPriority(IntEnum):
     IMMEDIATE = 0
     INTERACTIVE = 10
@@ -71,6 +78,9 @@ class PriorityWorkQueue:
         workers: int = 2,
         group_limits: Optional[Dict[str, int]] = None,
         event: Optional[Callable[[str, Dict[str, object]], None]] = None,
+        *,
+        failure_max_age_s: float = FAILURE_MAX_AGE_S,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.workers = max(1, int(workers))
         self.group_limits = {
@@ -84,7 +94,12 @@ class PriorityWorkQueue:
         self.tasks: Dict[str, _Task] = {}
         self.keys: Dict[str, Future] = {}
         self.active_groups: Dict[str, int] = {}
+        # Each entry is (recorded_at, work key, status record). The status
+        # record is what the work status shows; the time and the key decide
+        # when the failure no longer applies.
         self.failures = deque(maxlen=8)
+        self.failure_max_age_s = float(failure_max_age_s)
+        self.clock = clock
         self.stopping = False
         self.threads = [
             threading.Thread(target=self._worker, name=f"nkcolor-work-{index + 1}", daemon=True)
@@ -151,7 +166,7 @@ class PriorityWorkQueue:
     def record_failure(self, name: str, error: object, category: str = "work") -> None:
         """Keep a completed failure visible after it leaves the active queue."""
         with self.condition:
-            self.failures.append({
+            self._add_failure(None, {
                 "id": uuid.uuid4().hex[:12],
                 "name": str(name),
                 "category": str(category),
@@ -160,6 +175,21 @@ class PriorityWorkQueue:
                 "error": str(error),
                 "elapsed_ms": 0.0,
             })
+
+    def dismiss_failure(self, failure_id: str) -> bool:
+        """Remove one failure from the work status. Return whether it was there."""
+        with self.condition:
+            kept = [entry for entry in self.failures if entry[2]["id"] != str(failure_id)]
+            removed = len(kept) != len(self.failures)
+            self.failures = deque(kept, maxlen=self.failures.maxlen)
+        return removed
+
+    def clear_failures(self) -> int:
+        """Remove every failure from the work status. Return how many it removed."""
+        with self.condition:
+            count = len(self.failures)
+            self.failures.clear()
+        return count
 
     def cancelled(self, task_id: str) -> bool:
         with self.condition:
@@ -171,6 +201,8 @@ class PriorityWorkQueue:
         with self.condition:
             active = [dict(item) for item in self.active.values()]
             queued = sorted(self.pending)[:queued_limit]
+            self._prune_failures()
+            failed = [dict(entry[2]) for entry in self.failures]
         for item in active:
             item["elapsed_ms"] = round((now - float(item.pop("started_at"))) * 1000.0, 1)
         return {
@@ -188,7 +220,7 @@ class PriorityWorkQueue:
                 if not task.future.cancelled()
             ],
             "queued_count": sum(1 for task in self.pending if not task.future.cancelled()),
-            "failed": list(self.failures),
+            "failed": failed,
         }
 
     def shutdown(self, wait: bool = True, cancel_pending: bool = True) -> None:
@@ -239,6 +271,34 @@ class PriorityWorkQueue:
             heapq.heappush(self.pending, task)
         return selected
 
+    def _add_failure(self, key: Optional[str], record: Dict[str, object]) -> None:
+        """Record one failure. Hold the condition lock when you call this."""
+        self._prune_failures()
+        self.failures.append((self.clock(), key, record))
+
+    def _prune_failures(self) -> None:
+        """Drop failures older than the age limit. Hold the condition lock."""
+        oldest = self.clock() - self.failure_max_age_s
+        while self.failures and self.failures[0][0] < oldest:
+            self.failures.popleft()
+
+    def _clear_resolved_failures(self, task: _Task) -> None:
+        """Drop earlier failures that a successful task makes obsolete.
+
+        A failure no longer applies when the same work later succeeds. The
+        same work has the same work key or the same name. The name match also
+        covers work whose key carries a version, such as a thumbnail that
+        failed for one edit and then succeeded for the next edit. Hold the
+        condition lock when you call this.
+        """
+        kept = [
+            entry
+            for entry in self.failures
+            if not ((task.key and entry[1] == task.key) or entry[2]["name"] == task.name)
+        ]
+        if len(kept) != len(self.failures):
+            self.failures = deque(kept, maxlen=self.failures.maxlen)
+
     def _remove_task(self, task: _Task) -> None:
         self.tasks.pop(task.id, None)
         if task.key and self.keys.get(task.key) is task.future:
@@ -279,10 +339,10 @@ class PriorityWorkQueue:
                 ):
                     result = task.function(WorkContext(self, task.id))
             except BaseException as error:
-                task.future.set_exception(error)
+                failure: Optional[BaseException] = error
                 outcome = {"error": str(error)}
             else:
-                task.future.set_result(result)
+                failure = None
                 outcome = {}
             elapsed_ms = (time.monotonic() - started) * 1000.0
             with self.condition:
@@ -293,14 +353,22 @@ class PriorityWorkQueue:
                         self.active_groups[task.group] = remaining
                     else:
                         self.active_groups.pop(task.group, None)
-                if "error" in outcome:
-                    self.failures.append({
+                if failure is not None:
+                    self._add_failure(task.key, {
                         **self._task_details(task),
                         "error": outcome["error"],
                         "elapsed_ms": round(elapsed_ms, 1),
                     })
+                else:
+                    self._clear_resolved_failures(task)
                 self._remove_task(task)
                 self.condition.notify_all()
+            # Settle the future after the status is updated, so a caller that
+            # waits on it sees the finished task in the next snapshot.
+            if failure is not None:
+                task.future.set_exception(failure)
+            else:
+                task.future.set_result(result)
             self._event(
                 "work.finished",
                 {**self._task_details(task), "elapsed_ms": round(elapsed_ms, 1), **outcome},

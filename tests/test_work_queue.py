@@ -176,3 +176,96 @@ def test_failed_work_remains_visible_after_it_leaves_the_queue():
     assert status["queued"] == []
     assert status["failed"][-1]["name"] == "Prepare frame 1"
     assert status["failed"][-1]["error"] == "packed TIFF failed"
+
+
+def _settle(future):
+    try:
+        return future.result(timeout=1)
+    except RuntimeError:
+        return None
+
+
+def _fail(message):
+    def run(_context):
+        raise RuntimeError(message)
+
+    return run
+
+
+def test_a_later_success_with_the_same_key_clears_the_failure():
+    queue = PriorityWorkQueue(workers=1)
+    _settle(queue.submit("Update thumbnail a", WorkPriority.THUMBNAIL, _fail("decode failed"), key="thumb:a:1"))
+    _settle(queue.submit("Update thumbnail b", WorkPriority.THUMBNAIL, _fail("decode failed"), key="thumb:b:1"))
+    assert [item["name"] for item in queue.snapshot()["failed"]] == [
+        "Update thumbnail a", "Update thumbnail b",
+    ]
+
+    _settle(queue.submit("Retry", WorkPriority.THUMBNAIL, lambda _context: "ok", key="thumb:a:1"))
+    status = queue.snapshot()
+    queue.shutdown()
+
+    assert [item["name"] for item in status["failed"]] == ["Update thumbnail b"]
+
+
+def test_a_later_success_with_the_same_name_clears_the_failure():
+    queue = PriorityWorkQueue(workers=1)
+    # The thumbnail key carries the edit version, so the retry has a new key.
+    _settle(queue.submit("Update thumbnail a", WorkPriority.THUMBNAIL, _fail("decode failed"), key="thumb:a:1"))
+    queue.record_failure("Open frame.tif", "packed TIFF rejected")
+    _settle(queue.submit("Update thumbnail a", WorkPriority.THUMBNAIL, lambda _context: "ok", key="thumb:a:2"))
+    _settle(queue.submit("Open frame.tif", WorkPriority.VISIBLE, lambda _context: "ok"))
+    status = queue.snapshot()
+    queue.shutdown()
+
+    assert status["failed"] == []
+
+
+def test_a_failure_that_never_succeeds_stays_until_it_ages_out():
+    now = [1000.0]
+    queue = PriorityWorkQueue(workers=1, failure_max_age_s=60.0, clock=lambda: now[0])
+    _settle(queue.submit("Update thumbnail a", WorkPriority.THUMBNAIL, _fail("decode failed")))
+    _settle(queue.submit("Other work", WorkPriority.THUMBNAIL, lambda _context: "ok"))
+    now[0] += 30.0
+    queue.record_failure("Open frame.tif", "packed TIFF rejected")
+    now[0] += 30.0
+    at_limit = [item["name"] for item in queue.snapshot()["failed"]]
+    now[0] += 0.5
+    after_limit = [item["name"] for item in queue.snapshot()["failed"]]
+    now[0] += 30.0
+    expired = queue.snapshot()["failed"]
+    queue.shutdown()
+
+    assert at_limit == ["Update thumbnail a", "Open frame.tif"]
+    assert after_limit == ["Open frame.tif"]
+    assert expired == []
+
+
+def test_the_default_failure_age_is_thirty_minutes():
+    from nkcolor_webui.work_queue import FAILURE_MAX_AGE_S
+
+    queue = PriorityWorkQueue(workers=1)
+    queue.shutdown()
+
+    assert FAILURE_MAX_AGE_S == 1800.0
+    assert queue.failure_max_age_s == FAILURE_MAX_AGE_S
+
+
+def test_dismiss_removes_one_failure_and_clear_removes_all():
+    queue = PriorityWorkQueue(workers=1)
+    for name in ("first", "second", "third"):
+        queue.record_failure(name, "failed")
+    first, second, third = queue.snapshot()["failed"]
+
+    assert queue.dismiss_failure(second["id"]) is True
+    assert queue.dismiss_failure(second["id"]) is False
+    assert [item["id"] for item in queue.snapshot()["failed"]] == [first["id"], third["id"]]
+    assert queue.clear_failures() == 2
+    assert queue.snapshot()["failed"] == []
+    queue.record_failure("fourth", "failed")
+    status = queue.snapshot()
+    queue.shutdown()
+
+    assert [item["name"] for item in status["failed"]] == ["fourth"]
+    assert set(status["failed"][0]) == {
+        "id", "name", "category", "priority", "group", "error", "elapsed_ms",
+    }

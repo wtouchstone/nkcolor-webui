@@ -26,6 +26,7 @@ from nkcolor_webui.models import (
     ScanFrameRequest,
     ScanSettings,
     ScannerCapabilitiesRequest,
+    WorkFailureRequest,
 )
 
 
@@ -620,6 +621,12 @@ def test_all_scanner_post_calls_use_the_scan_settings_serializer():
             {"id": "capture-a", "future": True},
         ),
         (
+            "adaptWorkFailureRequest",
+            "serializeWorkFailureRequest",
+            WorkFailureRequest,
+            {"id": "failure-a", "future": True},
+        ),
+        (
             "adaptFolderOpenRequest",
             "serializeFolderOpenRequest",
             FolderOpenRequest,
@@ -652,6 +659,8 @@ def test_common_request_adapters_match_python_and_preserve_unknown_fields(
         "models.adaptEmptyJsonRequest([])",
         "models.adaptCaptureIdRequest({})",
         "models.adaptCaptureIdRequest({id: ''})",
+        "models.adaptWorkFailureRequest({})",
+        "models.adaptWorkFailureRequest({id: ''})",
         "models.adaptFolderOpenRequest({})",
         "models.adaptFolderOpenRequest({path: '   '})",
         "models.adaptFolderCreateRequest({parent: '/tmp'})",
@@ -687,6 +696,9 @@ def test_current_browser_calls_use_matching_request_serializers():
     assert "this._request('/api/folders/create', payload)" in project
     assert "this._request('/api/project/open', payload)" in project
     assert "this._request('/api/debug-log/clear', this._serializeEmpty({}))" in shell
+    assert "this._request('/api/work/failures/dismiss', this._serializeWorkFailure({id}))" in shell
+    assert "this._request('/api/work/failures/clear', this._serializeEmpty({}))" in shell
+    assert "serializeWorkFailure:apiModels.serializeWorkFailureRequest" in application
     assert "openFolder:apiModels.serializeFolderOpenRequest" in application
     assert "createFolder:apiModels.serializeFolderCreateRequest" in application
     assert "this._request('/api/scanner/cancel', this._serializers.empty({}))" in scan

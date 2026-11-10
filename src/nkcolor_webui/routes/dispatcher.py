@@ -67,6 +67,8 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/ui-state": status.post,
     "/api/debug-log": status.post,
     "/api/debug-log/clear": status.post,
+    "/api/work/failures/dismiss": status.post,
+    "/api/work/failures/clear": status.post,
     "/api/trace": status.post,
     "/api/folders/create": project.post,
     "/api/scanner/capabilities": scanner.post,

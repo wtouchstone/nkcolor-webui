@@ -258,6 +258,20 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST",
+        "/api/work/failures/dismiss",
+        "WorkFailureRequest",
+        "WorkStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/work/failures/clear",
+        "EmptyJsonRequest",
+        "WorkStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
         "/api/folders/create",
         "FolderCreateRequest",
         "FolderBrowseResponse",
