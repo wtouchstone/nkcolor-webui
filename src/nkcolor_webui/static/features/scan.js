@@ -261,6 +261,9 @@
       this._presetValues = [];
       this._nameIndexTouched = false;
       this._nameSuggestionGeneration = 0;
+      // The starting index and the frames of the last renumbering.
+      this._numberedStart = null;
+      this._numberedFrames = new WeakSet();
       this._overwriteExisting = false;
       this._autofocusOffered = true;
       this._fullWidthOffered = false;
@@ -358,11 +361,15 @@
       return example;
     }
 
+    /** Show the name controls after shared state wrote them. */
     syncNameControls() {
-      this._renderNameExample();
+      this.syncFrameNumbers();
       return this;
     }
 
+    // This feature owns the frame output indexes. Every renumbering is this
+    // method. It replaces an index typed on one card, as the starting index
+    // and the check boxes rule the numbering (user direction, 2026-10-30).
     _renumberFrames() {
       if (!this._controls.startingIndex) return [];
       const start = Math.max(0, Math.trunc(Number(this._controls.startingIndex?.value) || 0));
@@ -374,6 +381,8 @@
         if (item.scanIndex !== next) changed = true;
         item.scanIndex = next;
       });
+      this._numberedStart = start;
+      this._numberedFrames = new WeakSet(frames);
       this._renderNameExample();
       if (!changed) return frames;
       this._scheduleState();
@@ -384,6 +393,26 @@
     /** Renumber the strip after a frame is checked or unchecked. */
     renumberFrames() {
       return this._renumberFrames();
+    }
+
+    /**
+     * Renumber after a change made outside the sidebar: shared state from the
+     * server or another page set the starting index, or the frame list holds
+     * a frame this page has not numbered (a new strip, a reloaded page whose
+     * frames are all checked again, a frame that a scanner job added). With
+     * neither change, every frame keeps its index, so an index typed on one
+     * card stays until the next renumbering. (User report, 2026-11-10: the
+     * sidebar index changed and the frame cards kept the old indexes.)
+     */
+    syncFrameNumbers() {
+      if (!this._controls.startingIndex) return [];
+      const start = Math.max(0, Math.trunc(Number(this._controls.startingIndex.value) || 0));
+      const frames = this._frames.list();
+      if (start !== this._numberedStart || frames.some(item => !this._numberedFrames.has(item))) {
+        return this._renumberFrames();
+      }
+      this._renderNameExample();
+      return frames;
     }
 
     async refreshNameSuggestion() {
