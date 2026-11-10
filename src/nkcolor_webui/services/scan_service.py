@@ -63,6 +63,17 @@ from nkcolor_webui.work_queue import PriorityWorkQueue, WorkContext, WorkPriorit
 _ACTIVE_JOB_STATES = frozenset(("queued", "starting", "scanning", "processing", "cancelling"))
 DEFAULT_SCAN_QUARTER_TURNS = 3
 FRAME_PLACEMENT_FILE = "nkcolor-frame-placement.json"
+#: nkscan writes its first line before it opens the scanner. A process that
+#: has written nothing this long after a cancel has not touched the scanner,
+#: so the cancel ends it (user report, 2026-11-10: nkscan.exe stopped at
+#: start with Windows error 0xc0000142 and the job stayed "cancelling").
+UNSTARTED_CANCEL_GRACE = 5.0
+#: Windows error mode for nkscan: no critical-error, crash or missing-file
+#: dialog. A child inherits it, so a failed start ends at once instead of
+#: waiting for someone to click OK.
+_SEM_FAILCRITICALERRORS = 0x0001
+_SEM_NOGPFAULTERRORBOX = 0x0002
+_SEM_NOOPENFILEERRORBOX = 0x8000
 
 
 LOGGER = logging.getLogger("nkcolor.webui")
@@ -114,6 +125,41 @@ def _nkscan_creation_flags(platform: Optional[str] = None) -> int:
     if selected != "nt":
         return 0
     return int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+
+
+def _quiet_windows_error_dialogs(platform: Optional[str] = None) -> bool:
+    """Turn off Windows error dialogs for this process and the nkscan it starts.
+
+    True when the error mode was set. A dialog held nkscan.exe at start with
+    error 0xc0000142 until the user clicked OK (2026-11-10).
+    """
+    selected = os.name if platform is None else str(platform)
+    if selected != "nt":
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetErrorMode(
+            _SEM_FAILCRITICALERRORS | _SEM_NOGPFAULTERRORBOX | _SEM_NOOPENFILEERRORBOX
+        )
+    except (AttributeError, OSError) as error:
+        LOGGER.warning("scanner lifecycle: could not turn off Windows error dialogs: %s", error)
+        return False
+    return True
+
+
+def _start_nkscan(command: List[str], environment: Dict[str, str]) -> subprocess.Popen:
+    """Start nkscan with its output on one pipe and no Windows error dialog."""
+    _quiet_windows_error_dialogs()
+    return subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=environment,
+        creationflags=_nkscan_creation_flags(),
+    )
 
 
 def _log_nkscan_process_start(
@@ -646,22 +692,14 @@ class ScanService:
         environment["NKSCAN_PROGRESS_LINES"] = "1"
         environment["RUST_LOG"] = "nkscan=info,nusb=warn"
         with (root / "nkscan.log").open("w") as log:
-            process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env=environment,
-                creationflags=_nkscan_creation_flags(),
-            )
+            process = _start_nkscan(command, environment)
             started = _log_nkscan_process_start(process, purpose, command)
             tail = deque(maxlen=20)
-            with self._job.lock:
-                self._job.process = process
+            self._job.attach(process)
             if self._job.cancellation_requested:
-                _request_nkscan_cancel(process)
+                self._job.request_stop(process)
             assert process.stdout is not None
-            for line in process.stdout:
+            for line in self._job.lines(process):
                 log.write(line)
                 tail.append(line)
                 self._job._append(line)
@@ -761,22 +799,14 @@ class ScanService:
         environment["NKSCAN_PROGRESS_LINES"] = "1"
         environment["RUST_LOG"] = "nkscan=info,nusb=warn"
         with log_path.open("w") as log:
-            process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env=environment,
-                creationflags=_nkscan_creation_flags(),
-            )
+            process = _start_nkscan(command, environment)
             started = _log_nkscan_process_start(process, "preview", command)
             tail = deque(maxlen=20)
-            with self._job.lock:
-                self._job.process = process
+            self._job.attach(process)
             if self._job.cancellation_requested:
-                _request_nkscan_cancel(process)
+                self._job.request_stop(process)
             assert process.stdout is not None
-            for line in process.stdout:
+            for line in self._job.lines(process):
                 log.write(line)
                 log.flush()
                 tail.append(line)
@@ -1186,6 +1216,9 @@ class ScanJob:
         self.work_queue = work_queue
         self.lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
+        # Whether the running nkscan has written a line: it writes one before
+        # it opens the scanner
+        self.process_spoke = False
         self.state: Dict[str, object] = {"state": "idle", "log": []}
         self.progress_estimates: Dict[object, Dict[str, object]] = {}
         self._publication_lock = threading.Lock()
@@ -1199,6 +1232,52 @@ class ScanJob:
     @property
     def cancellation_requested(self) -> bool:
         return self._cancel_requested.is_set()
+
+    def attach(self, process: subprocess.Popen) -> None:
+        """Make ``process`` the running nkscan; it has written nothing yet."""
+        with self.lock:
+            self.process = process
+            self.process_spoke = False
+
+    def lines(self, process: subprocess.Popen):
+        """nkscan's output lines. The first one shows it has started."""
+        assert process.stdout is not None
+        for line in process.stdout:
+            with self.lock:
+                if self.process is process:
+                    self.process_spoke = True
+            yield line
+
+    def _end_if_never_started(self, process: subprocess.Popen, grace: Optional[float] = None) -> bool:
+        """After a cancel, end an nkscan that has written nothing.
+
+        nkscan writes its first line before it opens the scanner, so a silent
+        process has not touched it. One that has written anything stops at
+        its own next safe point: ending it during a stage move grinds the
+        mechanism (nkscan ``cancel.rs``). True when it was ended.
+        """
+        grace = UNSTARTED_CANCEL_GRACE if grace is None else grace
+        try:
+            process.wait(timeout=grace)
+            return False
+        except subprocess.TimeoutExpired:
+            pass
+        with self.lock:
+            if self.process is not process or self.process_spoke:
+                return False
+        LOGGER.warning(
+            "scanner lifecycle: nkscan pid=%s wrote nothing %.0fs after the cancel request; ending it",
+            getattr(process, "pid", "?"), grace,
+        )
+        self._append(
+            "nkscan did not start, so it was stopped. It had not opened the scanner."
+        )
+        try:
+            process.kill()
+        except OSError as error:
+            LOGGER.warning("scanner lifecycle: could not end nkscan pid=%s: %s", process.pid, error)
+            return False
+        return True
 
     def status(self, include_log: bool = True) -> Dict[str, object]:
         with self.lock:
@@ -1934,23 +2013,15 @@ class ScanJob:
                     environment = dict(os.environ)
                     environment["NKSCAN_PROGRESS_LINES"] = "1"
                     environment["RUST_LOG"] = "nkscan=info,nusb=warn"
-                    process = subprocess.Popen(
-                        command,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        env=environment,
-                        creationflags=_nkscan_creation_flags(),
-                    )
+                    process = _start_nkscan(command, environment)
                     started = _log_nkscan_process_start(process, "scan", command)
                     tail = deque(maxlen=20)
-                    with self.lock:
-                        self.process = process
+                    self.attach(process)
                     if self.cancellation_requested:
-                        _request_nkscan_cancel(process)
+                        self.request_stop(process)
                     assert process.stdout is not None
                     futures = []
-                    for line in process.stdout:
+                    for line in self.lines(process):
                         log.write(line)
                         log.flush()
                         tail.append(line)
@@ -2053,8 +2124,19 @@ class ScanJob:
                             "eta_seconds": None,
                         })
         self._append("Stopping nkscan at the next safe point.")
-        if process is not None and not _request_nkscan_cancel(process):
+        if process is not None and not self.request_stop(process):
             self._append("nkscan had already stopped before the cancel request arrived.")
+
+    def request_stop(self, process: subprocess.Popen) -> bool:
+        """Ask nkscan to stop at its next safe point, and end it if it never
+        started. False when it had already stopped."""
+        if not _request_nkscan_cancel(process):
+            return False
+        threading.Thread(
+            target=self._end_if_never_started, args=(process,), daemon=True,
+            name="nkcolor-nkscan-cancel",
+        ).start()
+        return True
 
     def _finish_cancelled(self) -> None:
         with self.lock:

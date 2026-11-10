@@ -5,7 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
 import hashlib
 import inspect
+import os
 import signal
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -217,6 +220,12 @@ def test_scan_cancel_waits_for_nkscan_cleanup_and_never_terminates_it(tmp_path):
         def terminate(self):
             raise AssertionError("nkscan must not be terminated")
 
+        def kill(self):
+            raise AssertionError("nkscan must not be killed once it has started")
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("nkscan", timeout)
+
     job = ScanJob(_Cli(), tmp_path)
     process = Process()
     job.state = {
@@ -224,7 +233,9 @@ def test_scan_cancel_waits_for_nkscan_cleanup_and_never_terminates_it(tmp_path):
         "log": [],
         "items": [{"frame": 1, "state": "scanning", "progress": 0.5}],
     }
-    job.process = process
+    job.attach(process)
+    # A scanning nkscan has written its lines
+    job.process_spoke = True
 
     job.cancel()
     stopping = job.status()
@@ -243,6 +254,97 @@ def test_scan_cancel_waits_for_nkscan_cleanup_and_never_terminates_it(tmp_path):
     assert stopped["items"][0]["state"] == "cancelled"
     assert stopped["log"][-1] == "nkscan stopped safely and released the scanner."
     assert ".terminate(" not in inspect.getsource(ScanJob.cancel)
+    # Once nkscan has spoken, the cancel never ends it
+    assert job._end_if_never_started(process, grace=0.01) is False
+
+
+def _silent_nkscan(ready: Path):
+    """A child that ignores the stop request and writes nothing, as nkscan.exe
+    did when Windows stopped it at start (error 0xc0000142, 2026-11-10).
+    It touches ``ready`` once the stop request can no longer end it."""
+    code = (
+        "import pathlib, signal, sys, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "if hasattr(signal, 'SIGBREAK'): signal.signal(signal.SIGBREAK, signal.SIG_IGN)\n"
+        "pathlib.Path(sys.argv[1]).touch()\n"
+        "time.sleep(60)\n"
+    )
+    process = scan_module._start_nkscan([sys.executable, "-c", code, str(ready)], dict(os.environ))
+    deadline = time.monotonic() + 10
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ready.exists()
+    return process
+
+
+def test_cancel_ends_an_nkscan_that_never_started(tmp_path, monkeypatch):
+    """User report (2026-11-10): nkscan.exe never started, the cancel waited
+    for a safe point that never came, and the queue stayed "cancelling"."""
+    monkeypatch.setattr(scan_module, "UNSTARTED_CANCEL_GRACE", 0.3)
+    job = ScanJob(_Cli(), tmp_path)
+    job.state = {"state": "starting", "log": [], "items": [{"frame": 1, "state": "queued"}]}
+    process = _silent_nkscan(tmp_path / 'ready')
+    job.attach(process)
+    started = time.monotonic()
+    job.cancel()
+    code = process.wait(timeout=10)
+    assert code != 0 and time.monotonic() - started < 5
+    assert "nkscan did not start, so it was stopped. It had not opened the scanner." in job.status()["log"]
+    job.close()
+
+
+def test_cancel_leaves_an_nkscan_that_has_spoken_to_reach_its_safe_point(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan_module, "UNSTARTED_CANCEL_GRACE", 0.3)
+    job = ScanJob(_Cli(), tmp_path)
+    code = (
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "print('nkscan started', flush=True)\n"
+        "time.sleep(1.5)\n"
+    )
+    process = scan_module._start_nkscan([sys.executable, "-c", code], dict(os.environ))
+    job.attach(process)
+    assert next(job.lines(process)).strip() == "nkscan started"
+    job.state = {"state": "scanning", "log": [], "items": [{"frame": 1, "state": "scanning"}]}
+    job.cancel()
+    # It ends on its own, with its own exit code
+    assert process.wait(timeout=10) == 0
+    assert not any("did not start" in line for line in job.status()["log"])
+    job.close()
+
+
+def test_a_cancel_before_nkscan_starts_is_watched_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan_module, "UNSTARTED_CANCEL_GRACE", 0.3)
+    job = ScanJob(_Cli(), tmp_path)
+    job.state = {"state": "starting", "log": [], "items": []}
+    job.cancel()
+    process = _silent_nkscan(tmp_path / 'ready')
+    job.attach(process)
+    # The start sites ask a fresh process to stop when a cancel came first
+    assert job.request_stop(process) is True
+    assert process.wait(timeout=10) != 0
+    job.close()
+
+
+def test_nkscan_starts_with_no_windows_error_dialog(monkeypatch):
+    calls = []
+
+    class Kernel32:
+        def SetErrorMode(self, value):
+            calls.append(value)
+            return 0
+
+    class WinDLL:
+        kernel32 = Kernel32()
+
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "windll", WinDLL(), raising=False)
+    assert scan_module._quiet_windows_error_dialogs("nt") is True
+    # Critical errors, crash boxes and missing-file boxes stay off
+    assert calls == [0x8003]
+    assert scan_module._quiet_windows_error_dialogs("posix") is False
+    assert calls == [0x8003]
 
 
 def test_scanner_helpers_have_stable_results(tmp_path):
