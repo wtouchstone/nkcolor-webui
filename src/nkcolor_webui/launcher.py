@@ -18,7 +18,7 @@ import webbrowser
 from pathlib import Path
 from typing import List, Optional
 
-from nkcolor.native_core import get_native_core
+from nkcolor import native_core
 
 from . import perf_trace
 from .app import serve
@@ -203,6 +203,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def report_native_library():
+    """Load the native library, log its state, and return it or None.
+
+    The server runs its image work only in the native library (user
+    direction, 2026-11-11). When the library does not load, the server still
+    starts, so that ``/api/status`` and the log can show the reason, but each
+    image step stops with that reason. The server ignores the test switch
+    for the Python references.
+    """
+    if native_core.disallow_test_reference():
+        LOGGER.error(
+            "The server ignores the environment variable %s. Only tests can use "
+            "the Python references.",
+            native_core.TEST_REFERENCE_ENV,
+        )
+    load = native_core.native_load()
+    if load.core is None:
+        message = native_core.unavailable_message(load)
+        LOGGER.error("%s", message)
+        print(f"Error: {message}", flush=True)
+        return None
+    LOGGER.info(
+        "The native library %s is loaded. Its SHA-256 is %s, and its core version is %s.",
+        load.path,
+        load.sha256,
+        load.core.version,
+    )
+    return load.core
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if not 1 <= args.port <= 65535:
@@ -231,7 +261,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
     with perf_trace.span("startup.native-core"):
-        native = get_native_core()
+        native = report_native_library()
     perf_trace.event(
         "native-core", path=str(getattr(native, "path", "")) or None,
         cpu_threads=getattr(native, "cpu_threads", None),

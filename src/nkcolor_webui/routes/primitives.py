@@ -192,7 +192,12 @@ def authorize_request(token: str, target: str, cookie: str = "") -> bool:
 
 
 def request_error_status(error: Exception) -> HTTPStatus:
-    """Map malformed client data to 400 and unexpected failures to 500."""
+    """Map malformed client data to 400, a missing native library to 503,
+    and other unexpected failures to 500."""
+    from nkcolor.native_core import NativeCoreUnavailable
+
+    if isinstance(error, NativeCoreUnavailable):
+        return HTTPStatus.SERVICE_UNAVAILABLE
     if isinstance(error, (ValueError, TypeError, KeyError, json.JSONDecodeError)):
         return HTTPStatus.BAD_REQUEST
     return HTTPStatus.INTERNAL_SERVER_ERROR

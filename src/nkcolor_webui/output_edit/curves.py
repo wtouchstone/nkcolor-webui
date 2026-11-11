@@ -222,11 +222,12 @@ def evaluate_curve_exact(
 ) -> np.ndarray:
     """Run the curve calculation, including for identity curves.
 
-    The native kernel runs when it is available; else the Python reference.
+    The native kernel runs. The Python reference runs only when a test
+    selects it (``nkcolor.native_core``).
     """
     curve = normalize_curve(points)
     source = np.asarray(values)
-    native = native_kernels()
+    native = native_kernels("curve")
     if native is not None:
         return native.curve_f32(source, curve)
     return _evaluate_curve_python(source, curve)

@@ -142,7 +142,7 @@ def test_python_output_backend_matches_the_python_reference_exactly():
 
 @pytest.mark.parametrize("use_grading", [False, True])
 def test_native_output_kernel_matches_the_python_reference(use_grading):
-    native = native_kernels()
+    native = native_kernels("output_edit")
     if native is None:
         pytest.skip("the native kernels are not built")
     random = np.random.default_rng(20260910 + use_grading)

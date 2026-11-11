@@ -39,7 +39,7 @@ class OutputRenderer:
     def __init__(self, backend=_AUTO_BACKEND, cache_capacity: int = 16):
         if cache_capacity < 0:
             raise ValueError("the output cache capacity must not be negative")
-        self.backend = native_kernels() if backend is _AUTO_BACKEND else backend
+        self._backend = backend
         self.cache_capacity = int(cache_capacity)
         self._cache = OrderedDict()
         self._lock = threading.Lock()
@@ -81,6 +81,18 @@ class OutputRenderer:
                     self._cache.popitem(last=False)
         return prepared
 
+    @property
+    def backend(self):
+        """The output kernels, or None for the Python reference.
+
+        The automatic choice asks for the native kernels on each use, so a
+        missing native library stops the work with its reason
+        (2026-11-11) and does not stop the server from starting.
+        """
+        if self._backend is _AUTO_BACKEND:
+            return native_kernels("output_edit")
+        return self._backend
+
     def apply(
         self,
         image: np.ndarray,
@@ -96,8 +108,8 @@ class OutputRenderer:
         selected = self.prepare(settings) if prepared is None else prepared
         if selected is None:
             output = source
-        elif self.backend is not None:
-            output = self.backend.output_edit(
+        elif (backend := self.backend) is not None:
+            output = backend.output_edit(
                 source, selected.tables, selected.grading_offsets
             )
         else:

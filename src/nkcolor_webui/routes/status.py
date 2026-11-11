@@ -171,8 +171,20 @@ def _status_response(state) -> StatusResponse:
         "project_path": None if state.project is None else str(state.project.root),
         "project_generation": int(state.project_generation),
         "export_formats": export_format_availability(),
+        # The native library state and the implementation of each step
+        # (user direction, 2026-11-11: no silent Python fallback)
+        "native": native_state(),
     }
     return StatusResponse.from_mapping(response)
+
+
+def native_state() -> dict:
+    """The server's native library state and the browser WebAssembly build."""
+    from nkcolor.native_core import native_status
+
+    from nkcolor_webui.prepared_image import browser_native_sha256
+
+    return {**native_status(), "browser_webassembly_sha256": browser_native_sha256()}
 
 
 def get(

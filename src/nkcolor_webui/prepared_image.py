@@ -14,6 +14,7 @@ from typing import Dict, Mapping, Optional
 import numpy as np
 
 from nkcolor.density_bounds import DENSITY_BOUNDS_METHOD
+from nkcolor.native_core import selected_python_reference
 from nkcolor.emulation.io import BitLayout
 
 from .render.dependencies import (
@@ -34,12 +35,89 @@ QUALITIES = ("draft", "display", "editor")
 _BUILD: Optional[str] = None
 
 
+_COMPILED_SUFFIXES = (".so", ".pyd", ".dylib", ".dll")
+BROWSER_NATIVE = Path(__file__).resolve().parent / "static" / "nkcolor-native.wasm"
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _nkscan_extension_files() -> list:
+    """The compiled files of the ``nkscan`` Python extension (Rust), if any.
+
+    The extension removes infrared dust in the render, so its code is part of
+    what renders.
+    """
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("nkscan")
+    except (ImportError, ValueError):
+        return []
+    origin = None if spec is None else spec.origin
+    if not origin or not Path(origin).is_file():
+        return []
+    origin = Path(origin)
+    if origin.suffix in _COMPILED_SUFFIXES:
+        return [origin]
+    return sorted(path for path in origin.parent.iterdir() if path.suffix in _COMPILED_SUFFIXES)
+
+
+def native_build_parts() -> list:
+    """Name and SHA-256 of each native file that renders on the server.
+
+    The nkcolor native library does the image work (user direction,
+    2026-11-11), and the ``nkscan`` extension removes infrared dust. A change
+    in either one must render the saved previews and thumbnails again. The
+    browser WebAssembly is not part of this list: it renders only in the
+    browser, and the server does not save its output.
+    """
+    from nkcolor.native_core import native_load
+
+    load = native_load()
+    parts = [("nkcolor-native", load.sha256 or f"missing: {load.error}")]
+    for path in _nkscan_extension_files():
+        try:
+            parts.append((f"nkscan/{path.name}", _file_digest(path)))
+        except OSError as error:
+            parts.append((f"nkscan/{path.name}", f"unreadable: {error}"))
+    return parts
+
+
+_BROWSER_NATIVE: Dict[tuple, Optional[str]] = {}
+
+
+def browser_native_sha256() -> Optional[str]:
+    """SHA-256 of the browser WebAssembly file, for the status report."""
+    try:
+        stat = BROWSER_NATIVE.stat()
+    except OSError:
+        return None
+    key = (stat.st_size, stat.st_mtime_ns)
+    if key not in _BROWSER_NATIVE:
+        try:
+            _BROWSER_NATIVE.clear()
+            _BROWSER_NATIVE[key] = _file_digest(BROWSER_NATIVE)
+        except OSError:
+            return None
+    return _BROWSER_NATIVE[key]
+
+
 def render_build() -> str:
-    """One hash of the Python code that renders, so a new build renders anew.
+    """One hash of the code that renders, so a new build renders anew.
 
     Stored renders are keyed by their settings. Without the build in the key,
     a new build showed thumbnails that an older one had rendered (user report,
-    2026-10-30).
+    2026-10-30). The hash covers the Python files, a frozen executable, and
+    the native files that render (``native_build_parts``). In the Mac
+    standalone build the native library is a separate file beside the
+    executable, and in the Windows test package the Python files are loose,
+    so the native files must be in the hash on their own (2026-11-11).
     """
     global _BUILD
     if _BUILD is None:
@@ -58,6 +136,8 @@ def render_build() -> str:
                     digest.update(path.read_bytes())
                 except OSError:
                     pass
+        for name, value in native_build_parts():
+            digest.update(f"native:{name}={value}".encode("utf-8"))
         _BUILD = digest.hexdigest()[:16]
     return _BUILD
 
@@ -280,6 +360,11 @@ class PreparedImageStore:
         if payload.get("_roll_conversion") is not None:
             source_data["roll_conversion"] = str(payload["_roll_conversion"])
         source_data["build"] = render_build()
+        # A step that a setting switches to its Python reference renders
+        # other pixels (2026-11-11).
+        python_reference = selected_python_reference()
+        if python_reference:
+            source_data["python_reference"] = list(python_reference)
         source_path = str(source_data.get("path", "prepared-image"))
         revision = json.dumps(source_data, sort_keys=True, separators=(",", ":"))
         source = SourceKey(source_path, revision or "prepared-image", "editor")

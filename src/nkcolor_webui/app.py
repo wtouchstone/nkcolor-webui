@@ -31,6 +31,7 @@ import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
 from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
+from nkcolor import native_core
 from nkcolor.image import rgb16_to_rgb8
 from nkcolor.nikon import (
     EditSettings,
@@ -550,6 +551,14 @@ def sanitize_shared_state(value):
         },
         "experimental": {"precalibration": experimental.get("precalibration") is True},
     }
+    # Steps whose Python reference the user selects. Only a step whose Rust
+    # code is not exact can be selected (user direction, 2026-11-11).
+    python_reference = preferences.get("pythonReference")
+    if isinstance(python_reference, list):
+        selectable = native_core.selectable_steps()
+        chosen = sorted({name for name in python_reference if isinstance(name, str) and name in selectable})
+        if chosen:
+            result["preferences"]["pythonReference"] = chosen
     if schema < 6:
         result["scanner"].update({
             "film": "negative",
@@ -1197,7 +1206,7 @@ class EditorPreviewCache:
                 metadata["render_ms"] += base_metadata["render_ms"]
                 metadata["final_exposures"] = base_metadata["final_exposures"]
             else:
-                image = ((base.astype(np.uint32) + 128) // 257).astype(np.uint8)
+                image = rgb16_to_rgb8(base)
                 metadata = dict(base_metadata)
             result = (encode_jpeg(image), metadata)
             return _CachedStageValue(result, _stage_value_size(result))
@@ -1237,7 +1246,7 @@ class RawPreviewCache:
                         interpolation=cv2.INTER_AREA,
                     )
                 source = raw
-            shown = ((source.astype(np.uint32) + 128) // 257).astype(np.uint8)
+            shown = rgb16_to_rgb8(source)
             value = encode_jpeg(shown)
             return _CachedStageValue(value, len(value))
 
@@ -1744,6 +1753,9 @@ class State:
             merge_shared_changes,
             server_id=server_id,
         )
+        # The setting that selects the Python reference for a step whose Rust
+        # code is not exact (user direction, 2026-11-11)
+        native_core.set_python_reference_selector(self.python_reference_steps)
         self.debug_lock = threading.Lock()
         self.debug_path = self.library / "debug.log"
         self.crash_log_path = default_log_path()
@@ -2478,6 +2490,15 @@ class State:
 
     def _prepared_store_for(self, item: Dict[str, object]):
         return PreparedImageStore(Path(item["metadata"]) / "nkcolor"), "cache"
+
+    def python_reference_steps(self) -> tuple:
+        """The steps that the Python reference preference selects.
+
+        ``nkcolor.native_core`` uses only the names of steps whose Rust code
+        does not match the Python reference bit for bit.
+        """
+        value = self.shared_state_service.value("preferences", "pythonReference", default=())
+        return tuple(str(name) for name in value) if isinstance(value, (list, tuple)) else ()
 
     def precalibration_enabled(self) -> bool:
         """Whether the experimental pre-calibration preference is on."""
@@ -4849,7 +4870,7 @@ class State:
         settings.enhancement.require_implemented()
         if settings.cms:
             rendered = editor.nikon_renderer.apply_cms(rendered)
-        rgb = ((rendered.astype(np.uint32) + 128) // 257).astype(np.uint8)
+        rgb = rgb16_to_rgb8(rendered)
         rgba = np.empty((*rgb.shape[:2], 4), dtype=np.uint8)
         rgba[..., :3] = rgb
         rgba[..., 3] = 255

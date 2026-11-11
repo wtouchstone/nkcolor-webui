@@ -168,7 +168,7 @@ class FileEditSession:
             raise ValueError("this packed TIFF has no infrared channel")
         if self.process == "positive":
             return source
-        native = get_native_core()
+        native = get_native_core("emulation_default")
         if native is not None and self._is_identity(settings):
             height, width = source.shape[:2]
             if NIKON_INSET is None:

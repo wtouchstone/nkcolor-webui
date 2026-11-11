@@ -1,11 +1,11 @@
-"""Optional native kernels for the output-edit stage.
+"""Native kernels for the output-edit stage.
 
-The output-edit stage runs in Python and numpy alone. Two numeric kernels can
-run faster in native code: ``curve_f32`` (the monotone curve) and
+Two numeric kernels of the output-edit stage run in native code: ``curve_f32`` (the monotone curve) and
 ``output_edit`` (three 16-bit tables plus grading offsets). Today these
 kernels are in the native library that is built with nkcolor. This file is
 the only place that reaches for them. Each kernel has a Python reference in
-this package, and the tests prove that both give the same bytes.
+this package, and the tests prove that both give the same bytes. The shipped
+server always runs the native kernels; the references are for the tests.
 """
 
 from __future__ import annotations
@@ -26,10 +26,13 @@ class OutputKernels(Protocol):
     ) -> np.ndarray: ...
 
 
-def native_kernels() -> Optional[OutputKernels]:
-    """Return the native kernels, or None when the library is not available."""
-    try:
-        from nkcolor.native_core import get_native_core
-    except ImportError:
-        return None
-    return get_native_core()
+def native_kernels(step: str) -> Optional[OutputKernels]:
+    """Return the native kernels for ``step`` ("curve" or "output_edit").
+
+    None means that a test selects the Python reference. When the native
+    library did not load, this raises ``NativeCoreUnavailable``
+    (2026-11-11: the server does not change to Python without a word).
+    """
+    from nkcolor.native_core import get_native_core
+
+    return get_native_core(step)

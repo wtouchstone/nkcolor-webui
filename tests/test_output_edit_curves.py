@@ -23,6 +23,7 @@ from nkcolor_webui.output_edit.curves import (
     normalize_curve,
     normalize_hue_curve,
 )
+from nkcolor_webui.output_edit.curves import _evaluate_curve_python
 from nkcolor_webui.output_edit.native import native_kernels
 
 
@@ -46,11 +47,12 @@ def test_output_curve_python_path_matches_the_nkcolor_python_path():
 def test_output_curve_exact_path_uses_the_native_kernel_when_available():
     values = np.random.default_rng(20260912).random((37, 41, 3), dtype=np.float32)
     points = ((0.0, 0.0), (0.37, 0.37), (0.8, 0.8), (1.0, 1.0))
-    native = native_kernels()
+    native = native_kernels("curve")
     expected = (
         native.curve_f32(values, points)
         if native is not None
-        else evaluate_curve_python(values, points)
+        # The Python reference of the exact path also evaluates an identity curve
+        else _evaluate_curve_python(values, points)
     )
     assert np.array_equal(evaluate_curve_exact(values, points), expected)
 

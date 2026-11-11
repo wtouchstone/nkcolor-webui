@@ -153,7 +153,7 @@ def test_straight_added_output_curve_points_are_an_exact_noop():
 
 
 def test_output_renderer_native_backend_matches_the_python_backend():
-    native = native_kernels()
+    native = native_kernels("output_edit")
     if native is None:
         pytest.skip("the native core library is not built")
     settings = OutputSettings.from_mapping(COMBINED_OUTPUT)
