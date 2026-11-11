@@ -352,6 +352,8 @@
         infrared_dust: original ? 'off' : this.state.infrared_dust,
         inversion_balance: original ? null : (this.state.inversion_balance ?? null),
         ls5000_black: original ? null : this._ls5000BlackPayload(),
+        // The color fringe correction (Lens correction tab) only when it is on.
+        ...(original || this.state.fringe_correction !== true ? {} : {fringe_correction: true}),
         preview_resolution: this.features.preview.viewSnapshot().resolution || 'fast',
         edit_preview_pixels: preferences.editPreviewPixels,
         quality,

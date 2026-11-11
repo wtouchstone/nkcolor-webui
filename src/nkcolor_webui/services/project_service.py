@@ -32,7 +32,13 @@ _API_FIELDS = (
     "cache_ready",
     "cache_error",
     "thumbnail_version",
+    # The colour fringe measurement (Edit, Lens correction, 2026-11-11)
+    "fringe_state",
+    "fringe_version",
 )
+
+# Sent only once set, so items without them keep their earlier shape.
+_OPTIONAL_API_FIELDS = frozenset(("fringe_state", "fringe_version"))
 
 _UPDATABLE_FIELDS = frozenset(
     (
@@ -41,6 +47,8 @@ _UPDATABLE_FIELDS = frozenset(
         "density_bounds",
         "frame_offset",
         "frame_rotation",
+        "fringe_state",
+        "fringe_version",
         "nikon_available",
         "prepared",
         "process",
@@ -296,7 +304,7 @@ class ProjectService:
                 source = {
                     name: item.get(name)
                     for name in _API_FIELDS
-                    if name != "active"
+                    if name != "active" and (name not in _OPTIONAL_API_FIELDS or name in item)
                 }
                 source["active"] = item["id"] == selected_id
                 source["nikon_available"] = bool(item.get("nikon_available"))

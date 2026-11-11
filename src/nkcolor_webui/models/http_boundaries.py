@@ -50,6 +50,7 @@ STATIC_ASSETS = (
     "features/banding.js",
     "features/edit-hsl.js",
     "features/edit-quick-tones.js",
+    "features/edit-lens-correction.js",
     "features/roll-analysis.js",
     "features/test-chart-identifier.js",
     "features/precalibration.js",

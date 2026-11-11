@@ -47,7 +47,7 @@ const clientBuild='2026-09-14-client-processing-3';
 const defaultScanQuarterTurns=apiModels.DEFAULT_SCAN_QUARTER_TURNS;
 const identity=()=>[[0,0],[1,1]];
 const hueIdentity=()=>[];
-const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:false,inversion_balance:{nikon:true},banding_correction:preferences?.defaults?.bandingCorrection!==false,ls5000_black:{clip:preferences?.defaults?.ls5000BlackClip===true,channel_mix:preferences?.defaults?.ls5000ChannelMix===true},enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:true,autocrop_buffer:0,debug_crop:false}});
+const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:false,inversion_balance:{nikon:true},banding_correction:preferences?.defaults?.bandingCorrection!==false,fringe_correction:false,ls5000_black:{clip:preferences?.defaults?.ls5000BlackClip===true,channel_mix:preferences?.defaults?.ls5000ChannelMix===true},enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:true,autocrop_buffer:0,debug_crop:false}});
 const sharedStateSchema=apiModels.SHARED_STATE_SCHEMA;
 let preferences=JSON.parse(JSON.stringify(preferenceDefaults));
 const scannerDefaults={device:'',scanFolder:'',namePrefix:'Scan (',startingIndex:'1',nameDigits:'3',nameSuffix:')',film:'negative',format:'',dpi:'4000',previewDpi:'500',overscan:'0',fullWidth:false,samples:'1',superfine:false,irDustRemoval:'during_scan',dustQuality:'normal',whiteBalance:'default',lockAe:false,meter:true,nikonMeter:true,focusMode:'default',focusX:'0.5',focusY:'0.5',focusPosition:'0',forceAutofocus:false,exposureR:'',exposureG:'',exposureB:'',lockPipeline:true,saveThumbnail:false,ejectAfterScan:false};
@@ -65,6 +65,7 @@ let editWorkspace=null;
 let editPreviewFeature=null;
 let editRenderFeature=null;
 let editColorFeature=null;
+let lensCorrectionFeature=null;
 let editGeometryFeature=null;
 let editPixelsFeature=null;
 let editViewportFeature=null;
@@ -165,7 +166,7 @@ async function observeSessionEnvelope(envelope){
   if(project&&Array.isArray(envelope.library)){const encoded=JSON.stringify(envelope.library);if(encoded!==lastSharedLibrary){lastSharedLibrary=encoded;libraryItems=envelope.library;libraryChanged=true}}
   let jobChanged=false;
   if(envelope.job){const encoded=JSON.stringify(envelope.job);if(encoded!==lastSharedJob){lastSharedJob=encoded;syncJob(envelope.job);jobChanged=true}}
-  if(libraryChanged){projectFeature?.setProject(currentProjectPath,libraryItems);workspaceState.setProject({path:currentProjectPath,library:libraryItems});editWorkspace?.update({libraryItems},{render:false})}if(libraryChanged&&!jobChanged)renderFrameLists();
+  if(libraryChanged){lensCorrectionFeature?.observeLibrary(libraryItems,activeCapture());projectFeature?.setProject(currentProjectPath,libraryItems);workspaceState.setProject({path:currentProjectPath,library:libraryItems});editWorkspace?.update({libraryItems},{render:false})}if(libraryChanged&&!jobChanged)renderFrameLists();
   const selection=editSelectionSnapshot();
   // Follow only a selection newer than every one this page has seen. An
   // answer that left the server before this page's own selection names the
@@ -514,8 +515,10 @@ editColorFeature=new EditColorFeature({
   lifecycle:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,queueLive:()=>editPixelsFeature.queueLive(),loadSettledPreview:loadSettledEditorPreview,queueHistograms:()=>editPixelsFeature.queueHistograms(),markNikonRebuild:()=>editWorkspace?.markNikonRebuild(),reload:()=>location.reload()},
   exact:{available:()=>editWorkspace?.exactNikonAvailable||false},
   inversion:{requestNikonBalance:async()=>(await api('/api/builder',apiModels.serializeBuilderViewRequest({...editWorkspace.payload('display'),inversion_balance:null,channel:0}))).nikon_balance,setBanding:async enabled=>{const id=activeCapture();if(!id)return false;await api('/api/edit/banding',{capture_id:id,enabled:Boolean(enabled)});precalibrationClientRenderer?.clearSources('banding correction changed');editPixelsFeature?.invalidateBase();return true}},
-  callbacks:{synced:()=>hslFeature.sync()},
+  callbacks:{synced:()=>{hslFeature.sync();lensCorrectionFeature?.sync()}},
 }).bind();
+// The Edit tab "Lens correction" (color fringe correction) lives in features/edit-lens-correction.js.
+lensCorrectionFeature=new NkcolorEditLensCorrection.LensCorrectionFeature({state,elements:{checkbox:$('fringeCorrection'),status:$('fringeCorrectionStatus')},services:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,invalidateBase:()=>editPixelsFeature?.invalidateBase(),clearClientSources:reason=>precalibrationClientRenderer?.clearSources(reason),loadSettledPreview:loadSettledEditorPreview,activeItem:()=>libraryItems.find(entry=>entry.id===activeCapture())}}).bind();
 
 function committedGeometry(key){return editWorkspace?.committedGeometry(key)||savedEditState.geometry(key)}
 async function commitGeometryChanges(options){return editWorkspace?.commitGeometryChanges(options)}

@@ -52,6 +52,7 @@ from nkcolor.banding import CcdGeometry
 
 from .autocrop import CropRecord, expanded_rotation_geometry, inset_bounds, rotate_bounds
 from .file_editor import FileEditSession
+from . import lens_correction
 from .image_primitives import display_negative, encode_jpeg
 from .output_edit import OutputSettings, default_output_renderer, lch_is_identity
 from .output_edit.hsl import HSL_COLORS
@@ -131,12 +132,14 @@ from .render import (
     DeeKey,
     DragKey,
     EncodeKey,
+    FringeKey,
     GeometryKey,
     InversionKey,
     OutputKey,
     PrecalibrationKey,
     SourceKey,
     StageCache,
+    after_cms,
 )
 from .runtime_logging import default_log_path
 from . import perf_trace
@@ -812,6 +815,11 @@ def render_export_pixels(
     if profile is not None:
         profile.add("base_render", (time.perf_counter() - stage_started) * 1000.0)
         profile.merge("base_", metadata.get("timings_ms", {}))
+    if payload.get(lens_correction.TOKEN):
+        stage_started = time.perf_counter()
+        base = lens_correction.apply_to(editor, base, payload)
+        if profile is not None:
+            profile.add("fringe_correction", (time.perf_counter() - stage_started) * 1000.0)
     stage_started = time.perf_counter()
     output_settings = OutputSettings.from_edit(payload)
     renderer = default_output_renderer()
@@ -874,6 +882,7 @@ def render_preview_with_output(
         quality=quality,
         recovery_bounds=recovery_bounds,
     )
+    base = lens_correction.apply_to(editor, base, payload)
     image = rgb16_to_rgb8(default_output_renderer().apply(base, OutputSettings.from_edit(payload)))
     metadata["shape"] = list(image.shape)
     return image, metadata
@@ -949,7 +958,7 @@ def _render_keys(editor, payload, quality: str, apply_output: bool):
     inversion = InversionKey.from_payload(precalibration, payload)
     drag = DragKey.from_payload(inversion, payload)
     dee = DeeKey.from_payload(drag, payload)
-    cms = CmsKey.from_payload(dee, payload)
+    cms = after_cms(CmsKey.from_payload(dee, payload), payload)
     output = OutputKey.from_payload(cms, payload, apply_output=apply_output)
     return source, precalibration, cms, output
 
@@ -1018,6 +1027,7 @@ class EditorPreviewCache:
         self.drag_results = StageCache(80 * 1024 * 1024)
         self.dee_results = StageCache(80 * 1024 * 1024)
         self.cms_results = StageCache(80 * 1024 * 1024)
+        self.fringe_results = StageCache(80 * 1024 * 1024)
 
     def cache_keys(self, payload: Dict[str, object], apply_output: bool):
         settings = EditSettings.from_mapping(payload)
@@ -1078,6 +1088,9 @@ class EditorPreviewCache:
         if settings.ls5000_black != ls5000_black.OFF:
             # Only an active LS-5000 black setting adds the key, as above.
             settings_payload["ls5000_black"] = settings.ls5000_black
+        if payload.get(lens_correction.TOKEN):
+            # Only a ready colour fringe measurement adds the key, as above.
+            settings_payload[lens_correction.TOKEN] = str(payload[lens_correction.TOKEN])
         if output_settings.hsl.any():
             # Only set HSL values add the key, so older payloads stay the same.
             settings_payload["output"]["hsl"] = {
@@ -1097,13 +1110,15 @@ class EditorPreviewCache:
         inversion_key = InversionKey.from_payload(precalibration, settings_payload)
         drag_key = DragKey.from_payload(inversion_key, settings_payload)
         dee_key = DeeKey.from_payload(drag_key, settings_payload)
-        cms_key = CmsKey.from_payload(dee_key, settings_payload)
+        # The picture before the output edits: CMS, then the colour fringe
+        # correction when it is on.
+        base_key = after_cms(CmsKey.from_payload(dee_key, settings_payload), settings_payload)
         output = OutputKey.from_payload(
-            cms_key, settings_payload, apply_output=apply_output
+            base_key, settings_payload, apply_output=apply_output
         )
         geometry = GeometryKey.from_payload(output, {})
         key = EncodeKey.from_options(geometry, format="jpeg", options={"quality": 90})
-        return settings_payload, inversion_key, drag_key, dee_key, cms_key, key
+        return settings_payload, inversion_key, drag_key, dee_key, base_key, key
 
     def prime(
         self,
@@ -1128,9 +1143,10 @@ class EditorPreviewCache:
         return self.values.get(key) is not None
 
     def get(self, payload: Dict[str, object], apply_output: bool):
-        settings_payload, inversion_key, drag_key, dee_key, cms_key, key = self.cache_keys(
+        settings_payload, inversion_key, drag_key, dee_key, base_key, key = self.cache_keys(
             payload, apply_output
         )
+        cms_key = base_key.cms if isinstance(base_key, FringeKey) else base_key
         settings = EditSettings.from_mapping(settings_payload)
 
         def build_inversion():
@@ -1199,8 +1215,22 @@ class EditorPreviewCache:
             result = (image, metadata)
             return _CachedStageValue(result, _stage_value_size(result))
 
+        def build_fringe():
+            image, metadata = self.cms_results.get_or_create(cms_key, build_cms).value
+            started = time.perf_counter()
+            image = lens_correction.apply_to(self.editor, image, settings_payload)
+            metadata = dict(metadata)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            metadata["fringe_ms"] = elapsed
+            metadata["render_ms"] += elapsed
+            result = (image, metadata)
+            return _CachedStageValue(result, _stage_value_size(result))
+
         def build_output():
-            base, base_metadata = self.cms_results.get_or_create(cms_key, build_cms).value
+            if isinstance(base_key, FringeKey):
+                base, base_metadata = self.fringe_results.get_or_create(base_key, build_fringe).value
+            else:
+                base, base_metadata = self.cms_results.get_or_create(cms_key, build_cms).value
             if apply_output:
                 image, metadata = render_output_preview(base, settings_payload)
                 metadata["render_ms"] += base_metadata["render_ms"]
@@ -1266,7 +1296,7 @@ class FullBaseCache:
         self.editor = editor
         self.detected_crop = detected_crop
         self.progress = progress
-        self.stages = StageSlotGroup("inversion", "enhancement", "cms")
+        self.stages = StageSlotGroup("inversion", "enhancement", "cms", "fringe")
 
     def _keys(self, payload: Dict[str, object]):
         source = _source_key(self.editor, "full")
@@ -1276,13 +1306,33 @@ class FullBaseCache:
         dee = DeeKey.from_payload(drag, payload)
         return inversion, dee, CmsKey.from_payload(dee, payload)
 
+    def get(self, payload: Dict[str, object]):
+        """The full-size picture before the output edits: CMS, then the
+        colour fringe correction when the payload carries a measurement."""
+        base_key = after_cms(self._keys(payload)[2], payload)
+        if not isinstance(base_key, FringeKey):
+            return self._cms(payload)
+        self.stages.activate()
+
+        def build_fringe():
+            image, _jpeg, metadata = self._cms(payload)
+            started = time.perf_counter()
+            image = lens_correction.apply_to(self.editor, image, payload)
+            metadata = dict(metadata)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            metadata["render_ms"] = metadata.get("render_ms", 0.0) + elapsed
+            metadata["timings_ms"] = {**metadata.get("timings_ms", {}), "fringe_correction": elapsed}
+            return image, encode_jpeg(rgb16_to_rgb8(image)), metadata
+
+        return self.stages["fringe"].get_or_create(base_key, build_fringe)
+
     def _staged(self) -> bool:
         return all(
             callable(getattr(self.editor, name, None))
             for name in ("render_full_inversion", "apply_full_enhancements", "apply_full_cms")
         )
 
-    def get(self, payload: Dict[str, object]):
+    def _cms(self, payload: Dict[str, object]):
         inversion_key, enhancement_key, cms_key = self._keys(payload)
         settings = EditSettings.from_mapping(payload)
         self.stages.activate()
@@ -1785,6 +1835,11 @@ class State:
         # Whether each capture was read multi-line, by (capture id, path).
         self._banding_applicable: Dict[tuple, bool] = {}
         self.banding_records = BandingRecordService(self.library / "banding-records")
+        # The colour fringe correction: one measurement per frame, made in
+        # the background (Edit, Lens correction, 2026-11-11).
+        self.fringe_service = lens_correction.FringeService(
+            self.work_queue, self._fringe_picture, self._fringe_changed
+        )
         self.roll_negative_service = RollNegativeService()
         self.roll_analysis_service = RollAnalysisService()
         self.chart_mark_service = ChartMarkService()
@@ -3754,6 +3809,11 @@ class State:
             _resolve_ls5000_black(payload, self.shared_state_service.snapshot().state)
             if not editor.cms_supported:
                 payload["cms"] = False
+            # The export follows the frame's colour fringe setting. A frame
+            # never measured is measured now.
+            payload = self.resolve_fringe(
+                payload, capture_id, schedule=False, wait=True, scan_hash=str(scan_hash)
+            )
             output = render_export_pixels(
                 editor,
                 payload,
@@ -4041,6 +4101,132 @@ class State:
             return banding_frame.apply(rgb, measured)
 
         return transform
+
+    def _fringe_frame(
+        self, capture_id: Optional[str], scan_hash: Optional[str] = None
+    ) -> Optional[lens_correction.FringeFrame]:
+        if not capture_id:
+            return None
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or item.get("process") == "unreadable":
+                return None
+            item = dict(item)
+        scan_hash = str(scan_hash or item.get("scan_hash") or "")
+        if not scan_hash:
+            return None
+        return lens_correction.FringeFrame(
+            capture_id=capture_id,
+            name=str(item.get("name", capture_id)),
+            scan_hash=scan_hash,
+            cache_path=Path(item["metadata"]) / "nkcolor" / lens_correction.CACHE_NAME,
+        )
+
+    def _fringe_render_key(self, frame: lens_correction.FringeFrame, payload: Mapping[str, object]) -> str:
+        """The settings that change the picture the colour fringe measurement
+        reads: every stage up to CMS, the banding correction and the roll's
+        film conversion, for this scan."""
+        with self.capture_lock:
+            item = dict(self.captures.get(frame.capture_id) or {})
+        banding = bool(item.get("nikon_available")) and self._banding_enabled(frame.capture_id) \
+            and self._banding_applies(frame.capture_id)
+        source = SourceKey(frame.capture_id, f"{frame.scan_hash}:{'banding' if banding else 'raw'}", "full")
+        precalibration = PrecalibrationKey.from_payload(source, payload)
+        inversion = InversionKey.from_payload(precalibration, payload)
+        dee = DeeKey.from_payload(DragKey.from_payload(inversion, payload), payload)
+        cms = CmsKey.from_payload(dee, payload)
+        conversion = self._roll_conversion_for_item(item) if item else None
+        fingerprint = "off" if conversion is None else conversion.fingerprint()
+        return hashlib.sha256(repr((cms, fingerprint)).encode()).hexdigest()[:24]
+
+    def resolve_fringe(
+        self,
+        payload: Mapping[str, object],
+        capture_id: Optional[str],
+        *,
+        schedule: bool = True,
+        wait: bool = False,
+        scan_hash: Optional[str] = None,
+    ) -> Dict[str, object]:
+        """``payload`` with the colour fringe measurement it renders with.
+
+        Only the server sets the measurement token. A frame with the
+        correction on gets its measurement for these settings, or its last
+        one while a new one runs; a frame never measured renders without the
+        correction until its measurement is ready (``schedule``), or is
+        measured now (``wait``, export).
+        """
+        result = dict(payload)
+        result.pop(lens_correction.TOKEN, None)
+        if not lens_correction.requested(result):
+            return result
+        frame = self._fringe_frame(capture_id, scan_hash)
+        if frame is None:
+            return result
+        try:
+            key = self._fringe_render_key(frame, result)
+        except (TypeError, ValueError) as error:
+            LOGGER.warning("The colour fringe settings of %s are not valid: %s", capture_id, error)
+            return result
+        token = self.fringe_service.token(frame, key, result, schedule=schedule, wait=wait)
+        if token:
+            result[lens_correction.TOKEN] = token
+        return result
+
+    def _fringe_picture(self, capture_id: str, payload: Dict[str, object]):
+        """The frame's full-size picture after CMS, for the colour fringe
+        measurement, from a session of its own so the open image keeps its
+        session, and its pixels per 4000 dpi pixel."""
+        with self.capture_lock:
+            source_item = self.captures.get(capture_id)
+            if source_item is None or source_item.get("hidden"):
+                raise ValueError("the image is no longer available")
+            item = dict(source_item)
+        image_path = Path(item["image"])
+        capture_path = Path(item["path"])
+        if item.get("nikon_available"):
+            banding = (
+                self._banding_transform(item, capture_path)
+                if self._banding_enabled(capture_id)
+                else None
+            )
+            editor = NikonEditSession(
+                capture_path,
+                cache_root=self._packed_cache_root(capture_path),
+                roll_conversion=self._roll_conversion_for_item(item),
+                raw_transform=banding,
+                source_revision=BANDING_REVISION if banding is not None else "raw",
+            )
+            scan = editor.bundle.manifest["scan"]
+            scan_hash = editor.bundle.manifest["sha256"][scan["file"]]
+        else:
+            editor = FileEditSession(image_path, str(item["process"]))
+            scan_hash = str(item.get("scan_hash") or file_sha256(image_path))
+        detected = CropRecord(Path(item["metadata"]) / "nkcolor").load_or_detect(
+            image_path, scan_hash, editor.full_source
+        ).bounds
+        settings_payload = dict(payload)
+        if not editor.cms_supported:
+            settings_payload["cms"] = False
+        picture, _metadata = editor.render_full_base(
+            EditSettings.from_mapping(settings_payload),
+            recovery_bounds=recovery_raw_bounds(
+                settings_payload.get("geometry", {}), detected, editor.full_source_shape
+            ),
+        )
+        return picture, lens_correction.picture_px(editor, picture.shape)
+
+    def _fringe_changed(self, capture_id: str, state: str, measured: bool) -> None:
+        """Publish a colour fringe measurement state; a new measurement makes
+        the browser ask for the picture and the thumbnail again."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None:
+                return
+            item["fringe_state"] = state
+            if measured:
+                item["fringe_version"] = int(item.get("fringe_version") or 0) + 1
+                item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
 
     def set_banding_correction(self, capture_id: str, enabled: bool) -> Dict[str, object]:
         """Switch banding correction for one image and reopen it if it is open."""
@@ -4634,6 +4820,9 @@ class State:
             **geometry,
             "debug_crop": False,
         }
+        # The thumbnail uses the frame's last colour fringe measurement; only
+        # the open image starts a new one.
+        payload = self.resolve_fringe(payload, capture_id, schedule=False)
         cache_digest = hashlib.sha256(
             (capture_id + "\0" + json.dumps(payload, sort_keys=True, separators=(",", ":"))).encode()
         ).hexdigest()

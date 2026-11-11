@@ -156,15 +156,34 @@ class CmsKey:
 
 
 @dataclass(frozen=True)
-class OutputKey:
+class FringeKey:
+    """The colour fringe correction after CMS (Edit, Lens correction,
+    2026-11-11): the token of the measurement it applies."""
+
     cms: CmsKey
+    measurement: str
+
+
+def after_cms(cms: CmsKey, payload: Mapping[str, object]):
+    """The key of the picture before the output edits: ``cms`` itself, or a
+    ``FringeKey`` on it when the payload carries a colour fringe measurement.
+    Without one, every key stays as it was before the correction existed."""
+    token = payload.get("_fringe")
+    return FringeKey(cms=cms, measurement=str(token)) if token else cms
+
+
+@dataclass(frozen=True)
+class OutputKey:
+    #: The key of the picture the output edits start from: a ``CmsKey``, or
+    #: a ``FringeKey`` when the colour fringe correction is on.
+    cms: object
     apply_output: bool
     settings: object
 
     @classmethod
     def from_payload(
         cls,
-        cms: CmsKey,
+        cms,
         payload: Mapping[str, object],
         *,
         apply_output: bool,
@@ -251,6 +270,8 @@ __all__ = (
     "DragKey",
     "DeeKey",
     "CmsKey",
+    "FringeKey",
+    "after_cms",
     "OutputKey",
     "GeometryKey",
     "EncodeKey",

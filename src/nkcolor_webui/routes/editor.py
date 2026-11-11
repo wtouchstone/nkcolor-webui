@@ -147,6 +147,13 @@ def post(
         return None
     # With pre-calibration off, no request carries its settings into a render
     data = state.render_payload(dict(request.json))
+    if request.path in ("/api/render", "/api/crop-source.jpg", "/api/edit-base.jpg") and (
+        "fringe_correction" in data or "_fringe" in data
+    ):
+        # The open image renders with its colour fringe measurement when the
+        # correction is on; a missing measurement starts in the background.
+        # Only the server sets the measurement token.
+        data = state.resolve_fringe(data, state.active_capture_id)
     if request.path == "/api/render":
         RenderRequest.from_mapping(data)
         if state.render_cache is None:

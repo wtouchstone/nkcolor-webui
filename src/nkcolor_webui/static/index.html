@@ -161,6 +161,12 @@
           <p class="field-help">Nikon's LS-8000 output is never darker than about 31 of 255. The LS-5000 black clip lets black reach 0. The LS-5000 channel mix also removes the green and blue lift in black. Both change Nikon's output.</p>
         </div>
       </details>
+      <details id="lensCorrectionSection" class="tool-group">
+        <summary>Lens correction</summary>
+        <label id="fringeCorrectionControl" class="toggle"><input id="fringeCorrection" type="checkbox"><span>Color fringe correction</span></label>
+        <p class="field-help">This correction measures red and blue against green in this picture. It corrects only the color fringes that it finds. A picture with aligned colors does not change.</p>
+        <p id="fringeCorrectionStatus" class="field-help hidden"></p>
+      </details>
       <details id="colorSection" class="tool-group" open>
         <summary>Color</summary>
         <details id="nikonEnhancementsSection" class="subtool">
@@ -418,6 +424,7 @@
   <script src="/static/features/edit-color.js"></script>
   <script src="/static/features/edit-hsl.js"></script>
   <script src="/static/features/edit-quick-tones.js"></script>
+  <script src="/static/features/edit-lens-correction.js"></script>
   <script src="/static/features/saved-edit-state.js"></script>
   <script src="/static/features/session-document.js"></script>
   <script src="/static/features/workspace-state.js"></script>

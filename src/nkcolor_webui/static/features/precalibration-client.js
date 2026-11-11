@@ -170,6 +170,8 @@
         // A saved frame edit does not tell the scanner, so any frame with the
         // clip on renders on the server; the clip has no effect off the LS-8000.
         && edit?.ls5000_black?.clip !== true
+        // The browser cannot build the color fringe correction; it renders on the server.
+        && edit?.fringe_correction !== true
         && !this._requiresServer(item)
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
@@ -188,6 +190,8 @@
         && edit?.inversion_balance?.nikon !== false
         // The browser builds Nikon's tables without the LS-5000 black clip.
         && edit?.ls5000_black?.clip !== true
+        // The browser cannot build the color fringe correction; it renders on the server.
+        && edit?.fringe_correction !== true
         && !this._requiresServer(item)
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)
