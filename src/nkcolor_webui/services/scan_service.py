@@ -347,6 +347,7 @@ class ScanService:
         self._state_lock = threading.Lock()
         self._operation_count = 0
         self._media_loaded: Optional[bool] = None
+        self._scanner_models: Dict[str, str] = {}
         self._preview_roots: Set[Path] = set()
         self._preview_ids: Dict[int, str] = {}
         self._scan_ids: Dict[int, str] = {}
@@ -422,11 +423,25 @@ class ScanService:
 
     def scanner_options(self, value: Mapping[str, object]) -> Dict[str, object]:
         options = copy.deepcopy(dict(value))
-        if self._direct.available:
-            caps = self._direct.capabilities(str(options.get("device", "")))
-            options["scanner_model"] = str(
-                caps.get("product") or caps.get("model") or ""
-            )
+        if not self._direct.available:
+            return options
+        device = str(options.get("device", ""))
+        with self._state_lock:
+            busy = self._operation_count > 0
+            known = self._scanner_models.get(device)
+        if known is not None and (
+            busy or str(self.job_status(include_log=False).get("state", "idle")) in _ACTIVE_JOB_STATES
+        ):
+            # A scan queued behind a running one must not open the scanner:
+            # nkscan holds it, and a second session breaks nkscan's command
+            # sequence. The unit cannot change while the job runs.
+            options["scanner_model"] = known
+            return options
+        caps = self._direct.capabilities(device)
+        model = str(caps.get("product") or caps.get("model") or "")
+        with self._state_lock:
+            self._scanner_models[device] = model
+        options["scanner_model"] = model
         return options
 
     def queue_thumbnails(self, options: Dict[str, object]) -> Dict[str, object]:

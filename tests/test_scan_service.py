@@ -488,6 +488,31 @@ def test_direct_devices_capabilities_and_scanner_options_return_copies():
     assert prepared["scanner_model"] == "LS-50 ED"
 
 
+def test_a_scan_queued_during_a_scan_does_not_open_the_scanner():
+    """2026-11-11: a second Scan press opened the scanner while nkscan ran,
+    and the unit answered "command sequence error"."""
+    direct = _Direct()
+    calls = []
+    direct.capabilities = lambda location: calls.append(location) or {"product": "LS-8000 ED"}
+    job = _Job()
+    service = _service(job=job, direct=direct)
+
+    assert service.scanner_options({"device": "usb:1"})["scanner_model"] == "LS-8000 ED"
+    assert calls == ["usb:1"]
+
+    job.value = {"state": "scanning", "log": [], "items": []}
+    assert service.scanner_options({"device": "usb:1"})["scanner_model"] == "LS-8000 ED"
+    assert calls == ["usb:1"]
+
+    with service.operation():
+        assert service.scanner_options({"device": "usb:1"})["scanner_model"] == "LS-8000 ED"
+    assert calls == ["usb:1"]
+
+    job.value = {"state": "idle", "log": [], "items": []}
+    service.scanner_options({"device": "usb:1"})
+    assert calls == ["usb:1", "usb:1"]
+
+
 def test_strip_thumbnail_is_single_flight_and_cached():
     direct = _Direct()
     direct.thumbnail = np.full((8, 12, 3), 20000, dtype=np.uint16)
