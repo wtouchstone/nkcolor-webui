@@ -300,7 +300,7 @@
         <label>Preview DPI<input id="previewDpi" type="number" min="1" value="500"></label>
         <label>Overscan margin (mm)<input id="overscan" type="number" min="0" max="2" step="0.1" value="0"></label>
         <label class="toggle"><input id="fullWidth" type="checkbox"><span>Scan 120 with film border</span></label>
-        <label>Samples<input id="samples" type="number" min="1" max="16" value="1"></label>
+        <label>Samples<select id="samples"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="16">16</option></select></label>
         <label class="toggle"><input id="superfine" type="checkbox"><span>Superfine single-line mode</span></label>
         <div class="row"><button id="bandingDiagnostics" type="button" disabled>Banding diagnostics</button></div>
         <label><span>IR Dust Removal <span class="info-icon" tabindex="0" aria-label="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy." title="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy.">ⓘ</span></span><select id="irDustRemoval"><option value="during_scan">During scan (nkscan)</option><option value="after_scan">After scan (capture separate IR layer)</option><option value="none">None</option></select></label>

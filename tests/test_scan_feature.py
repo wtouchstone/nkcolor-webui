@@ -73,7 +73,7 @@ def browser():
                     label.append(box);
                     return box;
                   })(),
-                  samples: input('number', '1'),
+                  samples: select(['1', '2', '4', '8', '16'], '1'),
                   superfine: input('checkbox', false),
                   irDustRemoval: select(['during_scan', 'after_scan', 'none'], 'during_scan'),
                   dustSettings: document.createElement('div'),
@@ -450,15 +450,17 @@ def test_ls50_samples_follow_the_readings_nkscan_reports(browser):
               frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
             });
             await controller.loadCapabilities();
-            return [controls.samples.max, controls.samples.value, controller.settings().samples];
+            const offered = [...controls.samples.options]
+              .filter(option => !option.disabled).map(option => option.value);
+            return [offered, controls.samples.value, controller.settings().samples];
           };
           return {current: await read(16), older: await read(1)};
         })()
         """
     )
 
-    assert result["current"] == ["16", "8", 8]
-    assert result["older"] == ["1", "1", 1]
+    assert result["current"] == [["1", "2", "4", "8", "16"], "8", 8]
+    assert result["older"] == [["1"], "1", 1]
 
 
 def test_capabilities_update_supported_controls_and_report_state(browser):
@@ -501,7 +503,8 @@ def test_capabilities_update_supported_controls_and_report_state(browser):
               .find(option => option.value === 'during_scan').disabled,
             dpi: [controls.dpi.min, controls.dpi.max, controls.dpi.value],
             previewDpi: [controls.previewDpi.min, controls.previewDpi.max, controls.previewDpi.value],
-            samples: [controls.samples.max, controls.samples.value],
+            samples: [[...controls.samples.options].filter(option => !option.disabled)
+              .map(option => option.value), controls.samples.value],
             superfineDisabled: controls.superfine.disabled,
             ejectDisabled: controls.ejectButton.disabled,
             focusMode: controls.focusMode.value,
@@ -531,7 +534,7 @@ def test_capabilities_update_supported_controls_and_report_state(browser):
     assert result["dustOptionDisabled"] is True
     assert result["dpi"] == ["200", "4000", "4000"]
     assert result["previewDpi"] == ["200", "4000", "500"]
-    assert result["samples"] == ["4", "1"]
+    assert result["samples"] == [["1", "2", "4"], "1"]
     assert result["superfineDisabled"] is True
     assert result["ejectDisabled"] is True
     # A capability read must not rewrite the saved focus mode. It says why
@@ -1864,3 +1867,51 @@ def test_full_width_needs_a_wider_sensor_and_a_120_format(browser):
         "small": [True, False, "Choose a 120 format, or From holder."],
         "medium": [False, True, ""],
     }
+
+
+def test_samples_offer_nikon_scan_reading_counts_and_reset_other_values(browser):
+    # Nikon Scan offers 1, 2, 4, 8 and 16 readings (user, 2026-11-11: a
+    # dropdown, not a text box). A saved count the list does not offer, or
+    # one above the unit's limit, falls back to one reading.
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ScanFeature} = globalThis.NkcolorScanFeature;
+          const read = async (saved, maxSamples) => {
+            const controls = makeScanFeatureControls();
+            controls.samples.value = saved;
+            const controller = new ScanFeature({
+              controls,
+              request: async () => ({
+                product: 'LS-50 ED', framing: 'perforation', optical_dpi: 4000,
+                x_dpi_range: [200, 4000], max_samples: maxSamples, multi_line: false,
+                eject: true, autofocus: true, focus_range: [0, 65535],
+                exposure_range: [10, 100000], exact_nikon: true,
+                nikon_cms: true, nikon_negative_meter: true, nkscan_dust: true,
+              }),
+              serializers: {capabilities: value => value},
+              frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
+            });
+            await controller.loadCapabilities();
+            return [controls.samples.tagName, controls.samples.value, controller.settings().samples];
+          };
+          return {
+            three: await read('3', 16),
+            sixteenOnFour: await read('16', 4),
+            four: await read('4', 16),
+          };
+        })()
+        """
+    )
+
+    assert result["three"] == ["SELECT", "1", 1]
+    assert result["sixteenOnFour"] == ["SELECT", "1", 1]
+    assert result["four"] == ["SELECT", "4", 4]
+
+
+def test_the_page_offers_samples_as_a_list_of_reading_counts():
+    html = (Path(__file__).resolve().parents[1] / "src/nkcolor_webui/static/index.html").read_text()
+    start = html.index('<select id="samples">')
+    block = html[start:html.index("</select>", start)]
+    values = [part.split('"')[0] for part in block.split('value="')[1:]]
+    assert values == ["1", "2", "4", "8", "16"]

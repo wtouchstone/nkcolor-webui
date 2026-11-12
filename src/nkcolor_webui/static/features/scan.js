@@ -1,5 +1,6 @@
 (function (root) {
   'use strict';
+  const SAMPLE_CHOICES = [1, 2, 4, 8, 16];
 
   // Wording approved by the user (2026-10-09).
   const CALIBRATE_HELP = 'Calibrate light source, for correcting streaking along film travel direction';
@@ -466,7 +467,7 @@
         preview_dpi: Number(this._control('previewDpi').value),
         overscan: this._overscanRawUnits(),
         full_width: this.syncFullWidthControl(),
-        samples: Number(this._control('samples').value),
+        samples: Number(this._control('samples').value) || 1,
         superfine: this._control('superfine').checked,
         ir_dust_removal: this._control('irDustRemoval').value,
         dust_quality: this._control('dustQuality').value,
@@ -824,10 +825,14 @@
         previewDpi.value = String(Math.max(minimumDpi, Math.min(opticalDpi, 500)));
       }
 
+      // Nikon Scan offers 1, 2, 4, 8 and 16 readings of a line. Offer the
+      // ones the unit can read and fall back to one reading for any other value.
       const samples = this._control('samples');
+      for (const option of samples.options || []) {
+        option.disabled = Number(option.value) > caps.max_samples;
+      }
       const sampleValue = Number(samples.value);
-      samples.max = String(caps.max_samples);
-      if (!Number.isFinite(sampleValue) || sampleValue < 1 || sampleValue > caps.max_samples) {
+      if (!SAMPLE_CHOICES.includes(sampleValue) || sampleValue > caps.max_samples) {
         samples.value = '1';
       }
       this._control('superfine').disabled = !caps.multi_line;
