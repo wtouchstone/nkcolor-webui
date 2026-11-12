@@ -254,21 +254,24 @@ class RollNegativeService:
             self._revision += 1
             return True
 
-    def process_for(self, frame_light) -> process_correction.ProcessCorrection:
-        """One frame's film process correction; ``frame_light`` may be None."""
+    def process_for(self, frame_light, slope_factors=None) -> process_correction.ProcessCorrection:
+        """One frame's film process correction; ``frame_light`` and the
+        roll's measured ``slope_factors`` may be None."""
         film = self.film()
         return process_correction.for_frame(
-            film["type"], film["ecn2_development"], film["balance"], frame_light
+            film["type"], film["ecn2_development"], film["balance"], frame_light, slope_factors
         )
 
-    def conversion(self, frame_light=None) -> Optional[roll_negative.RollConversion]:
+    def conversion(self, frame_light=None, slope_factors=None) -> Optional[roll_negative.RollConversion]:
         """Return what one frame's edit session needs, or None for plain Nikon.
 
         ``frame_light`` is the frame's light from the roll analysis, or None.
-        Before a measurement only the process correction can need a
-        conversion; each frame then uses its own film base reading.
+        ``slope_factors`` are the roll's measured ECN-2 slope factors from
+        the analysis, or None for the constant ones. Before a measurement
+        only the process correction can need a conversion; each frame then
+        uses its own film base reading.
         """
-        process = self.process_for(frame_light)
+        process = self.process_for(frame_light, slope_factors)
         with self._lock:
             calibration = self._calibration
             path = self._grey_line if self._grey_line_on else None

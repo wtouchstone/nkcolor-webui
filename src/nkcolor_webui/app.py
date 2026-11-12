@@ -2598,8 +2598,14 @@ class State:
             return None
         if not self.precalibration_enabled():
             return None
+        return self._frame_conversion(Path(str(item["path"])))
+
+    def _frame_conversion(self, path: Path):
+        """One frame's roll conversion: the roll's film settings, the frame's
+        light and the roll's measured slope factors (2026-11-12)."""
         return self.roll_negative_service.conversion(
-            self.roll_analysis_service.frame_light(Path(str(item["path"])))
+            self.roll_analysis_service.frame_light(Path(path)),
+            self.roll_analysis_service.slope_factors(),
         )
 
     def _load_image_edits(self) -> tuple[Dict[str, object], Dict[str, object]]:
@@ -3135,10 +3141,13 @@ class State:
             frames, samples = self.roll_analysis_service.collect(
                 paths, open_editor=self._roll_analysis_editor
             )
+            slopes = self._measure_slope_factors(frames, samples)
             with self.capture_lock:
                 if generation != self.project_generation:
                     return
-            self.roll_analysis_service.commit_collection(token, frames, samples)
+            before = self.roll_analysis_service.slope_factors()
+            if self.roll_analysis_service.commit_collection(token, frames, samples, slope_factors=slopes):
+                self._slope_factors_changed(before, slopes, generation)
 
         return self._queue_roll_analysis_task("collect", "Analyze roll", paths, work)
 
@@ -3194,19 +3203,62 @@ class State:
     def _collect_for_neutralize(self, token: int, generation: int, eligible) -> bool:
         """Analyze the roll inside a neutralize task. False when it is stale."""
         frames, samples = self.roll_analysis_service.collect(eligible, open_editor=self._roll_analysis_editor)
+        slopes = self._measure_slope_factors(frames, samples)
         with self.capture_lock:
             if generation != self.project_generation:
                 return False
-        return self.roll_analysis_service.commit_collection(token, frames, samples, then="neutralize")
+        before = self.roll_analysis_service.slope_factors()
+        committed = self.roll_analysis_service.commit_collection(
+            token, frames, samples, then="neutralize", slope_factors=slopes
+        )
+        if committed:
+            self._slope_factors_changed(before, slopes, generation)
+        return committed
+
+    def _measure_slope_factors(self, frames, samples):
+        """The roll's ECN-2 slope factors from a fresh collection, or None.
+
+        User direction, 2026-11-12: measure the slopes on the roll. The film
+        base is measured first in every analysis run (``_ensure_roll_base``).
+        A failed measurement keeps the constant factors.
+        """
+        base = self.roll_negative_service.base()
+        if base is None or not np.all(np.isfinite(base)):
+            return None
+        rows = [
+            (Path(frame["path"]), np.asarray(frame["reference"], dtype=np.float64), sample)
+            for frame, sample in zip(frames, samples)
+        ]
+        started = time.perf_counter()
+        try:
+            factors = self.roll_analysis_service.measure_slope_factors(
+                rows, open_editor=self._roll_analysis_editor, base=base
+            )
+        except Exception as error:
+            # The analysis itself stands; the roll keeps the constant factors
+            log_status(LOGGER, "NKCOLOR_ROLL_SLOPES", "none", level=logging.WARNING, error=str(error))
+            return None
+        log_status(
+            LOGGER, "NKCOLOR_ROLL_SLOPES", "measured" if factors else "none",
+            factors=None if factors is None else [round(v, 4) for v in factors],
+            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+        )
+        return factors
+
+    def _slope_factors_changed(self, before, after, generation: int) -> None:
+        """Render again when new measured slope factors change the ECN-2
+        correction."""
+        if before == after or self.roll_negative_service.film()["type"] != "ecn2":
+            return
+        self.roll_negative_service.touch()
+        self._rebuild_derived_pixels(generation)
 
     def _converted_roll_editor(self, path: Path):
         """A roll analysis editor with the frame's roll conversion: the film
         process correction acts before the curves, so the curves are measured
         after it."""
         editor = self._roll_analysis_editor(path)
-        editor.set_roll_conversion(self.roll_negative_service.conversion(
-            self.roll_analysis_service.frame_light(Path(path))
-        ))
+        editor.set_roll_conversion(self._frame_conversion(Path(path)))
         return editor
 
     def _roll_analysis_capture_path(self, capture_id: str) -> Path:
@@ -3396,9 +3448,9 @@ class State:
         self.require_precalibration()
         generation = self.project_generation
         path = self._roll_analysis_capture_path(capture_id)
-        before = self.roll_negative_service.conversion(self.roll_analysis_service.frame_light(path))
+        before = self._frame_conversion(path)
         if self.roll_analysis_service.set_light(path, light):
-            after = self.roll_negative_service.conversion(self.roll_analysis_service.frame_light(path))
+            after = self._frame_conversion(path)
             # The frame's light decides its light shift (2026-11-05)
             if (before is None) != (after is None) or (
                 before is not None and before.fingerprint() != after.fingerprint()

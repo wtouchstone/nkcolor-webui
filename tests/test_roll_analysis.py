@@ -418,3 +418,22 @@ def test_the_end_of_an_analysis_run_refreshes_the_roll_film_base(page):
     )
 
     assert result == {"running": 0, "ended": 1, "idle": 1}
+
+
+def test_the_analysis_keeps_the_measured_slope_factors(tmp_path):
+    """User direction, 2026-11-12: the ECN-2 correction uses slopes measured
+    on the roll. The analysis saves them; a roll without them reads None."""
+    cache = tmp_path / "cache"
+    paths = _frames(tmp_path)
+    service = RollAnalysisService()
+    service.bind(cache)
+    assert service.slope_factors() is None
+    service.commit_collection(service.begin("collect", 3), *_collected(paths), slope_factors=(0.988, 1.0, 1.219))
+    assert service.slope_factors() == (0.988, 1.0, 1.219)
+    assert service.status(paths)["slope_factors"] == [0.988, 1.0, 1.219]
+    again = RollAnalysisService()
+    again.bind(cache)
+    assert again.slope_factors() == (0.988, 1.0, 1.219)
+    # A new analysis that measures nothing goes back to the constant factors
+    again.commit_collection(again.begin("collect", 3), *_collected(paths))
+    assert again.slope_factors() is None

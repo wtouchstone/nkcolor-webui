@@ -133,6 +133,11 @@ def test_film_settings_are_saved_and_give_each_frame_its_correction(tmp_path):
     daylight, tungsten = service.conversion("daylight"), service.conversion("tungsten")
     assert daylight.process.shift == pc.DAYLIGHT_ON_TUNGSTEN and tungsten.process.shift == (0.0, 0.0, 0.0)
     assert daylight.fingerprint() != tungsten.fingerprint()
+    # The roll's measured slope factors replace the constant ones (2026-11-12)
+    assert daylight.process.factors == pc.ECN2_SLOPE_FACTORS
+    measured = service.conversion("daylight", (0.988, 1.0, 1.219))
+    assert measured.process.factors == (0.988, 1.0, 1.219)
+    assert measured.fingerprint() != daylight.fingerprint()
     again = RollNegativeService()
     again.bind(tmp_path / "roll")
     assert again.film() == service.film()

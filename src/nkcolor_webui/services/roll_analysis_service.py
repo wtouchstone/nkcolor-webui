@@ -30,7 +30,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from nkcolor import roll_grey, roll_light
-from nkcolor.nikon import grey_line, roll_negative
+from nkcolor.nikon import grey_line, process_correction, roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
 
@@ -192,6 +192,16 @@ class RollAnalysisService:
                 "warmth": float(frame["warmth"]),
             } for frame in frames]
 
+    def slope_factors(self) -> Optional[Tuple[float, float, float]]:
+        """The roll's measured ECN-2 slope factors, or None.
+
+        Read on every render, so it checks no file signature, as
+        ``frame_light``.
+        """
+        with self._lock:
+            value = (self._record or {}).get("slope_factors")
+        return None if value is None else tuple(float(v) for v in value)
+
     def frame_light(self, path: Path) -> Optional[str]:
         """One frame's saved light (the user's override first), or None.
 
@@ -271,6 +281,7 @@ class RollAnalysisService:
                 "from_charts": self._from_charts and self._state in ("queued", "running"),
                 "frames": self.frame_states(eligible),
                 "result": None if result is None else json.loads(json.dumps(result)),
+                "slope_factors": (self._record or {}).get("slope_factors") if complete else None,
                 "message": self._message(frames, complete),
             }
 
@@ -311,11 +322,14 @@ class RollAnalysisService:
 
     def commit_collection(
         self, token: int, frames: List[dict], samples: Sequence[np.ndarray], *, then: str = "",
+        slope_factors: Optional[Sequence[float]] = None,
     ) -> bool:
         """Save a finished collection. Overrides of frames still on the roll stay.
 
         ``then`` names the task that runs next under the same token (the
         test chart chain: analysis, then neutralize); the state stays running.
+        ``slope_factors`` are the roll's measured ECN-2 slope factors
+        (``measure_slope_factors``), or None.
         """
         with self._lock:
             if token != self._task_token or self._folder is None:
@@ -327,7 +341,8 @@ class RollAnalysisService:
                 if path in paths
             }
             record = {"format": FORMAT, "stride": STRIDE, "frames": frames,
-                      "overrides": overrides, "neutralize": None}
+                      "overrides": overrides, "neutralize": None,
+                      "slope_factors": None if slope_factors is None else [float(v) for v in slope_factors]}
             self._write_pixels(samples)
             self._write_json(record)
             self._record = record
@@ -447,6 +462,24 @@ class RollAnalysisService:
         if not densities:
             raise ValueError("the roll has no images to read its shadows from")
         return roll_grey.grey_scale(densities)
+
+    @staticmethod
+    def measure_slope_factors(frames, *, open_editor, base) -> Optional[Tuple[float, float, float]]:
+        """The roll's ECN-2 slope factors, measured on its raw grey scale.
+
+        User direction, 2026-11-12 ("1. yes"): the ECN-2 correction uses
+        slopes measured on the roll, not the factors of one 500T roll.
+        ``frames`` holds (path, reference, pixel sample) per frame, as
+        ``population_path``. None when the grey scale gives no measurement.
+        """
+        frames = list(frames)
+        if not frames:
+            return None
+        scale = RollAnalysisService.population_path(frames, open_editor=open_editor, base=base)
+        assets = open_editor(Path(frames[0][0])).precalibration_builder.assets
+        return process_correction.measured_factors(
+            scale.green, scale.red, scale.blue, scale.share, assets.master, assets.templates
+        )
 
     @staticmethod
     def neutralize_from_charts(measured: dict, *, chart_frames: int, population=None):
