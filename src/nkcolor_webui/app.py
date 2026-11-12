@@ -31,7 +31,7 @@ import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
 from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
-from nkcolor import native_core
+from nkcolor import native_core, native_pixels
 from nkcolor.image import rgb16_to_rgb8
 from nkcolor.nikon import (
     EditSettings,
@@ -727,6 +727,45 @@ def displayed_point_to_raw(point, data: Dict[str, object], detected_raw, full_ra
     return max(0.0, min(1.0, raw_x)), max(0.0, min(1.0, raw_y))
 
 
+def _rotate_bilinear_python(
+    image: np.ndarray, cosine: float, sine: float, output_height: int, output_width: int
+) -> np.ndarray:
+    """The Python reference of the fine rotation (``native_pixels.rotate_bilinear``).
+
+    Bilinear sampling about the centre, in float64. Until 2026-11-11 the
+    float type came from NumPy's promotion rules: float32 under NumPy 1.24,
+    float64 under NumPy 2, which the shipped server uses. The float64 is
+    explicit now, so the result is the shipped one under both.
+    """
+    height, width = image.shape[:2]
+    source_cx, source_cy = (width - 1) / 2.0, (height - 1) / 2.0
+    output_cx, output_cy = (output_width - 1) / 2.0, (output_height - 1) / 2.0
+    rotated = np.zeros((output_height, output_width, image.shape[2]), dtype=image.dtype)
+    x_axis = np.arange(output_width, dtype=np.float64)[None, :]
+    tile_rows = max(1, 1_000_000 // max(1, output_width))
+    for row in range(0, output_height, tile_rows):
+        stop = min(output_height, row + tile_rows)
+        y_axis = np.arange(row, stop, dtype=np.float64)[:, None]
+        source_x = cosine * (x_axis - output_cx) + sine * (y_axis - output_cy) + source_cx
+        source_y = -sine * (x_axis - output_cx) + cosine * (y_axis - output_cy) + source_cy
+        x0 = np.floor(source_x).astype(np.int32)
+        y0 = np.floor(source_y).astype(np.int32)
+        x1, y1 = x0 + 1, y0 + 1
+        valid = (x0 >= 0) & (y0 >= 0) & (x1 < width) & (y1 < height)
+        x0c, x1c = np.clip(x0, 0, width - 1), np.clip(x1, 0, width - 1)
+        y0c, y1c = np.clip(y0, 0, height - 1), np.clip(y1, 0, height - 1)
+        fx, fy = source_x - x0, source_y - y0
+        mixed = (
+            image[y0c, x0c].astype(np.float64) * ((1.0 - fx) * (1.0 - fy))[..., None]
+            + image[y0c, x1c].astype(np.float64) * (fx * (1.0 - fy))[..., None]
+            + image[y1c, x0c].astype(np.float64) * ((1.0 - fx) * fy)[..., None]
+            + image[y1c, x1c].astype(np.float64) * (fx * fy)[..., None]
+        )
+        block = rotated[row:stop]
+        block[valid] = np.rint(mixed[valid]).astype(image.dtype)
+    return rotated
+
+
 def apply_geometry(
     image: np.ndarray,
     data: Dict[str, object],
@@ -745,35 +784,16 @@ def apply_geometry(
     height, width = result.shape[:2]
     if abs(angle) >= 0.001:
         radians = np.deg2rad(angle)
-        cosine, sine = np.cos(radians), np.sin(radians)
+        cosine, sine = float(np.cos(radians)), float(np.sin(radians))
         output_width = int(np.ceil(abs(width * cosine) + abs(height * sine)))
         output_height = int(np.ceil(abs(width * sine) + abs(height * cosine)))
-        source_cx, source_cy = (width - 1) / 2.0, (height - 1) / 2.0
-        output_cx, output_cy = (output_width - 1) / 2.0, (output_height - 1) / 2.0
-        rotated = np.zeros((output_height, output_width, result.shape[2]), dtype=result.dtype)
-        x_axis = np.arange(output_width, dtype=np.float32)[None, :]
-        tile_rows = max(1, 1_000_000 // max(1, output_width))
-        for row in range(0, output_height, tile_rows):
-            stop = min(output_height, row + tile_rows)
-            y_axis = np.arange(row, stop, dtype=np.float32)[:, None]
-            source_x = cosine * (x_axis - output_cx) + sine * (y_axis - output_cy) + source_cx
-            source_y = -sine * (x_axis - output_cx) + cosine * (y_axis - output_cy) + source_cy
-            x0 = np.floor(source_x).astype(np.int32)
-            y0 = np.floor(source_y).astype(np.int32)
-            x1, y1 = x0 + 1, y0 + 1
-            valid = (x0 >= 0) & (y0 >= 0) & (x1 < width) & (y1 < height)
-            x0c, x1c = np.clip(x0, 0, width - 1), np.clip(x1, 0, width - 1)
-            y0c, y1c = np.clip(y0, 0, height - 1), np.clip(y1, 0, height - 1)
-            fx, fy = source_x - x0, source_y - y0
-            mixed = (
-                result[y0c, x0c] * ((1 - fx) * (1 - fy))[..., None]
-                + result[y0c, x1c] * (fx * (1 - fy))[..., None]
-                + result[y1c, x0c] * ((1 - fx) * fy)[..., None]
-                + result[y1c, x1c] * (fx * fy)[..., None]
+        native = native_core.get_native_core(native_pixels.ROTATION)
+        if native is not None:
+            result = native_pixels.rotate_bilinear(
+                native, result, cosine, sine, output_height, output_width
             )
-            block = rotated[row:stop]
-            block[valid] = np.rint(mixed[valid]).astype(result.dtype)
-        result = rotated
+        else:
+            result = _rotate_bilinear_python(result, cosine, sine, output_height, output_width)
 
     geometry = geometry_metadata(data, detected_raw, full_raw_shape)
     real = geometry["real_crop"]

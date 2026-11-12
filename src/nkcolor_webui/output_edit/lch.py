@@ -9,9 +9,11 @@ from .curves import (
     hue_curve_table,
     is_hue_identity_curve,
     is_identity_curve,
+    normalize_curve,
 )
 
-from .hsl import hsl_mix
+from .hsl import CENTERS, GAPS, hsl_mix
+from .native import native_kernels
 from .settings import OutputSettings
 
 
@@ -33,7 +35,32 @@ def lch_is_identity(settings: OutputSettings) -> bool:
 
 
 def apply_lch_edits(image: np.ndarray, settings: OutputSettings) -> np.ndarray:
-    """Apply the current output color math in its original operation order."""
+    """Apply the current output color math in its original operation order.
+
+    The server runs the Rust port (``nkcolor.native_pixels.lch``, same
+    bytes; reached through ``output_edit.native``). ``_apply_lch_edits_python``
+    is the reference.
+    """
+    native = native_kernels("lch")
+    if native is None:
+        return _apply_lch_edits_python(image, settings)
+    hue_on = not is_hue_identity_curve(settings.lch_curves[2]) or settings.hue_offset
+    return native.lch(
+        image,
+        luminance=settings.luminance,
+        saturation=settings.saturation,
+        vibrance=settings.vibrance,
+        hue=settings.hue,
+        hsl=settings.hsl if np.any(settings.hsl) else None,
+        centers=CENTERS,
+        gaps=GAPS,
+        lightness_curve=normalize_curve(settings.lch_curves[0]),
+        chroma_curve=normalize_curve(settings.lch_curves[1]),
+        hue_table=hue_curve_table(settings.lch_curves[2], settings.hue_offset) if hue_on else None,
+    )
+
+
+def _apply_lch_edits_python(image: np.ndarray, settings: OutputSettings) -> np.ndarray:
     rgb = image.astype(np.float32) / np.float32(FS16)
     lightness = (
         rgb[..., 0] * np.float32(0.2126)
@@ -82,8 +109,31 @@ _RGB_TO_XYZ = np.array([
     [0.2126729, 0.7151522, 0.0721750],
     [0.0193339, 0.1191920, 0.9503041],
 ])
-_XYZ_TO_RGB = np.linalg.inv(_RGB_TO_XYZ)
-_WHITE = _RGB_TO_XYZ.sum(axis=1)
+# Its inverse, written out. ``np.linalg.inv`` gives a different last digit
+# in one entry with NumPy 1.24 and NumPy 2.2; these are the NumPy 2.2 values
+# that the shipped server used (2026-11-11). ``test_native_lch.py`` checks
+# that the product with ``_RGB_TO_XYZ`` is the identity.
+_XYZ_TO_RGB = np.array([
+    [3.2404548360214087, -1.5371388501025751, -0.4985315468684809],
+    [-0.9692663898756538, 1.876010928842491, 0.04155608234667354],
+    [0.05564341960421366, -0.20402585426769815, 1.0572251624579287],
+])
+# The row sums of ``_RGB_TO_XYZ``, added left to right.
+_WHITE = np.array([0.95047, 1.0000001, 1.08883])
+
+
+def _matrix(values: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+    """``values @ matrix.T`` with each row's three products added left to right.
+
+    A matrix product can add in any order (BLAS), so the result can change
+    in the last digit from one NumPy build to another. The Rust port adds in
+    this order.
+    """
+    first, second, third = values[..., 0], values[..., 1], values[..., 2]
+    return np.stack(
+        [first * row[0] + second * row[1] + third * row[2] for row in matrix],
+        axis=-1,
+    )
 
 
 def _decode(v):
@@ -111,7 +161,7 @@ def apply_hue_curve(rgb: np.ndarray, points, offset: float = 0.0) -> np.ndarray:
     (blue) (docs/research/32-nikon-hue-editor.md). Nikon gets Lab through its
     own profiles inside CML4; this step uses sRGB D65 Lab from the encoded RGB.
     """
-    xyz = _decode(rgb.astype(np.float64)) @ _RGB_TO_XYZ.T / _WHITE
+    xyz = _matrix(_decode(rgb.astype(np.float64)), _RGB_TO_XYZ) / _WHITE
     fx, fy, fz = (_f(xyz[..., index]) for index in range(3))
     a, b = 500.0 * (fx - fy), 200.0 * (fy - fz)
     chroma = np.hypot(a, b)
@@ -121,4 +171,4 @@ def apply_hue_curve(rgb: np.ndarray, points, offset: float = 0.0) -> np.ndarray:
     a, b = chroma * np.cos(angle), chroma * np.sin(angle)
     fx, fz = fy + a / 500.0, fy - b / 200.0
     xyz = np.stack((_f_inverse(fx), _f_inverse(fy), _f_inverse(fz)), axis=-1) * _WHITE
-    return _encode(xyz @ _XYZ_TO_RGB.T).astype(np.float32)
+    return _encode(_matrix(xyz, _XYZ_TO_RGB)).astype(np.float32)

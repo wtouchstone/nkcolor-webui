@@ -25,9 +25,11 @@ class OutputKernels(Protocol):
         grade_offsets: Optional[np.ndarray],
     ) -> np.ndarray: ...
 
+    def lch(self, image: np.ndarray, **settings) -> np.ndarray: ...
+
 
 def native_kernels(step: str) -> Optional[OutputKernels]:
-    """Return the native kernels for ``step`` ("curve" or "output_edit").
+    """Return the native kernels for ``step`` ("curve", "output_edit" or "lch").
 
     None means that a test selects the Python reference. When the native
     library did not load, this raises ``NativeCoreUnavailable``
