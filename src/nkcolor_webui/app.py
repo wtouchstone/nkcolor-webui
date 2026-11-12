@@ -1282,6 +1282,19 @@ class RawPreviewCache:
         return self.cache.get_or_create(key, build).value
 
 
+# Full detail travels over a home network, where size costs little. Quality 95
+# with full colour detail (4:4:4) keeps block artefacts and colour smear out of
+# the picture that the browser's output edits then stretch (user, 2026-11-11:
+# "bandwidth is mostly free ... let's up the detail on the jpg").
+FULL_DETAIL_JPEG_QUALITY = 95
+
+
+def encode_full_detail_jpeg(rgb8: np.ndarray) -> bytes:
+    # The standard Huffman tables: a third faster than optimized ones for a
+    # tenth more bytes
+    return native_codecs.encode_jpeg(rgb8, FULL_DETAIL_JPEG_QUALITY, "444")
+
+
 class FullBaseCache:
     """Full detail base image, kept per stage boundary.
 
@@ -1321,7 +1334,7 @@ class FullBaseCache:
             elapsed = (time.perf_counter() - started) * 1000.0
             metadata["render_ms"] = metadata.get("render_ms", 0.0) + elapsed
             metadata["timings_ms"] = {**metadata.get("timings_ms", {}), "fringe_correction": elapsed}
-            return image, encode_jpeg(rgb16_to_rgb8(image)), metadata
+            return image, encode_full_detail_jpeg(rgb16_to_rgb8(image)), metadata
 
         return self.stages["fringe"].get_or_create(base_key, build_fringe)
 
@@ -1374,7 +1387,7 @@ class FullBaseCache:
                 cms_workers,
                 render_ms=(time.perf_counter() - started) * 1000.0,
             )
-            return image, encode_jpeg(rgb16_to_rgb8(image)), metadata
+            return image, encode_full_detail_jpeg(rgb16_to_rgb8(image)), metadata
 
         def build_whole():
             image, metadata = self.editor.render_full_base(
@@ -1387,7 +1400,7 @@ class FullBaseCache:
                 progress=self.progress,
             )
             self.editor.release_full_source()
-            return image, encode_jpeg(rgb16_to_rgb8(image)), metadata
+            return image, encode_full_detail_jpeg(rgb16_to_rgb8(image)), metadata
 
         if self.stages["cms"].has(cms_key):
             return self.stages["cms"].get(cms_key)
@@ -1415,7 +1428,10 @@ class CropPreviewCache:
             self.editor, payload, "full", True
         )
         geometry = GeometryKey.from_payload(output, {})
-        key = EncodeKey.from_options(geometry, format="jpeg", options={"quality": 90})
+        key = EncodeKey.from_options(
+            geometry, format="jpeg",
+            options={"quality": FULL_DETAIL_JPEG_QUALITY, "chroma": "444"},
+        )
 
         def build():
             base, _base_jpeg, base_metadata = self.base_cache.get(payload)
@@ -1425,7 +1441,7 @@ class CropPreviewCache:
             metadata["final_exposures"] = base_metadata["final_exposures"]
             metadata["timings_ms"] = dict(base_metadata.get("timings_ms", {}))
             metadata["timings_ms"]["output_edits"] = output_ms
-            result = (encode_jpeg(image), metadata)
+            result = (encode_full_detail_jpeg(image), metadata)
             return _CachedStageValue(result, _stage_value_size(result))
 
         return self.values.get_or_create(key, build).value
