@@ -336,6 +336,12 @@
         writeMatrix: matrixStateEnabled
           ? requireFunction(services.writeMatrix, 'writeMatrix')
           : optionalFunction(services.writeMatrix, 'writeMatrix'),
+        readShadowRolloff: elements.shadowRolloff
+          ? requireFunction(services.readShadowRolloff, 'readShadowRolloff')
+          : optionalFunction(services.readShadowRolloff, 'readShadowRolloff', () => false),
+        writeShadowRolloff: elements.shadowRolloff
+          ? requireFunction(services.writeShadowRolloff, 'writeShadowRolloff')
+          : optionalFunction(services.writeShadowRolloff, 'writeShadowRolloff'),
         clearDensityHistory: optionalFunction(
           services.clearDensityHistory,
           'clearDensityHistory',
@@ -426,6 +432,7 @@
       this._matrixHost = elements.matrixHost || null;
       this._matrixControls = [];
       this._matrixDragging = false;
+      this._shadowRolloff = elements.shadowRolloff || null;
       this._presetEnabled = presetEnabled;
       this._presetElements = presetElements;
       this._presetValues = [];
@@ -527,6 +534,7 @@
         }
       }
       if (matrixEnabled) this._createMatrixControls(components.RangeControl);
+      if (this._shadowRolloff) this._shadowRolloff.onchange = () => this._writeShadowRolloff();
       if (presetEnabled) {
         presetElements.select.onchange = () => this._applySelectedPreset();
         presetElements.save.onclick = () => this._savePreset();
@@ -1167,8 +1175,23 @@
 
     syncMatrix() {
       if (this.disposed) return false;
+      if (this._shadowRolloff) {
+        this._shadowRolloff.checked = this.services.readShadowRolloff(this.model) === true;
+      }
       if (!this._matrixEnabled) return false;
       for (const entry of this._matrixControls) entry.control.sync();
+      return true;
+    }
+
+    // The shadow colour roll-off is shared by the roll, like the matrix.
+    _writeShadowRolloff() {
+      if (this.disposed) return false;
+      const value = this._shadowRolloff.checked === true;
+      if (value === (this.services.readShadowRolloff(this.model) === true)) return false;
+      this.services.writeShadowRolloff(value, this.model);
+      this.services.updateExactMode(this.model);
+      this.services.markDensityCustom(this.model);
+      this.services.rebuild(this.model);
       return true;
     }
 
@@ -1667,6 +1690,7 @@
         this._presetElements.save.onclick = null;
         this._presetValues = [];
       }
+      if (this._shadowRolloff) this._shadowRolloff.onchange = null;
       this.disposed = true;
       this.active = false;
       this.panel.classList.remove('active');

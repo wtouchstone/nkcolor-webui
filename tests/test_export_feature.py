@@ -322,11 +322,12 @@ def test_target_state_preparation_preserves_order_copies_and_exact_payload():
                 "blue": [[0, 0], [1, 1]],
             },
             "matrix": [[1, 0.1, 0], [0, 1, 0], [0, 0, 1]],
+            "shadow_rolloff": False,
             "density_bounds": [[0.1, 0.9], [0.2, 0.8], [0.3, 0.7]],
         }
         assert result["targets"][1]["edit"]["output"]["brightness"] == 0.1
         assert result["unchanged"] is True
-        assert result["digest"] == "652fd1cdde4874ffd925d7a3209af1d143f73c3bb03c2464e97e5698ee8768e3"
+        assert result["digest"] == "144e71bc4fd934c0291dddac14610372dabe976227534412e9ae5a3c1c5ad229"
 
 
 def test_export_feature_shows_each_formats_settings_and_sends_them_in_a_browser():

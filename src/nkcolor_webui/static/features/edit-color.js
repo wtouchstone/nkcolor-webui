@@ -182,6 +182,7 @@
       || state.matrix.some((row, rowIndex) => row.some(
         (value, columnIndex) => value !== (rowIndex === columnIndex ? 1 : 0),
       ))
+      || state.shadow_rolloff === true
     ) changes.push('Pre-calibration');
     if (state.inversion_balance?.nikon === false) changes.push('Manual color balance');
     if (options.ls5000Black && state.ls5000_black?.clip === true) {
@@ -924,6 +925,7 @@
       if (resetAll) this._listen(resetAll, 'click', () => {
         for (const channel of RGB_CHANNELS) this.state.curves[channel] = this._identity();
         this.state.matrix = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        this.state.shadow_rolloff = false;
         this.state.enhancement = {
           gem: 0,
           roc: 0,

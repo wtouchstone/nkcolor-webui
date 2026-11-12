@@ -95,6 +95,7 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
           edit.cms=true;values.cms=renderer.eligible(item,edit,true);edit.cms=false;
           edit.highlight_recovery=true;values.recovery=renderer.eligible(item,edit,true);edit.highlight_recovery=false;
           edit.geometry.rotation=.001;values.rotation=renderer.eligible(item,edit,true);edit.geometry.rotation=0;
+          edit.shadow_rolloff=true;values.rolloff=renderer.eligible(item,edit,true);edit.shadow_rolloff=false;
           edit.output.brightness=.01;values.output=renderer.eligible(item,edit,true);
           const unsupported=makePrecalibrationClientFixture({workerSupported:false});
           values.worker=unsupported.renderer.eligible(unsupported.item,unsupported.edit,true);
@@ -110,6 +111,8 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         "cms": True,
         "recovery": False,
         "rotation": False,
+        # The browser has no shadow colour roll-off (2026-11-12)
+        "rolloff": False,
         "output": False,
         "worker": False,
     }

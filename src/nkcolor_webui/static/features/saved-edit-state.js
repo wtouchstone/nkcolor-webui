@@ -5,6 +5,7 @@
   const DOCUMENT_KEYS = Object.freeze([
     'curves',
     'matrix',
+    'shadow_rolloff',
     'light',
     'analysis_rect',
     'output',
@@ -18,7 +19,7 @@
     'geometry',
   ]);
   // The fields that belong to one frame. The other document fields
-  // (density curves, matrix, light) are shared by the roll.
+  // (density curves, matrix, shadow colour roll-off, light) are shared by the roll.
   const FRAME_KEYS = Object.freeze([
     'analysis_rect', 'output', 'grading_set', 'enhancement', 'infrared_dust',
     'inversion_balance', 'banding_correction', 'fringe_correction', 'ls5000_black', 'geometry',
@@ -159,6 +160,7 @@
       return clone({
         curves: this.state.curves,
         matrix: this.state.matrix,
+        shadow_rolloff: this.state.shadow_rolloff,
         analysis_rect: this.state.analysis_rect,
         output: this.state.output,
         grading_set: this.state.grading_set,
@@ -178,6 +180,7 @@
       const result = this.snapshot();
       delete result.curves;
       delete result.matrix;
+      delete result.shadow_rolloff;
       return result;
     }
 
@@ -301,6 +304,7 @@
         edit.geometry = clone(this._cleanGeometry(clone(change.geometry)));
         delete edit.curves;
         delete edit.matrix;
+        delete edit.shadow_rolloff;
         if (JSON.stringify(this._frameEdits[key]?.geometry) !== JSON.stringify(edit.geometry)) {
           changedKeys.push(key);
         }

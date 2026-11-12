@@ -61,7 +61,8 @@ def test_off_drops_pre_calibration_settings_from_render_requests(tmp_path):
     state = _state(tmp_path)
     try:
         request = {"curves": CURVE, "matrix": [[1, 0.1, 0], [0, 1, 0], [0, 0, 1]],
-                   "density_bounds": [[0, 1]] * 3, "cms": False, "analysis_rect": [0, 0, 1, 1]}
+                   "density_bounds": [[0, 1]] * 3, "shadow_rolloff": True, "cms": False,
+                   "analysis_rect": [0, 0, 1, 1]}
         assert state.render_payload(request) == {"cms": False, "analysis_rect": [0, 0, 1, 1]}
         _set_precalibration(state, True)
         assert state.render_payload(request) == request

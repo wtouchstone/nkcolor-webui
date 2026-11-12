@@ -549,6 +549,7 @@
       return JSON.stringify({
         curves: payload.curves,
         matrix: payload.matrix,
+        shadow_rolloff: payload.shadow_rolloff === true,
         analysis_rect: payload.analysis_rect ?? null,
         density_bounds: payload.density_bounds,
         cms: payload.cms,

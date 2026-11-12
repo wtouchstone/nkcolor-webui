@@ -234,7 +234,9 @@ DEFAULT_PREFERENCES = {
 
 #: Render settings that belong to pre-calibration. With pre-calibration off
 #: they are dropped from every render request and saved edit.
-PRECALIBRATION_KEYS = ("curves", "matrix", "density_bounds")
+PRECALIBRATION_KEYS = ("curves", "matrix", "density_bounds", "shadow_rolloff")
+#: Pre-calibration settings shared by the roll, saved in the shared edit.
+SHARED_EDIT_KEYS = ("curves", "matrix", "shadow_rolloff")
 #: The density axis an image gets when pre-calibration is off. Nothing reads
 #: it: with no pre-calibration curves or matrix the axis has no effect. It is
 #: saved under its own method name, so it is never taken for a measured axis.
@@ -2535,7 +2537,7 @@ class State:
             if isinstance(edit, dict):
                 state["edit"] = {
                     key: json.loads(json.dumps(edit[key]))
-                    for key in ("curves", "matrix")
+                    for key in SHARED_EDIT_KEYS
                     if key in edit
                 }
             state.pop("frame_edits", None)
@@ -2677,7 +2679,7 @@ class State:
             edit = saved.get("edit", {})
             shared_edit = {
                 key: json.loads(json.dumps(edit[key]))
-                for key in ("curves", "matrix")
+                for key in SHARED_EDIT_KEYS
                 if isinstance(edit, dict) and key in edit
             }
             shared_value = SharedStateFileRecord(
@@ -4061,7 +4063,7 @@ class State:
         if self.precalibration_enabled():
             shared_edit = saved.get("edit", {})
             if isinstance(shared_edit, dict):
-                for key in ("curves", "matrix"):
+                for key in SHARED_EDIT_KEYS:
                     if key in shared_edit:
                         payload[key] = shared_edit[key]
             bounds = self._prepared_density_bounds()
@@ -4855,7 +4857,7 @@ class State:
             payload = nikon_only_payload(payload)
         shared_edit = saved.get("edit", {})
         if precalibration and isinstance(shared_edit, dict):
-            for key in ("curves", "matrix"):
+            for key in SHARED_EDIT_KEYS:
                 if key in shared_edit:
                     payload[key] = shared_edit[key]
         density_bounds = self._prepared_density_bounds()

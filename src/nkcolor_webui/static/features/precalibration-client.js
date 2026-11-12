@@ -172,6 +172,8 @@
         && edit?.ls5000_black?.clip !== true
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
+        // The browser has no shadow colour roll-off; it renders on the server.
+        && edit?.shadow_rolloff !== true
         && !this._requiresServer(item)
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
@@ -192,6 +194,8 @@
         && edit?.ls5000_black?.clip !== true
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
+        // The browser has no shadow colour roll-off; it renders on the server.
+        && edit?.shadow_rolloff !== true
         && !this._requiresServer(item)
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)

@@ -343,6 +343,7 @@
       return {
         curves: original || !precalibration ? defaults.curves : this.state.curves,
         matrix: original || !precalibration ? defaults.matrix : this.state.matrix,
+        shadow_rolloff: !original && precalibration && this.state.shadow_rolloff === true,
         analysis_rect: original ? null : this.state.analysis_rect,
         density_bounds: precalibration ? this.services.readDensityBounds() : null,
         output: original ? defaults.output : this.state.output,
