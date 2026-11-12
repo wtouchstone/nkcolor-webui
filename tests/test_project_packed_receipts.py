@@ -6,8 +6,10 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
+from nkcolor import native_formats
 from nkcolor.capture import CaptureBundle, FORMAT
 from nkcolor.packed_reader import PackedTiffReader
+from nkcolor.packed_reader_reference import PackedTiffReader as ReferenceReader
 from nkcolor.packed_tiff import pack_capture_tiff
 import nkcolor_webui.project as project_module
 from nkcolor_webui.project import Project
@@ -42,6 +44,35 @@ def _write_packed_project_image(roll: Path) -> Path:
     return destination
 
 
+def _observe_full_verification(monkeypatch, record):
+    """Call ``record(path, include_pixels)`` for each full packed check.
+
+    The Python reference runs ``verify_all`` on a reference reader. The
+    native store runs the check in one call (``verify_packed_receipt``) and
+    answers ``verified`` true when it ran the check (2026-11-11).
+    """
+    original_call = native_formats.call
+
+    def observe(reader_class):
+        original_verify_all = reader_class.verify_all
+
+        def observed_verify_all(self, include_pixels=True):
+            record(self.path, include_pixels)
+            return original_verify_all(self, include_pixels=include_pixels)
+
+        monkeypatch.setattr(reader_class, "verify_all", observed_verify_all)
+
+    def observed_call(step, op, document, *args, **kwargs):
+        answer, data = original_call(step, op, document, *args, **kwargs)
+        if op == "verify_packed_receipt" and answer.get("verified"):
+            record(Path(document["path"]), True)
+        return answer, data
+
+    observe(PackedTiffReader)
+    observe(ReferenceReader)
+    monkeypatch.setattr(native_formats, "call", observed_call)
+
+
 def test_first_project_discovery_fully_verifies_and_persists_a_receipt(
     tmp_path, monkeypatch
 ):
@@ -50,13 +81,9 @@ def test_first_project_discovery_fully_verifies_and_persists_a_receipt(
     packed = _write_packed_project_image(roll)
     data_root = tmp_path / "data"
     calls = []
-    original_verify_all = PackedTiffReader.verify_all
-
-    def observed_verify_all(self, include_pixels=True):
-        calls.append((self.path, include_pixels))
-        return original_verify_all(self, include_pixels=include_pixels)
-
-    monkeypatch.setattr(PackedTiffReader, "verify_all", observed_verify_all)
+    _observe_full_verification(
+        monkeypatch, lambda path, include_pixels: calls.append((path, include_pixels))
+    )
 
     project = Project(roll, data_root=data_root)
     items = project.discover()
@@ -86,13 +113,11 @@ def test_second_project_instance_reuses_the_persistent_verification_receipt(
     receipt_before = next(receipt_root.rglob("*.json")).read_bytes()
     verify_calls = []
 
-    def unexpected_full_verification(self, include_pixels=True):
-        verify_calls.append((self.path, include_pixels))
+    def unexpected_full_verification(path, include_pixels=True):
+        verify_calls.append((path, include_pixels))
         raise AssertionError("the second Project repeated full verification")
 
-    monkeypatch.setattr(
-        PackedTiffReader, "verify_all", unexpected_full_verification
-    )
+    _observe_full_verification(monkeypatch, unexpected_full_verification)
 
     second = Project(roll, data_root=data_root)
     items = second.discover()
@@ -110,13 +135,9 @@ def test_fast_project_discovery_defers_full_verification(tmp_path, monkeypatch):
     packed = _write_packed_project_image(roll)
     project = Project(roll, data_root=tmp_path / "data")
     calls = []
-    original_verify_all = PackedTiffReader.verify_all
-
-    def observed_verify_all(self, include_pixels=True):
-        calls.append((self.path, include_pixels))
-        return original_verify_all(self, include_pixels=include_pixels)
-
-    monkeypatch.setattr(PackedTiffReader, "verify_all", observed_verify_all)
+    _observe_full_verification(
+        monkeypatch, lambda path, include_pixels: calls.append((path, include_pixels))
+    )
 
     items = project.discover(verify=False)
 
@@ -177,13 +198,9 @@ def test_38_image_project_verifies_each_identity_once_across_restart(
         os.link(first, roll / f"frame-{number:02d}.tiff")
     data_root = tmp_path / "data"
     verified = []
-    original_verify_all = PackedTiffReader.verify_all
-
-    def observed_verify_all(self, include_pixels=True):
-        verified.append(self.path)
-        return original_verify_all(self, include_pixels=include_pixels)
-
-    monkeypatch.setattr(PackedTiffReader, "verify_all", observed_verify_all)
+    _observe_full_verification(
+        monkeypatch, lambda path, include_pixels: verified.append(path)
+    )
 
     first_items = Project(roll, data_root=data_root).discover()
     assert len(first_items) == 38
