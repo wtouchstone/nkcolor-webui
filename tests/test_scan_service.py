@@ -109,6 +109,9 @@ def test_locked_finish_frame_source_is_unchanged():
     2026-11-03: the saved scan is no longer banding-corrected; every
     multi-line scan is queued for a banding record after it is saved (user
     request: banding correction in the Edit tab; record how much we correct).
+    2026-11-11: the thumbnail reduction runs in the native library
+    (``native_codecs.resize_area``, the same bytes as ``cv2.resize``; port
+    step 4, user direction: all production code is Rust).
     """
     source = (
         _normalized_source(ScanJob._finish_frame)
@@ -116,9 +119,12 @@ def test_locked_finish_frame_source_is_unchanged():
         + _normalized_source(ScanJob._finish_frame_serial)
     ).encode()
 
-    assert hashlib.sha256(source).hexdigest() == (
-        "9df028aa58036cd45955786207823c31751e81f6fd5d1fa8f505b44a00d30c4f"
-    )
+    # ``ast.dump`` writes other text in other Python versions: the workspace
+    # venv runs Python 3.8, the shipped build Python 3.13.
+    assert hashlib.sha256(source).hexdigest() in {
+        "44c0afda969a9a36653bc2e1d6c65e17caf2aadb93adab1882cf68bd4797b143",  # 3.8
+        "a3d70300b728ef7bf9d22fcde0a80ef6b7b9577994a771116c4c6693d2c56e68",  # 3.13
+    }
 
 
 def test_scan_publication_logs_one_start_and_completion_boundary(

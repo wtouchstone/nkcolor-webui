@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import threading
@@ -557,7 +558,7 @@ def _decode(path: Path, format_name: str) -> np.ndarray:
 
     if format_name == "tiff":
         return tifffile.imread(path)
-    if format_name == "png":
+    if format_name in ("png", "jpeg", "webp"):
         return cv2.cvtColor(cv2.imread(str(path), cv2.IMREAD_UNCHANGED), cv2.COLOR_BGR2RGB)
     import imagecodecs
 
@@ -588,7 +589,7 @@ def test_real_writer_applies_each_formats_settings(
     if not export_format_availability()[format_name]:
         pytest.skip(f"{format_name} is not available in this build")
     if encoding.get("compression") in ("lzw", "zstd") and export_service.imagecodecs is None:
-        pytest.skip("TIFF LZW and Zstandard need imagecodecs")
+        pytest.skip("tifffile reads TIFF LZW and Zstandard only with imagecodecs")
     ramp = np.linspace(0, 65535, 64 * 48 * 3).reshape(48, 64, 3)
     image = (ramp / 257).astype(np.uint8) if bit_depth == 8 else ramp.astype(np.uint16)
     path = tmp_path / f"output.{format_name}"
@@ -615,17 +616,24 @@ def test_real_writer_applies_each_formats_settings(
         assert error < 0.02
 
 
-def test_tiff_compression_that_needs_imagecodecs_says_so(tmp_path, monkeypatch):
+def test_tiff_compressions_do_not_need_imagecodecs(tmp_path, monkeypatch):
+    """Since 2026-11-11 the native library writes every TIFF compression;
+    imagecodecs is no longer needed for LZW or Zstandard."""
+    tifffile = pytest.importorskip("tifffile")
     monkeypatch.setattr(export_service, "imagecodecs", None)
-    image = np.zeros((4, 4, 3), dtype=np.uint16)
-
-    with pytest.raises(RuntimeError, match="TIFF Zstandard compression is not available"):
+    image = np.arange(4 * 5 * 3, dtype=np.uint16).reshape(4, 5, 3) * 997
+    for compression in ("deflate", "lzw", "zstd", "none"):
+        target = tmp_path / f"output-{compression}.tiff"
         write_export_image(
-            tmp_path / "output.tiff",
+            target,
             image,
             "tiff",
-            ExportEncoding.from_mapping("tiff", {"compression": "zstd"}),
+            ExportEncoding.from_mapping("tiff", {"compression": compression}),
         )
+        assert target.is_file()
+        # tifffile reads LZW and Zstandard only with imagecodecs.
+        if compression in ("none", "deflate") or importlib.util.find_spec("imagecodecs"):
+            np.testing.assert_array_equal(tifffile.imread(target), image)
 
 
 def test_jpeg_xl_distance_zero_is_lossless(monkeypatch):

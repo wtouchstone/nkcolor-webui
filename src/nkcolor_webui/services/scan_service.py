@@ -23,10 +23,10 @@ from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple
 import uuid
 from collections import deque
 
-import cv2
 import numpy as np
 import tifffile
 
+from nkcolor import native_codecs
 from nkcolor.capture import package_nkscan_frame
 from nkcolor.nikon import EditSettings, NikonEditSession
 from nkcolor.nikon.pipeline import (
@@ -1146,10 +1146,8 @@ class ScanService:
             shown = self._display_negative(thumbnail, display_gamma=2.4, reference=reference)
             if shown.shape[1] > 16384:
                 scale = 16384.0 / shown.shape[1]
-                shown = cv2.resize(
-                    shown,
-                    (16384, max(1, round(shown.shape[0] * scale))),
-                    interpolation=cv2.INTER_AREA,
+                shown = native_codecs.resize_area(
+                    shown, (16384, max(1, round(shown.shape[0] * scale)))
                 )
             encoded = self._encode_jpeg(shown, quality=86)
             with self._state_lock:
@@ -1900,7 +1898,7 @@ class ScanJob:
                 image = rotate_scanner_image(image, quarter_turns)
                 scale = min(1.0, 480.0 / max(image.shape[:2]))
                 if scale < 1.0:
-                    image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                    image = native_codecs.resize_area(image, fx=scale, fy=scale)
                 thumbnail = app_metadata / "thumbnail.jpg"
                 thumbnail.write_bytes(encode_jpeg(image, quality=86))
                 finish("writing thumbnail", phase_started)

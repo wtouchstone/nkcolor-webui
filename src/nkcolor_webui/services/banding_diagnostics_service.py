@@ -16,12 +16,11 @@ import shutil
 from typing import Dict, Mapping, Optional
 import zipfile
 
-import cv2
 import numpy as np
 
 import tifffile
 
-from nkcolor import banding_frame
+from nkcolor import banding_frame, native_codecs
 from nkcolor.banding_diagnostics import analyze_banding_pair, summary_text
 
 from nkcolor_webui.services.banding_service import read_geometry, read_rgb
@@ -66,10 +65,9 @@ def _json_text(value) -> str:
 
 
 def _write_png(path: Path, image: np.ndarray) -> None:
-    success, encoded = cv2.imencode(".png", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
-    if not success:
-        raise RuntimeError(f"could not encode {path.name}")
-    path.write_bytes(encoded.tobytes())
+    """Write a plot as OpenCV wrote it with its default PNG settings. The
+    native library writes it (``native_codecs.encode_png``)."""
+    path.write_bytes(native_codecs.encode_png(image))
 
 
 def _write_frame_corrected(source: Path, target: Path) -> banding_frame.FrameBanding:

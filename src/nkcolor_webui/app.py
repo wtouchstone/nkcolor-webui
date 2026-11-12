@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import cv2
 import hashlib
 import json
 import logging
@@ -11,12 +10,10 @@ import os
 import re
 import shutil
 import socket
-import struct
 import tempfile
 import threading
 import time
 import uuid
-import zlib
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -31,7 +28,7 @@ import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
 from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
-from nkcolor import native_core, native_pixels
+from nkcolor import native_codecs, native_core, native_pixels
 from nkcolor.image import rgb16_to_rgb8
 from nkcolor.nikon import (
     EditSettings,
@@ -379,26 +376,12 @@ LOGGER = logging.getLogger("nkcolor.webui")
 
 
 def encode_png(rgb8: np.ndarray, compression: int = 3) -> bytes:
-    image = np.ascontiguousarray(rgb8, dtype=np.uint8)
-    height, width, _ = image.shape
-    rows = np.empty((height, width * 3 + 1), dtype=np.uint8)
-    rows[:, 0] = 0
-    rows[:, 1:] = image.reshape(height, width * 3)
+    """An 8-bit RGB PNG with filter type 0 on every row and one IDAT chunk.
 
-    def chunk(name: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + name
-            + data
-            + struct.pack(">I", zlib.crc32(name + data) & 0xFFFFFFFF)
-        )
-
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(rows.tobytes(), compression))
-        + chunk(b"IEND", b"")
-    )
+    The native library writes it (``native_codecs.encode_png_simple``); its
+    Python reference is ``nkcolor.codecs_reference.encode_png_simple``.
+    """
+    return native_codecs.encode_png_simple(rgb8, compression)
 
 
 #: A request slower than this is logged with its path and time.
@@ -928,7 +911,7 @@ def render_edited_thumbnail(
     )
     scale = min(1.0, 480.0 / max(image.shape[:2]))
     if scale < 1.0:
-        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        image = native_codecs.resize_area(image, fx=scale, fy=scale)
     return encode_jpeg(image, quality=86)
 
 
@@ -1185,7 +1168,7 @@ class EditorPreviewCache:
             if longest > preview_pixels:
                 resize_started = time.perf_counter()
                 scale = preview_pixels / longest
-                base = cv2.resize(base, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                base = native_codecs.resize_area(base, fx=scale, fy=scale)
                 base_metadata = dict(base_metadata)
                 base_metadata["shape"] = list(base.shape)
                 base_metadata.setdefault("timings_ms", {})["preview_resize"] = (
@@ -1290,11 +1273,7 @@ class RawPreviewCache:
                     ).astype(np.uint16)
                 target_height, target_width = source.shape[:2]
                 if raw.shape[:2] != (target_height, target_width):
-                    raw = cv2.resize(
-                        raw,
-                        (target_width, target_height),
-                        interpolation=cv2.INTER_AREA,
-                    )
+                    raw = native_codecs.resize_area(raw, (target_width, target_height))
                 source = raw
             shown = rgb16_to_rgb8(source)
             value = encode_jpeg(shown)
@@ -4762,7 +4741,7 @@ class State:
                     shown = display_negative(image)
                 scale = min(1.0, 480.0 / max(shown.shape[:2]))
                 if scale < 1.0:
-                    shown = cv2.resize(shown, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+                    shown = native_codecs.resize_area(shown, fx=scale, fy=scale)
                 cached = encode_jpeg(shown, quality=86)
                 item["thumbnail_bytes"] = cached
                 return cached
@@ -4772,7 +4751,7 @@ class State:
                 "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "cms": bool(self.editor.cms_supported),
             }, apply_output=False)
-            decoded = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            decoded = native_codecs.decode_jpeg(jpeg)
             # The frame's own orientation; the scanner default without one.
             rotation = item.get("frame_rotation")
             decoded = np.ascontiguousarray(rotate_scanner_image(
@@ -4780,8 +4759,8 @@ class State:
             ))
             scale = min(1.0, 480.0 / max(decoded.shape[:2]))
             if scale < 1.0:
-                decoded = cv2.resize(decoded, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-            cached = encode_jpeg(cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB), quality=86)
+                decoded = native_codecs.resize_area(decoded, fx=scale, fy=scale)
+            cached = encode_jpeg(decoded, quality=86)
             item["thumbnail_bytes"] = cached
             return cached
 

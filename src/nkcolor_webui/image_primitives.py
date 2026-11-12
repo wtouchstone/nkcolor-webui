@@ -2,40 +2,19 @@
 
 from __future__ import annotations
 
-import cv2
 from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-try:
-    import imagecodecs
-except ImportError:
-    imagecodecs = None
-
-
-_LARGE_JPEG_BYTES = 128 * 1024 * 1024
+from nkcolor import native_codecs
 
 
 def encode_jpeg(rgb8: np.ndarray, quality: int = 92) -> bytes:
-    pixels = np.ascontiguousarray(rgb8, dtype=np.uint8)
-    if imagecodecs is not None and pixels.nbytes >= _LARGE_JPEG_BYTES:
-        encoded = imagecodecs.jpeg8_encode(
-            pixels,
-            level=quality,
-            colorspace="RGB",
-            outcolorspace="YCbCr",
-        )
-        if encoded:
-            return bytes(encoded)
-        raise RuntimeError("could not encode the crop preview")
-    success, encoded = cv2.imencode(
-        ".jpg",
-        cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR),
-        [cv2.IMWRITE_JPEG_QUALITY, quality],
-    )
-    if not success:
-        raise RuntimeError("could not encode the crop preview")
-    return encoded.tobytes()
+    """A 4:2:0 JPEG with the standard Huffman tables, as libjpeg-turbo wrote
+    it through OpenCV and imagecodecs. The native library writes it
+    (``native_codecs.encode_jpeg``); its Python reference is
+    ``nkcolor.codecs_reference.encode_jpeg``."""
+    return native_codecs.encode_jpeg(rgb8, quality)
 
 
 def display_negative(

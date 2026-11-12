@@ -65,25 +65,22 @@ def test_encode_jpeg_has_stable_exact_bytes(quality, expected_sha256, expected_s
     assert hashlib.sha256(encoded).hexdigest() == expected_sha256
 
 
-def test_large_jpeg_path_passes_rgb_pixels_without_a_full_bgr_copy(monkeypatch):
+def test_encode_jpeg_reads_rgb_pixels_without_a_copy(monkeypatch):
+    """The native encoder reads a contiguous uint8 picture in place: no full
+    BGR copy and no other copy (2026-11-11)."""
+    from nkcolor import native_codecs
+
     calls = []
+    original = native_codecs._call
 
-    class Codec:
-        @staticmethod
-        def jpeg8_encode(pixels, **options):
-            calls.append((pixels, options))
-            return b"large-jpeg"
+    def record(core, name, *arguments):
+        calls.append(arguments)
+        return original(core, name, *arguments)
 
-    monkeypatch.setattr(primitives, "imagecodecs", Codec)
-    monkeypatch.setattr(primitives, "_LARGE_JPEG_BYTES", 1)
+    monkeypatch.setattr(native_codecs, "_call", record)
     source = np.arange(3 * 5 * 3, dtype=np.uint8).reshape(3, 5, 3)
 
     encoded = encode_jpeg(source, quality=87)
 
-    assert encoded == b"large-jpeg"
-    assert calls[0][0] is source
-    assert calls[0][1] == {
-        "level": 87,
-        "colorspace": "RGB",
-        "outcolorspace": "YCbCr",
-    }
+    assert encoded[:2] == b"\xff\xd8"
+    assert calls[0][0] == source.ctypes.data

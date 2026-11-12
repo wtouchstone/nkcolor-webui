@@ -21,6 +21,8 @@ from typing import Iterable, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from nkcolor import native_codecs
+
 
 ROI = Tuple[int, int, int, int]  # top, bottom, left, right; lower bounds excluded
 DETECT_LONG_EDGE = 1800
@@ -66,7 +68,7 @@ def _resize(image: np.ndarray) -> Tuple[np.ndarray, float]:
     if scale >= 1.0:
         return np.ascontiguousarray(image), 1.0
     size = (max(1, round(width * scale)), max(1, round(height * scale)))
-    return cv2.resize(np.ascontiguousarray(image), size, interpolation=cv2.INTER_AREA), scale
+    return native_codecs.resize_area(image, size), scale
 
 
 def _luminance(image: np.ndarray) -> np.ndarray:

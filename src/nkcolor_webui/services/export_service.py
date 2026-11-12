@@ -11,10 +11,9 @@ from time import perf_counter
 from typing import Callable, Dict, Mapping, Optional, Set
 import uuid
 
-import cv2
 import numpy as np
-import tifffile
 
+from nkcolor import native_codecs
 from nkcolor_webui.exporting import render_export_name
 from nkcolor_webui.immich import ImmichClient
 from nkcolor_webui.models import ExportRequest
@@ -67,18 +66,16 @@ class _ExportProfile:
         return {name: round(value, 1) for name, value in self._timings_ms.items()}
 
 
-#: The codec each format needs from imagecodecs; None means it is always present.
+#: The codec each format needs from imagecodecs; None means that the native
+#: library writes it (TIFF, PNG, JPEG and WebP since 2026-11-11).
 _FORMAT_CODECS = {
     "tiff": None,
     "png": None,
     "jxl": "JPEGXL",
-    "jpeg": "JPEG8",
-    "webp": "WEBP",
+    "jpeg": None,
+    "webp": None,
     "avif": "AVIF",
 }
-
-
-_TIFF_CODEC_NAMES = {"lzw": "LZW", "zstd": "Zstandard"}
 
 
 def export_format_availability() -> Dict[str, bool]:
@@ -99,8 +96,26 @@ def _reduce_bits(image: np.ndarray, bits: int) -> np.ndarray:
 
 
 def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> bytes:
-    """Encode one RGB image in memory with an imagecodecs format."""
+    """Encode one RGB image in memory.
+
+    The native library writes PNG, JPEG and WebP (``nkcolor.native_codecs``,
+    byte for byte the files of OpenCV and imagecodecs). JPEG XL and AVIF
+    still come from imagecodecs.
+    """
     format_name = encoding.format
+    if format_name == "png":
+        return native_codecs.encode_png(image, int(encoding["level"]))
+    if format_name == "jpeg":
+        return native_codecs.encode_jpeg_export(
+            image, int(encoding["quality"]), str(encoding["chroma"])
+        )
+    if format_name == "webp":
+        return native_codecs.encode_webp(
+            image,
+            int(encoding["quality"]),
+            int(encoding["effort"]),
+            bool(encoding["lossless"]),
+        )
     codec = _FORMAT_CODECS[format_name]
     if imagecodecs is None or not getattr(imagecodecs, codec).available:
         raise RuntimeError(
@@ -126,21 +141,6 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
             # Without it libjxl runs on one core. All cores gave the same
             # bytes, lossy and lossless, about 6 times faster (2026-11-06)
             numthreads=os.cpu_count() or 1,
-        )
-    if format_name == "jpeg":
-        return imagecodecs.jpeg8_encode(
-            image,
-            level=int(encoding["quality"]),
-            subsampling=str(encoding["chroma"]),
-            optimize=True,
-        )
-    if format_name == "webp":
-        lossless = bool(encoding["lossless"])
-        return imagecodecs.webp_encode(
-            image,
-            level=100 if lossless else int(encoding["quality"]),
-            lossless=lossless,
-            method=int(encoding["effort"]),
         )
     if format_name == "avif":
         lossless = bool(encoding["lossless"])
@@ -174,35 +174,14 @@ def _write_export_image_profiled(
     image = np.ascontiguousarray(image)
     timings["contiguous"] = (perf_counter() - started) * 1000.0
     if format_name == "tiff":
-        compression = str(encoding["compression"])
-        # tifffile writes Deflate itself; it needs imagecodecs for the others.
-        if compression in _TIFF_CODEC_NAMES and imagecodecs is None:
-            raise RuntimeError(
-                f"TIFF {_TIFF_CODEC_NAMES[compression]} compression is not available in this build"
-            )
+        # The native library writes the file as tifffile wrote it
+        # (``native_codecs.write_tiff``).
         started = perf_counter()
-        tifffile.imwrite(
-            path,
-            image,
-            photometric="rgb",
-            compression=None if compression == "none" else compression,
-            predictor=compression != "none",
-            metadata=None,
-        )
+        native_codecs.write_tiff(path, image, str(encoding["compression"]))
         timings["encode_write"] = (perf_counter() - started) * 1000.0
         return timings
     started = perf_counter()
-    if format_name == "png":
-        success, encoded = cv2.imencode(
-            ".png",
-            cv2.cvtColor(image, cv2.COLOR_RGB2BGR),
-            [cv2.IMWRITE_PNG_COMPRESSION, int(encoding["level"])],
-        )
-        if not success:
-            raise RuntimeError("could not encode the PNG export")
-        encoded = encoded.tobytes()
-    else:
-        encoded = _encode(image, encoding, bit_depth)
+    encoded = _encode(image, encoding, bit_depth)
     timings["encode"] = (perf_counter() - started) * 1000.0
     started = perf_counter()
     path.write_bytes(encoded)
