@@ -363,8 +363,9 @@ def test_status_route_preserves_the_complete_current_response(static_root, monke
         "tiff": True,
         "png": True,
         "jxl": False,
-        "jpeg": False,
-        "webp": False,
+        # JPEG and WebP are written in Rust, so they do not need imagecodecs
+        "jpeg": True,
+        "webp": True,
         "avif": False,
     }
 

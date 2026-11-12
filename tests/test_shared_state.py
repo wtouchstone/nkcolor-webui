@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 
+import cv2
+
 from nkcolor_webui import app
 from saved_records import saved_settings
 
@@ -495,7 +497,7 @@ def test_analysis_image_uses_the_captured_meter_and_rectangle():
 
     encoded, metadata = state.current_analysis_image()
 
-    decoded = app.cv2.imdecode(app.np.frombuffer(encoded, app.np.uint8), app.cv2.IMREAD_COLOR)
+    decoded = cv2.imdecode(app.np.frombuffer(encoded, app.np.uint8), cv2.IMREAD_COLOR)
     assert decoded.shape[:2] == (10, 20)
     assert metadata == {
         "capture_id": "capture-one",
