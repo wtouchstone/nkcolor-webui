@@ -207,6 +207,14 @@ def build_scan_command(
     base_density = options.get("base_density")
     if frame_rects and base_density:
         command.extend(("--base-density", *(repr(v) for v in _base_density(base_density))))
+    # Without rectangles, nkscan finds the frames itself. Since 0.19 it can
+    # reuse the frames that an earlier run found, and it trusts them while the
+    # unit reports no medium change. The Web UI asks the unit whether film is
+    # loaded through the Python library, and that question can consume the
+    # medium change report. A run could then reuse the frames of a strip that
+    # is no longer in the unit, so nkscan always finds the frames again here.
+    if not frame_rects:
+        command.append("--rediscover")
 
     film_format = str(options.get("format", ""))
     if film_format:

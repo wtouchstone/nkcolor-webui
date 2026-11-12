@@ -302,6 +302,61 @@ def test_scan_command_keeps_signed_frame_adjustment_with_reused_rectangle():
     assert "1:0:-10" in command
 
 
+def test_nkscan_finds_the_frames_again_when_it_finds_them_itself():
+    # nkscan 0.19 reuses an earlier run's frames until it sees a medium change.
+    # The Web UI's media polls can consume that report, so a run that finds
+    # its own frames must not reuse a strip that left the unit (2026-11-11).
+    command = build_scan_command(
+        "nkscan", Path("/tmp/session/scan"), {"film": "negative", "frames": [2]}
+    )
+
+    assert "--rediscover" in command
+
+
+def test_nkscan_reuses_no_discovery_when_the_frame_table_gives_rectangles():
+    command = build_scan_command(
+        "nkscan",
+        Path("/tmp/session/scan"),
+        {"film": "negative", "frame_rects": [{"frame": 1, "rect": [20, 0, 80, 40]}]},
+    )
+
+    assert "--rediscover" not in command
+    assert "1:20:0:80:40" in command
+
+
+def test_ls50_multisampling_reaches_the_scan_command_and_the_controls():
+    # nkscan 0.18 reads the LS-50 up to 16 times a line, with or without
+    # infrared, and reports max_samples 16 for it (user request, 2026-11-11)
+    class Caps:
+        vendor, product, revision, model = "Nikon", "LS-50 ED", "1.02", "LS-50"
+        x_dpi_range = y_dpi_range = (1, 4000)
+        optical_dpi, max_frames, thumbnail_dpi = 4000, 6, 500
+        focus_range, max_samples = (0, 1000), 16
+        framing, thumbnail, multi_line = "perforation", True, False
+        eject, autofocus, hardware_metering = True, True, False
+        interleavings = ["line"]
+
+    class Session:
+        capabilities = Caps()
+
+    scanner = object.__new__(DirectNkscan)
+    scanner.module = object()
+    scanner.lock = threading.Lock()
+    scanner._use = lambda _location, operation: operation(Session())
+
+    assert scanner.capabilities("usb:ls-50")["max_samples"] == 16
+
+    command = build_scan_command(
+        "nkscan",
+        Path("/tmp/session/scan"),
+        {"film": "negative", "samples": 16, "ir_dust_removal": "after_scan"},
+    )
+    assert command[command.index("--samples") + 1] == "16"
+    assert "--ir" in command
+    with pytest.raises(ValueError, match="samples must be between 1 and 16"):
+        build_scan_command("nkscan", Path("/tmp/session/scan"), {"samples": 17})
+
+
 def test_frame_thumbnail_uses_scanner_coordinates():
     scanner = object.__new__(DirectNkscan)
     scanner.lock = threading.Lock()

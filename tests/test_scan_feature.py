@@ -427,6 +427,40 @@ def test_settings_omit_frame_table_items_without_detected_rectangles(browser):
     assert result == [{"frame": 2, "rect": [10, 0, 20, 30]}]
 
 
+def test_ls50_samples_follow_the_readings_nkscan_reports(browser):
+    # nkscan 0.18 multi-samples on the LS-50 and reports max_samples 16. An
+    # older nkscan reports 1, and the control then keeps one reading.
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ScanFeature} = globalThis.NkcolorScanFeature;
+          const read = async maxSamples => {
+            const controls = makeScanFeatureControls();
+            controls.samples.value = '8';
+            const controller = new ScanFeature({
+              controls,
+              request: async () => ({
+                product: 'LS-50 ED', framing: 'perforation', optical_dpi: 4000,
+                x_dpi_range: [200, 4000], max_samples: maxSamples, multi_line: false,
+                eject: true, autofocus: true, focus_range: [0, 65535],
+                exposure_range: [10, 100000], exact_nikon: true,
+                nikon_cms: true, nikon_negative_meter: true, nkscan_dust: true,
+              }),
+              serializers: {capabilities: value => value},
+              frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
+            });
+            await controller.loadCapabilities();
+            return [controls.samples.max, controls.samples.value, controller.settings().samples];
+          };
+          return {current: await read(16), older: await read(1)};
+        })()
+        """
+    )
+
+    assert result["current"] == ["16", "8", 8]
+    assert result["older"] == ["1", "1", 1]
+
+
 def test_capabilities_update_supported_controls_and_report_state(browser):
     result = browser.evaluate(
         """
