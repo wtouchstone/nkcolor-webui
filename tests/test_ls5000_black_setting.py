@@ -161,9 +161,14 @@ def test_the_inversion_tab_and_preferences_have_the_controls():
     assert '<div id="ls5000BlackSection" class="hidden">' in inversion
     assert 'id="ls5000BlackClip" type="checkbox"' in inversion
     assert 'id="ls5000ChannelMix" type="checkbox"' in inversion
+    # User request, 2026-11-11: the name and the hover text, no help paragraph
+    tip = "Nikon Scan prevents the LS-8000 from ever rendering true black, unlike other Nikon scanners."
+    assert f'<label class="toggle" title="{tip}"><input id="ls5000BlackClip" type="checkbox"><span>LS-8000 black point fix</span></label>' in inversion
+    assert "field-help" not in inversion[inversion.index('id="ls5000BlackSection"'):inversion.index('id="ls5000ChannelMix"') + 200]
     defaults = html[html.index("<h2>Defaults</h2>"):]
     defaults = defaults[:defaults.index("</section>")]
     assert 'id="preferenceDefaultLs5000BlackClip" type="checkbox"' in defaults
+    assert f'<label class="toggle" title="{tip}"><input id="preferenceDefaultLs5000BlackClip" type="checkbox"><span>LS-8000 black point fix</span></label>' in defaults
     assert 'id="preferenceDefaultLs5000ChannelMix" type="checkbox"' in defaults
     for name in ("ls5000BlackSection", "ls5000BlackClip", "ls5000ChannelMix", "ls5000ChannelMixControl"):
         assert f"{name}:$('{name}')" in javascript

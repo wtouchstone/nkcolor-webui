@@ -186,8 +186,8 @@
     if (state.inversion_balance?.nikon === false) changes.push('Manual color balance');
     if (options.ls5000Black && state.ls5000_black?.clip === true) {
       changes.push(state.ls5000_black.channel_mix === true
-        ? 'LS-5000 black clip and channel mix'
-        : 'LS-5000 black clip');
+        ? 'LS-8000 black point fix and channel mix'
+        : 'LS-8000 black point fix');
     }
     // Only the inversion decides exactness. Color edits, highlight recovery,
     // dust removal and the enhancement processors work on Nikon's output.
@@ -766,7 +766,7 @@
         ls5000ChannelMix.checked = value.channel_mix === true;
         ls5000ChannelMix.disabled = !clip;
       }
-      const why = 'Turn on the LS-5000 black clip to use the channel mix.';
+      const why = 'Turn on the LS-8000 black point fix to use the channel mix.';
       for (const element of [ls5000ChannelMix, ls5000ChannelMixControl]) {
         if (!element) continue;
         if (clip) element.removeAttribute('title');

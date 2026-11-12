@@ -1099,7 +1099,7 @@ def test_ls5000_black_shows_only_for_an_ls8000_scan_and_rebuilds_nikon(browser):
     assert result["start"]["hidden"] is True
     assert result["start"]["payload"] is None
     assert result["start"]["mixDisabled"] is True
-    assert result["start"]["mixTitle"] == "Turn on the LS-5000 black clip to use the channel mix."
+    assert result["start"]["mixTitle"] == "Turn on the LS-8000 black point fix to use the channel mix."
     # A saved choice on another scanner stays saved but is not sent
     assert result["otherScanner"]["hidden"] is True
     assert result["otherScanner"]["clip"] is True
@@ -1138,7 +1138,7 @@ def test_ls5000_black_marks_the_inversion_as_modified_only_where_it_applies(brow
     )
     assert result == {
         "off": [],
-        "clip": ["LS-5000 black clip"],
-        "both": ["LS-5000 black clip and channel mix"],
+        "clip": ["LS-8000 black point fix"],
+        "both": ["LS-8000 black point fix and channel mix"],
         "otherScanner": [],
     }
