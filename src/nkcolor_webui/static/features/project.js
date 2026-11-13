@@ -234,6 +234,9 @@
       for (const crumb of data.breadcrumbs || []) {
         elements.breadcrumbs.append(this._folderButton(elements.breadcrumbs, crumb));
       }
+      // Show the end of a long path: the open folder is the useful part
+      elements.breadcrumbs.scrollLeft = elements.breadcrumbs.scrollWidth;
+      elements.path.scrollLeft = elements.path.scrollWidth;
 
       elements.list.replaceChildren();
       for (const folder of data.folders || []) {

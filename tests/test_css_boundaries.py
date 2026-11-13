@@ -52,19 +52,22 @@ EXPECTED_STYLE_HASHES = {
     # choice and eight color sliders with part tracks (25 new rules).
     # 2026-10-29: Pre-calibration gained Analyze grey scale and its chart
     # (8 new rules), then lost the slope match controls it replaces.
+    # 2026-11-13 (UI audit): the pins were stale since before this date; they
+    # now include the viewer toolbar wrap, wider select column, full-row
+    # folder and scanner fields, rail caption fix and the other audit rules.
     (1280, 900): {
-        "scan": "e882852249579add32b49bed02dff271813c3ac7ad53c6086f5642b02b51f5c6",
-        "precalibration": "adc97219dd667bf247b2ba85ca0d8f0ea2c0d52d15d5cabec90594973c0117ec",
-        "edit": "ae0ce18c8dc3ca4f57a445504db2a68acd9b81d430b944d1d88b00c3fdfbc9ee",
-        "export": "ddd6289f8a8ba68a0aba32b3ad4001fbab4998c0e4fe09cab247ebf1fa3cd8b0",
-        "viewer": "1e916992d67eacb74e9cbbadf2eb02da203caed981eeb536e38a90d55f94e054",
+        "scan": "c3cc120f46fe23ca4e0487ce95549657db72baf8e7e2ad1a9000cbc5fc9d6a31",
+        "precalibration": "712f0bc763d18b37803db0c32cb5e817c0c0bfbac4bd804b1a6634a334eba34d",
+        "edit": "455d3b17067c51837294d8aea5b6e004e38f17f8bc481ab23e1eb0702460e430",
+        "export": "0a72233b14c9ee5e6d5a54426e2a6903f45e5e71aad9366dd9430dae94ebb760",
+        "viewer": "56514cffe3d487d047aebbb8e61c6109acac8d0be6dd07a5987178ba435e87ca",
     },
     (780, 700): {
-        "scan": "5b96de3bef342732d9c74e573fc3318c9c587b21ab8454ab1fe9a07166127cb4",
-        "precalibration": "ee3869ac1f994f1b7fe7b1162be352c8bb1aff47dae3733ebb860a1d1b166fa9",
-        "edit": "149c7cbd4f7f592b6921ffedac89b360644db1ccd85fab7dac2bda00966c6744",
-        "export": "675ca2fa9fd34d39a76d7d5fb95f775c80fb3901510b9ab279a3dee6e62efdaa",
-        "viewer": "b186ab6db431c4d129200f9a62da05082f3ed01172ab20f55d77884e577ff67e",
+        "scan": "7d42fbdf45e34e5363319bb9d2d0446c9c53d35bdf044c81564134389b1a7219",
+        "precalibration": "736540b3ab29dd051872f48397f6c2b13dc1a8316ab429591e702053b7bdf064",
+        "edit": "c51ef4c7ed99f9d63da1e28445e37bf2d6162d9b9955c86b5e5937015b4163a8",
+        "export": "f9b19749726c355b5978930b0acfb0d81d630b2b1769e39a701552632463d402",
+        "viewer": "32405e61e108e201f58dd2ebcb5e08e466be6db6c77d350fd0e5910f80e761d3",
     },
 }
 
@@ -120,7 +123,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_611_unique_rules():
+def test_split_contains_623_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -149,10 +152,14 @@ def test_split_contains_611_unique_rules():
     # disabled sliders and switches (4).
     # 2026-11-10: net 0: the shared curve reference lines (2) replace the
     # density reference line and its hue graph rule (2).
+    # 2026-11-13: 623 rules. The pin said 611 while the stylesheets had 613;
+    # the UI audit added 10 (viewer toolbar 3 and its media group, rail
+    # caption 1, grading readout 1, label columns 2, log wrap 1, header
+    # status 1, dust settings 1).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 611
-    assert len(proposed) == 611
+    assert sum(proposed.values()) == 623
+    assert len(proposed) == 623
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

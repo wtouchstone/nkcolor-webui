@@ -121,7 +121,7 @@ def test_full_detail_toggle_updates_controls_and_requests_the_selected_quality(b
         "loaded": True,
         "status": ["status", "Ready."],
         "label": ["label", "Edited Nikon output"],
-        "timing": ["timing", "full detail · 42 ms · decode;dur=3"],
+        "timing": ["timing", "full detail · 42 ms"],
     }
 
 

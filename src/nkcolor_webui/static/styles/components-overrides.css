@@ -50,3 +50,10 @@ input.slider-value:focus{outline:0;border-color:var(--gold);background:#252525}.
 .frame-badge.marked{box-shadow:inset 0 0 0 1px currentColor}
 /* A double-click resets a slider; it must not select the label or nearby text (user report, 2026-11-06). The value field stays selectable for typing. */.slider-row{-webkit-user-select:none;user-select:none}.slider-row input.slider-value{-webkit-user-select:text;user-select:text}
 /* A disabled slider or switch reads as plainly unavailable (user report, 2026-11-06). */.slider-row:has(input[type=range]:disabled){opacity:.38;cursor:not-allowed}.slider-row:has(input[type=range]:disabled) *{cursor:not-allowed}.toggle.unavailable,.toggle:has(input:disabled){color:#6f6f6f;cursor:help}.toggle:has(input:disabled) input{opacity:.5}
+/* UI audit, 2026-11-13: a select shows its whole choice; a folder path and the
+   scanner name get the full row under their label; a long log line wraps; the
+   header status stays on one line. */
+label{grid-template-columns:minmax(0,1fr) minmax(92px,180px)}
+label:has(>.folder-field),label:has(>#device){grid-template-columns:minmax(0,1fr);gap:4px}
+pre{overflow-wrap:anywhere}
+.status{white-space:nowrap}

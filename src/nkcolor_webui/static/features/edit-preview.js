@@ -197,8 +197,8 @@
         this.services.renderFrames();
         this.services.setLabel(original ? 'Original Nikon output' : 'Edited Nikon output');
         const detail = this.resolution === 'full' ? 'full detail' : 'editor preview';
-        const stages = result.serverTiming || '';
-        this.services.setTiming(`${detail} · ${result.renderMs} ms${stages ? ` · ${stages}` : ''}`);
+        // The raw Server-Timing header stays out of the toolbar (UI audit, 2026-11-13)
+        this.services.setTiming(`${detail} · ${result.renderMs} ms`);
         const source = this.services.sourceFor({
           result,
           image: this.image,

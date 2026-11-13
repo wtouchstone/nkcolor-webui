@@ -141,3 +141,14 @@
 [data-hsl-part=luminance] #hslMagenta{--range-gradient:linear-gradient(90deg,#050505,#d64bb8 50%,#fff)}
 .edit-frame-card.has-light>span[data-frame-role=caption]{padding-right:40px}
 .edit-frame-card>.frame-badges{right:3px;bottom:2px}
+/* UI audit, 2026-11-13: the viewer toolbar never cuts off a button or a label.
+   Each item keeps one line; the toolbar takes a second row when the window is
+   narrow, and the viewer takes the height that is left. */
+.viewer-head>*{flex-shrink:0;white-space:nowrap}
+.viewer-head #viewLabel,.viewer-head #timing{flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media(min-width:851px){.edit-mode #editWorkspace{display:flex;flex-direction:column;overflow:hidden}:where(body:not(.viewer-only)) .viewer-head{flex-wrap:wrap;justify-content:flex-start;height:auto;min-height:30px;row-gap:4px;padding-bottom:6px}:where(body:not(.viewer-only)) .viewer-head #timing{margin-left:auto}:where(body:not(.viewer-only)) #editWorkspace>.viewer{flex:1 1 0;height:auto;min-height:0}}
+/* The rail caption sits inside its card: a stretched card made the square
+   image taller than the card's own row. */
+.edit-frame-list{align-items:start}
+/* Grading readouts use the same size as every other slider value. */
+.grade-field{font-size:11px}
