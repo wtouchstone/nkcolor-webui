@@ -153,9 +153,15 @@
 
     // Nikon Scan's Curves gamma (NikonScan4.ds MakeLut 0x10112cc5). For x
     // strictly between the black and white points, n = (x - P0.x) /
-    // (Plast.x - P0.x) and the value is spline(x) + n^(1/g) - n, clamped to
+    // (Plast.x - P0.x) and the gamma adds n^(1/g) - n to the curve value.
+    // Nikon adds it between the output black and white points: it clamps
+    // the value to 0..1 and then applies the output range (0x10112d5f to
+    // 0x10112db5). Here the output black and white points are P0.y and
+    // Plast.y, so the value is scaled into that range and back. With the
+    // output points at 0 and 1 this is spline(x) + n^(1/g) - n, clamped to
     // 0..1. A gamma of 1 returns the spline value unchanged. The server twin
-    // is nkcolor_webui/output_edit/curves.py apply_curve_gamma.
+    // is nkcolor_webui/output_edit/curves.py apply_curve_gamma, and the
+    // WebAssembly twin is browser-native/src/edit.rs.
     function toneCurveValue(points, gamma, x) {
       const value = evaluate(points, x);
       if (gamma === undefined || gamma === 1) return value;
@@ -163,7 +169,11 @@
       const high = points[points.length - 1][0];
       if (!(x > low && x < high)) return clamp01(value);
       const n = (x - low) / (high - low);
-      return clamp01(value + Math.pow(n, 1 / gamma) - n);
+      const bottom = points[0][1];
+      const top = points[points.length - 1][1];
+      if (top === bottom) return clamp01(value);
+      const normal = (value - bottom) / (top - bottom);
+      return clamp01(bottom + (top - bottom) * clamp01(normal + Math.pow(n, 1 / gamma) - n));
     }
 
     function curveGamma(output, channel) {

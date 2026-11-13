@@ -407,7 +407,9 @@
         return;
       }
       let [x, y] = raw.map(clamp01);
-      const margin = 0.005;
+      // The endGap option keeps the two end points of a two-point curve at
+      // least that far apart, as Nikon Scan's black and white input points.
+      const margin = points.length === 2 && this.options.endGap > 0.005 ? this.options.endGap : 0.005;
       if (drag.axis !== 'y') {
         x = Math.max(
           index ? points[index - 1][0] + margin : 0,

@@ -257,18 +257,28 @@ def apply_curve_gamma(
     """Add Nikon Scan's Curves gamma to curve values (``NikonScan4.ds`` MakeLut).
 
     For an input ``x`` strictly between the black and white points,
-    ``n = (x - P0.x) / (Plast.x - P0.x)`` and the value becomes
-    ``spline(x) + n ** (1 / gamma) - n`` (0x10112cc5). Nikon then clamps the
-    value to 0 to 1. A gamma of 1 returns ``curve_values`` unchanged.
+    ``n = (x - P0.x) / (Plast.x - P0.x)`` and the gamma adds
+    ``n ** (1 / gamma) - n`` to the curve value (0x10112cc5). Nikon adds it
+    between the output black and white points: it clamps the value to 0 to 1
+    and then applies the output range (0x10112d5f to 0x10112db5). Here the
+    output black and white points are ``P0.y`` and ``Plast.y``, so the value
+    is scaled into that range and back. With the output points at 0 and 1 the
+    value is ``spline(x) + n ** (1 / gamma) - n``, clamped to 0 to 1. A gamma
+    of 1 returns ``curve_values`` unchanged.
     """
     if gamma == 1.0:
         return curve_values
     low, high = points[0][0], points[-1][0]
+    bottom, top = float(points[0][1]), float(points[-1][1])
     x = np.asarray(inputs, dtype=np.float64)
     inside = (x > low) & (x < high)
+    values = np.asarray(curve_values, dtype=np.float64)
+    if top == bottom:
+        return np.clip(values, 0.0, 1.0).astype(np.float32)
     n = np.where(inside, (x - low) / (high - low), 0.0)
     bump = np.power(n, 1.0 / gamma) - n
-    values = np.asarray(curve_values, dtype=np.float64) + np.where(inside, bump, 0.0)
+    normal = np.clip((values - bottom) / (top - bottom) + bump, 0.0, 1.0)
+    values = np.where(inside, bottom + (top - bottom) * normal, values)
     return np.clip(values, 0.0, 1.0).astype(np.float32)
 
 

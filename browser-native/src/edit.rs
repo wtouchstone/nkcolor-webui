@@ -87,19 +87,29 @@ impl Curve {
             + (cubed - squared) * width * self.slopes[index + 1]
     }
 
-    /// `toneCurveValue`: the curve with Nikon Scan's Curves gamma.
+    /// `toneCurveValue`: the curve with Nikon Scan's Curves gamma. Nikon
+    /// adds the gamma between the output black and white points (P0.y and
+    /// Plast.y here): it clamps to 0..1 and then applies the output range
+    /// (NikonScan4.ds MakeLut 0x10112d5f to 0x10112db5).
     fn tone(&self, gamma: f64, x: f64) -> f64 {
         let value = self.evaluate(x);
         if gamma == 1.0 {
             return value;
         }
+        let last = self.points.len() - 1;
         let low = self.points[0][0];
-        let high = self.points[self.points.len() - 1][0];
+        let high = self.points[last][0];
         if !(x > low && x < high) {
             return clamp01(value);
         }
         let n = (x - low) / (high - low);
-        clamp01(value + js::pow(n, 1.0 / gamma) - n)
+        let bottom = self.points[0][1];
+        let top = self.points[last][1];
+        if top == bottom {
+            return clamp01(value);
+        }
+        let normal = (value - bottom) / (top - bottom);
+        clamp01(bottom + (top - bottom) * clamp01(normal + js::pow(n, 1.0 / gamma) - n))
     }
 }
 

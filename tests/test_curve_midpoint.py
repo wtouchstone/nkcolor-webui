@@ -95,6 +95,25 @@ def test_gamma_result_is_clamped_like_nikon():
     assert float(values.min()) >= 0.0
 
 
+def test_gamma_stays_between_the_output_black_and_white_points():
+    # Nikon Scan clamps the curve value after the gamma and then applies the
+    # output range (NikonScan4.ds MakeLut 0x10112d5f to 0x10112db5). User
+    # report, 2026-11-13: with the grey triangle moved, a lowered output
+    # white point crushed the shadows, and a raised output black point
+    # clipped the highlights.
+    x = np.linspace(0.0, 1.0, 257)
+    lowered = ((0.0, 0.0), (1.0, 0.5))
+    raised = ((0.0, 0.6), (1.0, 1.0))
+    flat = ((0.0, 0.4), (1.0, 0.4))
+
+    def tone(points, gamma):
+        return apply_curve_gamma(evaluate_curve_python(x.astype(np.float32), points), x, points, gamma)
+
+    assert tone(lowered, 0.5) == pytest.approx(0.5 * x ** 2, abs=1e-6)
+    assert tone(raised, 2.0) == pytest.approx(0.6 + 0.4 * np.sqrt(x), abs=1e-6)
+    assert tone(flat, 2.0) == pytest.approx(np.full_like(x, 0.4), abs=1e-6)
+
+
 def test_midpoint_position_follows_the_black_and_white_points():
     assert midpoint_input(((0.0, 0.0), (1.0, 1.0)), 1.0) == 0.5
     assert midpoint_input(((0.2, 0.0), (1.0, 1.0)), 1.0) == pytest.approx(0.6)
@@ -130,7 +149,7 @@ def page():
 
 
 @needs_chrome
-@pytest.mark.parametrize("points", [UNIT, SHIFTED, [[0.1, 0.05], [0.45, 0.6], [0.9, 0.95]]])
+@pytest.mark.parametrize("points", [UNIT, SHIFTED, [[0.1, 0.05], [0.45, 0.6], [0.9, 0.95]], [[0, 0.6], [1, 1]], [[0.2, 0], [0.8, 0.5]], [[0, 0.4], [1, 0.4]]])
 @pytest.mark.parametrize("gamma", [1.0, 0.45, 1.8, 3.0])
 def test_browser_tone_curve_gamma_matches_the_server(page, points, gamma):
     xs = np.linspace(0.0, 1.0, 129)
