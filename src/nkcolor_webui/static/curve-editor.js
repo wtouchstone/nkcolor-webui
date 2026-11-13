@@ -287,11 +287,24 @@
       return clamp ? point.map(clamp01) : point;
     }
 
+    // Where a point is drawn, and the value a drag at a drawn height stores.
+    // A curve with Nikon Scan's Curves gamma draws a point off its stored
+    // value (the shownY and storedY options); other curves draw it there.
+    shownY(selection, points, index) {
+      return this.options.shownY ? this.options.shownY(selection, points, index) : points[index][1];
+    }
+
+    storedY(selection, points, index, x, y) {
+      return this.options.storedY ? this.options.storedY(selection, points, index, x, y) : y;
+    }
+
+    // The drawn height of a point stays between the drawn heights of its
+    // neighbours, so the drawn curve passes the points in order.
     constrainedY(selection, points, index, _x, y) {
       if (this.options.monotone?.(selection) === false) return clamp01(y);
       return Math.max(
-        index ? points[index - 1][1] : 0,
-        Math.min(index < points.length - 1 ? points[index + 1][1] : 1, clamp01(y)),
+        index ? this.shownY(selection, points, index - 1) : 0,
+        Math.min(index < points.length - 1 ? this.shownY(selection, points, index + 1) : 1, clamp01(y)),
       );
     }
 
@@ -349,8 +362,10 @@
           if (x <= points[0][0] + margin || x >= points[points.length - 1][0] - margin) return;
           index = 1;
           while (points[index][0] < x) index += 1;
-          y = this.constrainedY(selection, points, index, x, y);
           points.splice(index, 0, [x, y]);
+          points[index][1] = this.storedY(
+            selection, points, index, x, this.constrainedY(selection, points, index, x, y),
+          );
           added = true;
         }
       }
@@ -364,7 +379,7 @@
           ? [0, 0]
           : [
             points[index][0] - pointer[0],
-            (this.ring(selection) ? this.ringY(points[index][1]) : points[index][1]) - pointer[1],
+            (this.ring(selection) ? this.ringY(points[index][1]) : this.shownY(selection, points, index)) - pointer[1],
           ],
         before,
         removed: false,
@@ -419,7 +434,9 @@
         x = points[index][0];
       }
       if (drag.axis !== 'x') {
-        points[index][1] = this.constrainedY(drag.selection, points, index, x, y);
+        points[index][1] = this.storedY(
+          drag.selection, points, index, x, this.constrainedY(drag.selection, points, index, x, y),
+        );
       }
       if (drag.axis !== 'y') points[index][0] = x;
       this.changed();

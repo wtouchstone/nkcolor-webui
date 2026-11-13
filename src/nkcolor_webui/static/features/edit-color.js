@@ -105,32 +105,8 @@
   }
 
   // One unit of the 260-unit tone graph, as a fraction of the input range.
-  // Nikon Scan sets its triangle limits in graph pixels.
+  // Nikon Scan sets the black and white point gap in graph pixels.
   const TONE_PIXEL = 1 / 260;
-
-  // Nikon Scan's choice among the black, grey and white input triangles
-  // under the Curves graph (NikonScan4.ds 0x10112193 to 0x10112249). The
-  // triangle nearest to the pointer wins. When two triangles are equally
-  // near, a pointer outside the pair takes the one on its side, and a
-  // pointer between them takes neither. The return value is 'black',
-  // 'grey', 'white' or null.
-  function nearestInputTriangle(x, black, grey, white) {
-    const toBlack = Math.abs(x - black);
-    const toGrey = Math.abs(x - grey);
-    const toWhite = Math.abs(x - white);
-    if (toGrey > toBlack && toBlack < toWhite) return 'black';
-    if (toGrey < toBlack && toGrey < toWhite) return 'grey';
-    if (toWhite < toBlack && toWhite < toGrey) return 'white';
-    if (toBlack === toGrey) {
-      if (x < black) return 'black';
-      return x > grey ? 'grey' : null;
-    }
-    if (toWhite === toGrey) {
-      if (x < grey) return 'grey';
-      return x > white ? 'white' : null;
-    }
-    return null;
-  }
 
   function curveRadius(plot, pixels) {
     const box = plot.getBoundingClientRect();
@@ -506,6 +482,20 @@
         points => (points[0][0] + points[points.length - 1][0]) / 2,
       );
       this._toneGamma = optionalFunction(curves.toneGamma, 'curves.toneGamma', () => 1);
+      // Nikon Scan draws a curve point on the curve that the gamma shapes,
+      // and a drag stores the value under the gamma (edit-pixels.js
+      // tonePointShown and tonePointStored). Without them a point is drawn
+      // at its stored value.
+      this._tonePointShown = optionalFunction(
+        curves.tonePointShown,
+        'curves.tonePointShown',
+        (points, _gamma, index) => points[index][1],
+      );
+      this._tonePointStored = optionalFunction(
+        curves.tonePointStored,
+        'curves.tonePointStored',
+        (_points, _gamma, _index, _x, y) => y,
+      );
       this._hueColor = optionalFunction(
         curves.hueColor,
         'curves.hueColor',
@@ -722,10 +712,16 @@
         draw: () => this.drawToneCurve(),
         preview: () => this._preview('curve'),
         commit: detail => this._curveCommit('curve', detail),
-        special: (event, selection, pointer) => this._toneInputTriangle(event, selection, pointer),
+        special: (event, selection) => this._toneMidpointDrag(event, selection),
         // Nikon Scan keeps the black and white input points two graph
         // pixels apart (NikonScan4.ds 0x10111a54 and 0x10111ef2).
         endGap: 2 * TONE_PIXEL,
+        shownY: (selection, points, index) => this._tonePointShown(
+          points, this.toneGamma(selection.key), index,
+        ),
+        storedY: (selection, points, index, x, y) => this._tonePointStored(
+          points, this.toneGamma(selection.key), index, x, y,
+        ),
       }));
       this._lchEditor = new this._CurveEditor({
         mode: 'lch',
@@ -1193,48 +1189,17 @@
       output.curve_gamma[channel] = gamma;
     }
 
-    // A press on the black, grey or white input triangle under the graph.
-    // Nikon Scan takes the triangle nearest to the pointer, so the grey
-    // triangle cannot cover the black or white one (user report,
-    // 2026-11-13). The black and white triangles drag the end points along
-    // the input axis.
-    _toneInputTriangle(event, selection, pointer) {
-      const target = event.target;
-      const onGrey = target.dataset.curveMidpoint !== undefined;
-      if (!onGrey && target.dataset.curveAxis !== 'x') return null;
-      const points = selection.points;
-      const last = points.length - 1;
-      const black = points[0][0];
-      const white = points[last][0];
-      const grey = this._toneMidpoint(points, this.toneGamma(selection.key));
-      const choice = nearestInputTriangle(pointer[0], black, grey, white);
-      if (choice === 'black') return {index: 0, axis: 'x'};
-      if (choice === 'white') return {index: last, axis: 'x'};
-      // Nikon Scan starts no drag for a press between two triangles at the
-      // same distance.
-      if (choice === null) return {handle: {move: () => false}};
-      return this._toneMidpointDrag(selection);
-    }
-
-    // Nikon Scan's grey triangle (NikonScan4.ds 0x101119e9 to 0x10111a4a):
-    // the pointer stays at least one graph pixel inside the black and white
-    // points, and the drag sets the channel gamma from the triangle's place
-    // between them (0x10110bd0). The gamma stays when the black or white
-    // point moves, so the triangle keeps its place between them. It changes
-    // the curve shape and adds no point.
-    _toneMidpointDrag(selection) {
+    // Nikon Scan's grey triangle (NikonScan4.ds 0x10110bd0): a drag sets the
+    // channel gamma from the triangle's place between the black and white
+    // points. It changes the curve shape and adds no point.
+    _toneMidpointDrag(event, selection) {
+      if (event.target.dataset.curveMidpoint === undefined) return null;
       const channel = selection.key;
       const before = this.toneGamma(channel);
       return {
         handle: {
           move: pointer => {
-            const points = selection.points;
-            const low = points[0][0] + TONE_PIXEL;
-            const high = points[points.length - 1][0] - TONE_PIXEL;
-            let x = clamp01(pointer[0]);
-            if (x < low) x = low;
-            else if (x > high) x = high;
-            const gamma = this._toneGamma(points, x);
+            const gamma = this._toneGamma(selection.points, pointer[0]);
             if (gamma === this.toneGamma(channel)) return false;
             this._setToneGamma(channel, gamma);
             return true;
@@ -1521,22 +1486,23 @@
       return path;
     }
 
-    _drawHandles(elements, points, color) {
+    _drawHandles(elements, points, color, shown = index => points[index][1]) {
       const visibleRadius = curveRadius(elements.plot, 3);
       const hitRadius = curveRadius(elements.plot, 9);
       const document = elements.plot.ownerDocument;
       elements.handles.replaceChildren();
       points.forEach((point, index) => {
+        const y = shown(index);
         const hit = svgElement(document, 'circle', {
           cx: toneX(point[0]),
-          cy: toneY(point[1]),
+          cy: toneY(y),
           r: hitRadius,
           class: 'handle curve-handle-hit',
         });
         hit.dataset.curveIndex = index;
         const dot = svgElement(document, 'circle', {
           cx: toneX(point[0]),
-          cy: toneY(point[1]),
+          cy: toneY(y),
           r: visibleRadius,
           fill: color,
           class: 'curve-handle-dot',
@@ -1571,7 +1537,7 @@
           : this._sourceHistograms,
         channel,
       });
-      this._drawHandles(elements, points, color);
+      this._drawHandles(elements, points, color, index => this._tonePointShown(points, gamma, index));
       if (elements.axisHandles) {
         const document = elements.plot.ownerDocument;
         elements.axisHandles.replaceChildren();

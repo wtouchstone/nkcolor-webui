@@ -138,6 +138,40 @@
     return Math.min(GAMMA_MAX, Math.max(GAMMA_MIN, Math.log(fraction) / Math.log(0.5)));
   }
 
+  // Where a curve point is drawn and how a drag stores it when the Curves
+  // gamma is not 1. Nikon Scan draws an interior point at its stored value
+  // plus the gamma term, n^(1/g) - n (NikonScan4.ds 0x1010cc67 to
+  // 0x1010ccb6), and a drag stores the pointer value minus that term
+  // (0x10111e29 to 0x10111e62). The end points take no term. So the point
+  // stays on the drawn curve, and the curve goes through a dragged point.
+  // Here the term acts between the output black and white points (P0.y and
+  // Plast.y), as in toneCurveValue.
+  function toneGammaTerm(points, gamma, x) {
+    if (gamma === undefined || gamma === 1) return 0;
+    const low = points[0][0];
+    const high = points[points.length - 1][0];
+    if (!(x > low && x < high)) return 0;
+    const n = (x - low) / (high - low);
+    return (points[points.length - 1][1] - points[0][1]) * (Math.pow(n, 1 / gamma) - n);
+  }
+
+  function tonePointShown(points, gamma, index) {
+    const last = points.length - 1;
+    const [x, y] = points[index];
+    if (index === 0 || index === last || gamma === undefined || gamma === 1) return y;
+    const bottom = points[0][1];
+    const top = points[last][1];
+    if (top === bottom) return clamp01(y);
+    const low = Math.min(bottom, top);
+    const high = Math.max(bottom, top);
+    return clamp01(Math.max(low, Math.min(high, y + toneGammaTerm(points, gamma, x))));
+  }
+
+  function tonePointStored(points, gamma, index, x, shown) {
+    if (index === 0 || index === points.length - 1) return shown;
+    return shown - toneGammaTerm(points, gamma, x);
+  }
+
   function createPixelMath(options = {}) {
     const evaluate = requireFunction(options.evaluate, 'curve evaluate');
     const curveIsIdentity = requireFunction(options.curveIsIdentity, 'curve identity');
@@ -419,6 +453,8 @@
       toneCurveValue,
       toneMidpointInput,
       toneGammaForMidpoint,
+      tonePointShown,
+      tonePointStored,
       outputLuts,
       gradingOffsets,
       hueCurveShift,

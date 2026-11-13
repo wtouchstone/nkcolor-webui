@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from browser_harness import CHROME, running_browser
@@ -1030,78 +1031,105 @@ def test_grey_midpoint_drag_sets_the_channel_gamma_and_adds_no_point(browser):
     assert result["afterWhite"] == pytest.approx(0.2 + 0.4 * 0.25)
 
 
-def test_nearest_input_triangle_takes_the_press_like_nikon_scan(browser):
-    # User report, 2026-11-13: after the grey triangle moved next to the
-    # black one, a press on the black triangle grabbed the grey one, and at
-    # the gamma limit nothing moved. Nikon Scan takes the triangle nearest
-    # to the pointer (NikonScan4.ds 0x10112193 to 0x10112249), keeps the
-    # grey pointer one graph pixel inside the black and white points
-    # (0x101119e9), and keeps black and white two graph pixels apart
-    # (0x10111a54, 0x10111ef2).
+def test_black_and_white_input_points_stay_two_graph_pixels_apart(browser):
+    # Nikon Scan keeps the black input point two graph pixels left of the
+    # white one and the white two right of the black (NikonScan4.ds
+    # 0x10111a54, 0x10111ef2).
     result = browser.evaluate(
         """
         (()=>{
-          const math=NkcolorEditPixelsFeature.createPixelMath({evaluate:NkcolorCurveEditor.evaluateCurve,
-            curveIsIdentity:()=>false,hueCurveIsIdentity:()=>true});
-          const fixture=makeEditColorFeature({curves:{toneValue:math.toneCurveValue,
-            toneMidpoint:math.toneMidpointInput,toneGamma:math.toneGammaForMidpoint}});
+          const fixture=makeEditColorFeature();
           fixture.feature.bind();
           const at=input=>30+input*260;
-          const grey=()=>fixture.toneMidpoint.firstElementChild;
           const axis=index=>fixture.toneAxisHandles.querySelector(`[data-curve-axis="x"][data-curve-index="${index}"]`);
           const drag=(target,from,to)=>{
             target.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:5,clientX:at(from),clientY:305}));
             fixture.tonePlot.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:5,clientX:at(to),clientY:305}));
             fixture.tonePlot.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:5,clientX:at(to),clientY:305}));
           };
-          const read=()=>({points:fixture.state.output.curves.master.map(point=>point.slice()),
-            gamma:fixture.state.output.curve_gamma.master});
-          const set=(points,gamma)=>{
-            fixture.state.output.curves.master=points;
-            fixture.state.output.curve_gamma={master:gamma,red:1,green:1,blue:1};
-            fixture.feature.drawToneCurve();
-          };
           const answer={};
-          // The grey triangle sits 0.0125 right of the black one and is
-          // drawn over it. A press on the black triangle's place moves black.
-          set([[0.5,0],[0.6,1]],3);
-          drag(grey(),0.5,0.4);
-          answer.black=read();
-          // A press nearest to the grey triangle moves grey.
-          set([[0.4,0],[0.6,1]],3);
-          drag(axis(0),0.425,0.55);
-          answer.grey=read();
-          // A press nearest to the white triangle moves white. The point
-          // keeps its offset from the pointer, as every curve point does.
-          set([[0.4,0],[0.6,1]],1);
-          drag(grey(),0.59,0.7);
-          answer.white=read();
-          // A press halfway between two triangles starts no drag.
-          set([[0.25,0],[0.75,1]],1);
-          drag(axis(0),0.375,0.1);
-          answer.between=read();
-          // The grey pointer stays one graph pixel inside black and white.
-          set([[0.5,0],[0.5+2/260,1]],1);
-          drag(grey(),0.5+1/260,0);
-          answer.narrow=read();
-          // Black stops two graph pixels left of white.
-          set([[0,0],[0.5,1]],1);
+          fixture.state.output.curves.master=[[0,0],[0.5,1]];fixture.feature.drawToneCurve();
           drag(axis(0),0,0.9);
-          answer.gap=read().points[0][0];
+          answer.black=fixture.state.output.curves.master[0][0];
+          fixture.state.output.curves.master=[[0.5,0],[1,1]];fixture.feature.drawToneCurve();
+          drag(axis(1),1,0.1);
+          answer.white=fixture.state.output.curves.master[1][0];
           fixture.feature.dispose();return answer;
         })()
         """
     )
 
-    assert result["black"] == {"points": [[0.4, 0], [0.6, 1]], "gamma": 3}
-    assert result["grey"]["points"] == [[0.4, 0], [0.6, 1]]
-    assert result["grey"]["gamma"] == 0.45
-    assert result["white"]["points"][0] == [0.4, 0]
-    assert result["white"]["points"][1] == pytest.approx([0.71, 1])
-    assert result["white"]["gamma"] == 1
-    assert result["between"] == {"points": [[0.25, 0], [0.75, 1]], "gamma": 1}
-    assert result["narrow"]["gamma"] == pytest.approx(1.0)
-    assert result["gap"] == pytest.approx(0.5 - 2 / 260)
+    assert result["black"] == pytest.approx(0.5 - 2 / 260)
+    assert result["white"] == pytest.approx(0.5 + 2 / 260)
+
+
+def test_curve_point_stays_on_the_curve_with_the_grey_midpoint_moved(browser):
+    # User report, 2026-11-13: with the grey midpoint moved, an added point
+    # was drawn off the curve, and a drag moved the point but not the curve.
+    # Nikon Scan draws an interior point at its stored value plus the gamma
+    # term (NikonScan4.ds 0x1010cc67 to 0x1010ccb6) and a drag stores the
+    # pointer value minus that term (0x10111e29 to 0x10111e62).
+    result = browser.evaluate(
+        """
+        (()=>{
+          const math=NkcolorEditPixelsFeature.createPixelMath({evaluate:NkcolorCurveEditor.evaluateCurve,
+            curveIsIdentity:()=>false,hueCurveIsIdentity:()=>true});
+          const fixture=makeEditColorFeature({curves:{toneValue:math.toneCurveValue,
+            toneMidpoint:math.toneMidpointInput,toneGamma:math.toneGammaForMidpoint,
+            tonePointShown:math.tonePointShown,tonePointStored:math.tonePointStored}});
+          fixture.feature.bind();
+          const gamma=2;
+          fixture.state.output.curves.master=[[0,0],[1,1]];
+          fixture.state.output.curve_gamma={master:gamma,red:1,green:1,blue:1};
+          fixture.feature.drawToneCurve();
+          const px=x=>30+260*x,py=y=>290-260*y;
+          const fromY=value=>(290-value)/260;
+          const curveAt=x=>{
+            const d=fixture.tonePlot.querySelector(':scope > path').getAttribute('d');
+            const pts=d.split(/[ML]/).filter(Boolean).map(item=>item.trim().split(' ').map(Number));
+            const target=px(x);
+            for(let i=1;i<pts.length;i+=1){
+              if(pts[i][0]>=target){const t=(target-pts[i-1][0])/(pts[i][0]-pts[i-1][0]);
+                return fromY(pts[i-1][1]+t*(pts[i][1]-pts[i-1][1]))}
+            }
+            return null;
+          };
+          const look=index=>{
+            const points=fixture.state.output.curves.master;
+            const dot=fixture.tonePlot.querySelectorAll('.curve-handle-dot')[index];
+            const x=points[index][0];
+            return {x,dot:fromY(Number(dot.getAttribute('cy'))),line:curveAt(x),
+              transfer:math.toneCurveValue(points,gamma,x),points:points.map(point=>point.slice())};
+          };
+          fixture.tonePlot.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:6,
+            clientX:px(0.38),clientY:py(0.53)}));
+          const added=look(1);
+          fixture.tonePlot.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:6,
+            clientX:px(0.5),clientY:py(0.75)}));
+          const dragged=look(1);
+          fixture.tonePlot.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:6,
+            clientX:px(0.5),clientY:py(0.75)}));
+          fixture.feature.dispose();
+          return {added,dragged};
+        })()
+        """
+    )
+
+    from nkcolor_webui.output_edit import apply_curve_gamma
+    from nkcolor_webui.output_edit.curves import evaluate_curve_python
+
+    for name, target in (("added", (0.38, 0.53)), ("dragged", (0.5, 0.75))):
+        state = result[name]
+        assert state["x"] == pytest.approx(target[0], abs=1e-6)
+        # The point is drawn under the pointer, on the drawn curve, and the
+        # browser and server transfer functions go through it.
+        assert state["dot"] == pytest.approx(target[1], abs=1e-6)
+        assert state["line"] == pytest.approx(target[1], abs=2e-3)
+        assert state["transfer"] == pytest.approx(target[1], abs=1e-6)
+        curve = tuple(tuple(point) for point in state["points"])
+        x = np.asarray([state["x"]])
+        server = apply_curve_gamma(evaluate_curve_python(x.astype(np.float32), curve), x, curve, 2.0)
+        assert float(server[0]) == pytest.approx(target[1], abs=1e-5)
 
 
 def test_banding_switch_is_disabled_only_on_a_certain_super_fine_scan(browser):
