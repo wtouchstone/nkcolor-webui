@@ -4,8 +4,10 @@ nkcolor Windows x86-64 test build
 2. Keep the runtime and bin folders beside nkcolor-server.exe.
 3. Change the scanner to the generic WinUSB driver.
 4. Double-click nkcolor-server.exe.
-5. Keep the console window open.
-6. Open the address shown in the console if the browser does not open.
+5. On the first launch, answer the question in the console: type y or n,
+   then press Enter.
+6. Keep the console window open.
+7. Open the address shown in the console if the browser does not open.
 
 Server output and crash details are stored at:
 %USERPROFILE%\Pictures\nkcolor\logs\nkcolor-server.log

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -138,6 +139,88 @@ def _open_browser(url: str) -> None:
         print(f"Could not open the browser: {error}", flush=True)
 
 
+BROWSER_CHOICE_FILE = "browser-choice.json"
+_QUESTION_COLOUR = "\033[1;33m"
+_COLOUR_END = "\033[0m"
+
+
+def _saved_browser_choice(path: Path) -> Optional[bool]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("open_browser")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, bool) else None
+
+
+def _console_colour() -> bool:
+    """Turn on colour codes in a Windows console, and say if colour is wanted."""
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.name == "nt" and sys.stdout.isatty():
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.GetStdHandle(-11)
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+        except (AttributeError, OSError):
+            pass
+    return True
+
+
+def _ask_browser_choice(path: Path) -> Optional[bool]:
+    """Ask once if the server opens the browser at startup, and save the answer.
+
+    User direction, 2026-11-13: ask on first launch, in a colour that stands
+    out, because it is the only question in setup.
+    """
+    colour = _console_colour()
+    question = "Open nkcolor in your default browser each time the server starts? [Y/n] "
+    if colour:
+        question = f"{_QUESTION_COLOUR}{question}{_COLOUR_END}"
+    while True:
+        print("", flush=True)
+        try:
+            answer = input(question).strip().lower()
+        except EOFError:
+            print("", flush=True)
+            return None
+        if answer in ("", "y", "yes"):
+            choice = True
+            break
+        if answer in ("n", "no"):
+            choice = False
+            break
+        print("Type y for yes or n for no.", flush=True)
+    try:
+        path.write_text(json.dumps({"open_browser": choice}) + "\n", encoding="utf-8")
+        print(f"nkcolor saved your answer. Delete {path} to see the question again.", flush=True)
+    except OSError as error:
+        print(f"nkcolor could not save your answer: {error}", flush=True)
+    print("", flush=True)
+    return choice
+
+
+def browser_choice(flag: Optional[bool], data_folder: Path) -> bool:
+    """Whether the server opens the default browser when it is ready.
+
+    ``--browser`` and ``--no-browser`` decide for this start only. Otherwise
+    the saved answer decides. With no saved answer, the server asks when a
+    person can answer: a desktop session and a console for input.
+    """
+    if flag is not None:
+        return flag
+    path = data_folder / BROWSER_CHOICE_FILE
+    saved = _saved_browser_choice(path)
+    if saved is not None:
+        return saved
+    if not has_desktop_session() or not sys.stdin or not sys.stdin.isatty():
+        return False
+    return bool(_ask_browser_choice(path))
+
+
 def announce(host: str, port: int, open_browser: bool) -> None:
     urls = server_urls(host, port)
     print("", flush=True)
@@ -194,8 +277,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--nkscan", help="use a different nkscan executable")
     parser.add_argument("--data-folder", type=Path, help="folder for shared nkcolor settings and presets")
     parser.add_argument("--project", type=Path, help="roll folder to open at startup")
-    parser.add_argument("--browser", dest="browser", action="store_true", default=False)
-    parser.add_argument("--no-browser", dest="browser", action="store_false")
+    parser.add_argument(
+        "--browser", dest="browser", action="store_true", default=None,
+        help="open the default browser for this start, without the first-launch question",
+    )
+    parser.add_argument(
+        "--no-browser", dest="browser", action="store_false",
+        help="do not open a browser for this start, and do not ask",
+    )
     parser.add_argument(
         "--trace", action="store_true", default=False,
         help="write a verbose performance trace beside the server log (also NKCOLOR_TRACE=1)",
@@ -240,6 +329,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     data_folder = (args.data_folder or default_library()).expanduser().resolve()
     data_folder.mkdir(parents=True, exist_ok=True)
+    try:
+        open_browser = browser_choice(args.browser, data_folder)
+    except KeyboardInterrupt:
+        print("\nnkcolor stopped.", flush=True)
+        return 0
     log_path = configure_logging()
     token = secrets.token_urlsafe(18) if args.token == "auto" else ("" if args.token == "none" else args.token)
     nkscan = args.nkscan or bundled_nkscan()
@@ -290,7 +384,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             nkscan,
             data_folder,
             project=args.project,
-            ready=lambda: announce(args.host, args.port, args.browser),
+            ready=lambda: announce(args.host, args.port, open_browser),
         )
     except KeyboardInterrupt:
         print("\nnkcolor stopped.", flush=True)

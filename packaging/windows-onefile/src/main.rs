@@ -15,6 +15,8 @@ const PAYLOAD_SHA256: &str = env!("NKCOLOR_PAYLOAD_SHA256");
 const STD_INPUT_HANDLE: u32 = -10_i32 as u32;
 const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
 const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
+const STD_OUTPUT_HANDLE: u32 = -11_i32 as u32;
+const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
 
 #[link(name = "Kernel32")]
 unsafe extern "system" {
@@ -34,6 +36,23 @@ fn disable_console_quick_edit() -> io::Result<()> {
     }
     let mode = (mode | ENABLE_EXTENDED_FLAGS) & !ENABLE_QUICK_EDIT_MODE;
     if unsafe { SetConsoleMode(input, mode) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+// The server colours its first-launch question. The classic Windows console
+// shows colour codes only when this mode is on (2026-11-13).
+fn enable_console_colour() -> io::Result<()> {
+    let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if output.is_null() || output == (-1_isize as *mut std::ffi::c_void) {
+        return Err(io::Error::last_os_error());
+    }
+    let mut mode = 0_u32;
+    if unsafe { GetConsoleMode(output, &mut mode) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { SetConsoleMode(output, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -161,6 +180,13 @@ fn main() {
             "WARN",
             &format!("could not disable console Quick Edit: {error}"),
         ),
+    }
+    if let Err(error) = enable_console_colour() {
+        append_log(
+            &log,
+            "WARN",
+            &format!("could not turn on console colour: {error}"),
+        );
     }
     println!("Server log: {}", log_path.display());
     append_log(&log, "INFO", "launcher started");

@@ -66,3 +66,18 @@ def test_windows_launchers_disable_quick_edit_before_starting_server():
         assert "ENABLE_EXTENDED_FLAGS" in source
         assert "& !ENABLE_QUICK_EDIT_MODE" in source
         assert setup < spawn
+
+
+def test_windows_launchers_turn_on_console_colour_before_starting_server():
+    """The first-launch question is in colour (2026-11-13)."""
+    root = Path(__file__).resolve().parents[1]
+    for path in (
+        "packaging/windows-launcher/src/main.rs",
+        "packaging/windows-onefile/src/main.rs",
+    ):
+        source = (root / path).read_text()
+        setup = source.index("if let Err(error) = enable_console_colour()")
+        spawn = source.index(".spawn()")
+
+        assert "mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING" in source
+        assert setup < spawn

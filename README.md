@@ -122,8 +122,11 @@ command window for `nkcolor-server/nkcolor-server.exe`. On macOS, double-click
 `Start nkcolor.command`, or run `./start-nkcolor.sh` from Terminal.
 
 The server prints the URL for this machine and each local-network IP address.
-It does not open a browser by default. Use `--browser` to open the default
-browser when a desktop session exists. Scans are stored outside the executable
+On the first launch, it asks if it opens the default browser at each start.
+It saves the answer in `browser-choice.json` in the data folder. Delete that
+file to see the question again. `--browser` and `--no-browser` decide one
+start and skip the question. It does not ask without a desktop session or a
+console for input. Scans are stored outside the executable
 in the selected roll folder.
 
 Use `--data-folder PATH` to select the folder for settings and presets that
