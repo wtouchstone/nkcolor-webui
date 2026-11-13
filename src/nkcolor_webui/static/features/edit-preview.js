@@ -75,6 +75,11 @@
       this.rawActive = false;
       this.currentUrl = null;
       this.rawUrl = null;
+      // What the image element holds: 'none', 'edited', 'original' or 'raw'.
+      // The browser-built preview draws into the live canvas and leaves the
+      // image element as it was, so the element can still hold the raw
+      // negative or the original after the view changes.
+      this.imageContent = 'none';
       this.bound = false;
       this.disposed = false;
       this._previewGeneration = 0;
@@ -178,6 +183,7 @@
         this.sourceMode = 'raw';
         this.services.setLive(false);
         this.image.src = this.currentUrl;
+        this.imageContent = original ? 'original' : 'edited';
         this.services.report('image.preview.browser', {
           stage: 'decode-start', operation_id: operationId, capture_id: captureId,
           bytes: result.blob.size,
@@ -248,6 +254,7 @@
         this._syncRawButton();
         this.services.setLive(false);
         this.image.src = this.rawUrl;
+        this.imageContent = 'raw';
         await this.image.decode();
         if (!this._rawCurrent(generation, captureId)) return false;
         this.sourceMode = 'raw';
@@ -272,12 +279,19 @@
       }
     }
 
-    publishRendered(blob) {
+    publishRendered(blob, options = {}) {
       if (this.disposed) return false;
       this.currentUrl = this.objectUrls.set('editor-current', blob);
       this.sourceMode = 'rendered';
       this.image.src = this.currentUrl;
+      this.imageContent = options.original ? 'original' : 'edited';
       return this.currentUrl;
+    }
+
+    // True when the image element holds the edited render. The frame list
+    // thumbnail is drawn from the edited render only.
+    imageShowsEdit() {
+      return !this.disposed && this.imageContent === 'edited';
     }
 
     resetResolution() {
@@ -303,6 +317,7 @@
       this.currentUrl = null;
       this.sourceMode = 'rendered';
       this.image.removeAttribute('src');
+      this.imageContent = 'none';
       this.services.setBusy(false);
       this.services.setProcessing(false, '');
       return true;

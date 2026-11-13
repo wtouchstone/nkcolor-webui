@@ -167,7 +167,7 @@
         if (next.quality === 'draft') {
           if (!await this._publishDraft(blob, generation, captureId)) return false;
         } else {
-          this.services.publishDisplay(blob);
+          this.services.publishDisplay(blob, {original: next.original});
           this.services.setCropEditing(false);
           this.imageFrame.classList.remove('live');
         }
