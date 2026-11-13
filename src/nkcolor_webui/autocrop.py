@@ -7,6 +7,14 @@ License: GPL-3.0
 This keeps the single-image path used here: detection-size reduction, several
 adaptive threshold trials, agreement between trials, a surround check, and a
 per-side walk from the film edge toward the exposed image.
+
+The native library runs the detection (port step 5, 2026-11-13: step
+``autocrop``, ``nkcolor/native/src/autocrop``). ``_detect_python`` and the
+helpers below are its Python reference, with OpenCV and NumPy; the tests
+compare the two. The reference takes two percentiles of float32 values with a
+scalar percentile (``_percentile32``): NumPy 2.2, which ships, computes those
+in float32, NumPy 1.24 computed them in float64. ``_percentile32`` writes out
+the NumPy 2.2 computation, so both NumPy versions give the shipped result.
 """
 
 from __future__ import annotations
@@ -21,7 +29,8 @@ from typing import Iterable, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from nkcolor import native_codecs
+from nkcolor import native_codecs, native_prepare
+from nkcolor.native_core import get_native_core
 
 
 ROI = Tuple[int, int, int, int]  # top, bottom, left, right; lower bounds excluded
@@ -71,6 +80,27 @@ def _resize(image: np.ndarray) -> Tuple[np.ndarray, float]:
     return native_codecs.resize_area(image, size), scale
 
 
+def _percentile32(values: np.ndarray, q: float) -> float:
+    """``np.percentile(values, q)`` of float32 values with a scalar ``q``,
+    as NumPy 2.2 computes it: the quantile, the position, the fraction and
+    the step between the two order statistics are all float32."""
+    flat = np.sort(np.asarray(values, dtype=np.float32).ravel())
+    count = flat.size
+    quantile = np.float32(q) / np.float32(100)
+    position = np.float32(count - 1) * quantile
+    if position >= np.float32(count - 1):
+        previous = following = -1
+    else:
+        previous = int(np.floor(position))
+        following = previous + 1
+    gamma = np.float32(np.float64(position) - np.float64(previous))
+    low, high = flat[previous], flat[following]
+    difference = np.float32(high - low)
+    if gamma >= 0.5:
+        return float(np.float32(high - np.float32(difference * np.float32(np.float32(1) - gamma))))
+    return float(np.float32(low + np.float32(difference * gamma)))
+
+
 def _luminance(image: np.ndarray) -> np.ndarray:
     values = image.astype(np.float32)
     if values.max(initial=0) > 2.0:
@@ -79,7 +109,7 @@ def _luminance(image: np.ndarray) -> np.ndarray:
         luminance = values
     else:
         luminance = 0.2126 * values[..., 0] + 0.7152 * values[..., 1] + 0.0722 * values[..., 2]
-    anchor = float(np.percentile(luminance, 99.5))
+    anchor = _percentile32(luminance, 99.5)
     return np.clip(luminance / max(anchor, 1e-6), 0.0, 2.0)
 
 
@@ -259,7 +289,7 @@ def _surround_is_plausible(luminance: np.ndarray, roi: ROI) -> bool:
     if outside.size < .005 * luminance.size:
         return True
     outside_median = float(np.median(outside))
-    outside_high = float(np.percentile(outside, 90))
+    outside_high = _percentile32(outside, 90)
     inside_median = float(np.median(luminance[top:bottom, left:right]))
     return (outside_median >= .85 and outside_high >= .98) or (
         outside_median <= .30 and outside_median <= inside_median - .15
@@ -406,6 +436,16 @@ def _trim_edges(luminance: np.ndarray, roi: ROI) -> ROI:
 
 
 def detect(image: np.ndarray) -> Detection:
+    """The film bounds, a confidence and the frame angle of one scan."""
+    native = get_native_core(native_prepare.AUTOCROP)
+    if native is None:
+        return _detect_python(image)
+    reduced, scale = _resize(image)
+    bounds, confidence, angle = native_prepare.autocrop(native, reduced, image.shape[:2], scale)
+    return Detection(bounds, confidence, angle)
+
+
+def _detect_python(image: np.ndarray) -> Detection:
     reduced, scale = _resize(image)
     luminance = _luminance(reduced)
     low, high = (float(value) for value in np.percentile(luminance, (2, 98)))

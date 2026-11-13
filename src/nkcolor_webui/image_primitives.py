@@ -6,7 +6,8 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-from nkcolor import native_codecs
+from nkcolor import native_codecs, native_prepare
+from nkcolor.native_core import get_native_core
 
 
 def encode_jpeg(rgb8: np.ndarray, quality: int = 92) -> bytes:
@@ -27,13 +28,36 @@ def display_negative(
     ``reference`` holds the pixels the stretch is measured on. A strip
     thumbnail also covers the open gaps between and around the film, which are
     far brighter than film base; measured there, the film lands in the pale top
-    of the range. Pass the film's own pixels to measure on the film alone."""
-    values = source.astype(np.float32)
+    of the range. Pass the film's own pixels to measure on the film alone.
+
+    The native library runs it (port step 5, 2026-11-13: step
+    ``display_negative``). The result has three channels."""
+    native = get_native_core(native_prepare.DISPLAY_NEGATIVE)
+    if native is None:
+        return _display_negative_python(source, display_gamma, reference)
+    return native_prepare.display_negative(native, source, display_gamma, reference)
+
+
+def _display_negative_python(
+    source: np.ndarray,
+    display_gamma: float = 1.0,
+    reference: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """The Python reference of ``display_negative``.
+
+    The stretch divides in float64. NumPy 2.2, which ships, does so because
+    the percentile limits are float64 NumPy scalars; NumPy 1.24 divided in
+    float32. The conversion to float64 is written out so that both NumPy
+    versions give the NumPy 2.2 result (port step 5, 2026-11-13). Only the
+    first three channels are stretched and returned.
+    """
+    values = np.asarray(source)[..., :3].astype(np.float32)
     measured = values if reference is None or reference.size == 0 else reference.astype(np.float32)
     output = np.empty_like(values)
     for channel in range(3):
         low, high = np.percentile(measured[..., channel], (0.5, 99.5))
-        output[..., channel] = 1.0 - np.clip((values[..., channel] - low) / max(high - low, 1.0), 0, 1)
+        stretched = (values[..., channel].astype(np.float64) - low) / max(high - low, 1.0)
+        output[..., channel] = 1.0 - np.clip(stretched, 0, 1)
     encoded = np.power(output, 1 / 2.2)
     if display_gamma != 1.0:
         encoded = np.power(encoded, float(display_gamma))

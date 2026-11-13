@@ -65,9 +65,9 @@ def picture_sample(image: np.ndarray) -> np.ndarray:
 
 
 def readable(rows: np.ndarray) -> np.ndarray:
-    """Which 16-bit pixel rows are neither clipped, film base, nor too dense."""
-    rows = np.asarray(rows)
-    return np.all((rows > roll_grey.LOW_CODE) & (rows < roll_grey.HIGH_CODE), axis=1)
+    """Which 16-bit pixel rows are neither clipped, film base, nor too dense
+    (``roll_grey.readable_rows``, native)."""
+    return roll_grey.readable_rows(rows)
 
 
 class RollAnalysisService:
@@ -423,8 +423,8 @@ class RollAnalysisService:
                 NikonFrameContext.from_capture(editor.bundle).scan_density_reference(),
                 dtype=np.float64,
             )
-            keep = readable(rows)
-            densities.append(-np.log10(rows[keep] / roll_grey.FS16) - reference)
+            _keep, density = roll_grey.readable_densities(rows, reference)
+            densities.append(density)
             samples.append(rows)
             frames.append({**frame_signature(path), "reference": reference.tolist()})
         if not frames:
@@ -455,10 +455,9 @@ class RollAnalysisService:
             editor = open_editor(Path(path))
             editor.set_roll_conversion(roll_negative.RollConversion(base=base))
             converted = np.asarray(rows, dtype=np.uint16)
-            keep = readable(converted)
             exposures = np.maximum(np.asarray(editor.frame_context.captured_exposures, dtype=np.float64), 1.0)
-            density = -np.log10(converted[keep].astype(np.float64) / roll_grey.FS16) + np.log10(exposures)
-            densities.append(density - base)
+            _keep, density = roll_grey.readable_densities(converted, base, exposures)
+            densities.append(density)
         if not densities:
             raise ValueError("the roll has no images to read its shadows from")
         return roll_grey.grey_scale(densities)
@@ -540,8 +539,8 @@ class RollAnalysisService:
                 ),
                 variant=context.profile.variant,
             )
-            keep = readable(converted)
-            densities.append(-np.log10(converted[keep] / roll_grey.FS16) - reference)
+            keep, density = roll_grey.readable_densities(converted, reference)
+            densities.append(density)
             weights.append(neutral[keep].astype(np.float64))
             builder_bases.append(editor.converted_builder_base())
             assets = editor.precalibration_builder.assets

@@ -335,13 +335,11 @@ class RollNegativeService:
         if profile is None:
             raise ValueError(f"{path.name} comes from an unsupported scanner")
         # The scan as Nikon Scan's exposures (`scan.exposures`) would give it.
-        # The rescale is per pixel, so it runs after subsampling.
-        linear = np.asarray(
-            to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest),
-            dtype=np.float64,
-        ) / 65535.0
+        # The rescale is per pixel, so it runs after subsampling. The native
+        # film base finder reads the codes as `code / 65535`.
+        codes = to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest)
         read = time.perf_counter()
-        reading = roll_negative.find_film_base(linear)
+        reading = roll_negative.find_film_base_codes(codes)
         if timings is not None:
             timings["read_ms"] = round((read - started) * 1000.0, 1)
             timings["base_ms"] = round((time.perf_counter() - read) * 1000.0, 1)
