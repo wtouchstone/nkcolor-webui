@@ -995,6 +995,8 @@
       ) return false;
       if (this._mediaPollTimer !== null) this._cancelSchedule(this._mediaPollTimer);
       let handle = null;
+      // A hidden page asks for the film status rarely (2026-11-12 profile)
+      const delay = root.document && root.document.hidden ? Math.max(this._mediaPollDelay, 5000) : this._mediaPollDelay;
       handle = this._schedule(() => {
         if (this._mediaPollTimer === handle) this._mediaPollTimer = null;
         if (
@@ -1003,7 +1005,7 @@
           || generation !== this._mediaPollGeneration
         ) return null;
         return this.pollMediaStatus();
-      }, this._mediaPollDelay);
+      }, delay);
       this._mediaPollTimer = handle;
       return true;
     }

@@ -11,6 +11,7 @@ import numpy as np
 import tifffile
 
 from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
+from nkcolor.lazy_sources import LazySources
 from nkcolor.emulation.curve import (
     HI_PCT,
     LO_BASE_OFFSET,
@@ -94,12 +95,20 @@ class FileEditSession:
                 raise ValueError("prepared file pixels need their saved bit layout")
             self.raw_source = None
             self.layout = layout
-            self.sources = {}
-            for quality in ("draft", "display", "editor"):
-                prepared = np.asarray(preview_sources[quality])[..., :3]
+            def checked(quality, value):
+                prepared = np.asarray(value)[..., :3]
                 if prepared.dtype != np.uint16 or prepared.ndim != 3 or prepared.shape[2] != 3:
                     raise TypeError(f"the {quality} source must be an H by W by 3 uint16 image")
-                self.sources[quality] = prepared
+                return prepared
+
+            if isinstance(preview_sources, LazySources):
+                # Saved previews are read when a step first uses them
+                self.sources = preview_sources.with_check(checked)
+            else:
+                self.sources = {
+                    quality: checked(quality, preview_sources[quality])
+                    for quality in ("draft", "display", "editor")
+                }
             with tifffile.TiffFile(self._source_path) as source_file:
                 raw_shape = tuple(int(value) for value in source_file.pages[0].shape[:3])
                 self.full_source_shape = (*raw_shape[:2], 3)

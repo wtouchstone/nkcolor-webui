@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nkcolor_webui.models.shared_state import SharedStateEnvelope
 from nkcolor_webui.routes.primitives import HttpRequest, HttpResponse, NOT_FOUND
 from nkcolor_webui.routes.status import get, post
 
@@ -42,6 +43,7 @@ class FakeWorkQueue:
 class FakeState:
     def __init__(self):
         self.active_capture_id = "capture-1"
+        self.envelope_requests = []
         self.captures = {
             "capture-1": {
                 "path": Path("/tmp/roll/frame-01.tiff"),
@@ -83,6 +85,13 @@ class FakeState:
             "render": self.editor_service.render_activity_snapshot(),
             "work": self.work_queue.snapshot(),
         }
+
+    def shared_ui_envelope(self, known_server_id="", known_revision=None):
+        self.envelope_requests.append((known_server_id, known_revision))
+        result = self.shared_ui_state()
+        if known_server_id == result["server_id"] and known_revision == result["revision"]:
+            result["state"] = {}
+        return SharedStateEnvelope.from_mapping(result)
 
     def update_shared_ui_state(self, value):
         self.updates.append(value)
@@ -394,6 +403,34 @@ def test_shared_state_and_debug_get_routes(static_root):
 
     assert_json_response(shared)
     assert decoded(shared)["revision"] == 3
+    assert decoded(shared)["state"] == {"schema": 10}
+
+    # The page sends the revision it has; the same revision answers no state
+    unchanged = get(
+        request("GET", "/api/ui-state?server_id=server-1&revision=3"),
+        state,
+        static_root=static_root,
+        token="",
+    )
+    other_server = get(
+        request("GET", "/api/ui-state?server_id=server-2&revision=3"),
+        state,
+        static_root=static_root,
+        token="",
+    )
+    bad_revision = get(
+        request("GET", "/api/ui-state?server_id=server-1&revision=x"),
+        state,
+        static_root=static_root,
+        token="",
+    )
+    assert decoded(unchanged)["state"] == {}
+    assert decoded(unchanged)["revision"] == 3
+    assert decoded(other_server)["state"] == {"schema": 10}
+    assert decoded(bad_revision)["state"] == {"schema": 10}
+    assert state.envelope_requests == [
+        ("", None), ("server-1", 3), ("server-2", 3), ("server-1", None),
+    ]
     assert_json_response(debug)
     assert decoded(debug)["lines"] == ["first", "second"]
     assert text.body == b"first\nsecond\n"

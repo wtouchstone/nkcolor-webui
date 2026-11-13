@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import argparse
 import hashlib
 import json
@@ -27,7 +29,8 @@ import numpy as np
 import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
-from nkcolor.density_bounds import crop_normalized, shared_relative_density_bounds
+from nkcolor.density_bounds import DENSITY_BOUNDS_METHOD, crop_normalized, shared_relative_density_bounds
+from nkcolor.lazy_sources import LazySources
 from nkcolor import native_codecs, native_core, native_pixels
 from nkcolor.image import rgb16_to_rgb8
 from nkcolor.nikon import (
@@ -183,7 +186,7 @@ from .edit_repository import SETTINGS_KEY, EditRepository, image_edit_key
 from .json_migration import migrate_json
 from .state_store import AtomicJsonStore
 from .stage_slot import StageSlotGroup
-from .prepared_image import PreparedImageStore
+from .prepared_image import PreparedImageStore, render_build
 from .work_queue import PriorityWorkQueue, WorkContext, WorkPriority, worker_limits
 
 
@@ -933,6 +936,26 @@ def _stage_value_size(value: object) -> int:
     return 0
 
 
+def _density_bounds_key(editor, crop_bounds, process: str) -> str:
+    """What one frame's density bounds depend on, as a short hash.
+
+    The prepared previews are already tied to the scan file. The bounds
+    also depend on the crop, the roll conversion (film base, grey line,
+    process correction) and the code that measures them (``render_build``).
+    """
+    conversion = getattr(editor, "roll_conversion", None)
+    value = {
+        "method": DENSITY_BOUNDS_METHOD,
+        "editor": type(editor).__name__,
+        "process": process,
+        "crop": [round(float(number), 12) for number in crop_bounds],
+        "conversion": None if conversion is None else conversion.fingerprint(),
+        "build": render_build(),
+    }
+    packed = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(packed).hexdigest()[:24]
+
+
 def _source_key(editor, quality: str) -> SourceKey:
     frame = getattr(editor, "frame_context", None)
     identity = (
@@ -941,12 +964,16 @@ def _source_key(editor, quality: str) -> SourceKey:
         else str(getattr(editor, "_source_path", id(editor)))
     )
     sources = getattr(editor, "sources", {})
-    selected = sources.get(quality) if isinstance(sources, Mapping) else None
-    raw_shape = (
-        selected.shape
-        if selected is not None
-        else getattr(editor, "full_source_shape", (1, 1, 3))
-    )
+    if isinstance(sources, LazySources) and quality in sources:
+        # The key needs only the shape: the saved preview stays unread
+        raw_shape = sources.shape(quality)
+    else:
+        selected = sources.get(quality) if isinstance(sources, Mapping) else None
+        raw_shape = (
+            selected.shape
+            if selected is not None
+            else getattr(editor, "full_source_shape", (1, 1, 3))
+        )
     shape = tuple(int(value) for value in raw_shape)
     source_revision = str(getattr(editor, "source_revision", "raw"))
     revision = (
@@ -2637,17 +2664,26 @@ class State:
         return edits, drafts
 
     def shared_ui_state(self) -> Dict[str, object]:
+        return self.shared_ui_envelope().to_mapping()
+
+    def shared_ui_envelope(
+        self, known_server_id: str = "", known_revision: Optional[int] = None
+    ) -> SharedStateEnvelope:
+        """The shared state with the live status. A page that already has
+        this server's revision gets an empty ``state``: it ignores the state
+        of a revision it has, and building it was most of each poll's cost
+        (2026-11-12 Windows profile)."""
         snapshot = self.shared_state_service.snapshot()
-        saved = snapshot.to_mapping()["state"]
         revision = snapshot.revision
         author = snapshot.author
+        unchanged = known_revision == revision and known_server_id == self.server_id
         render_activity = self.editor_service.render_activity_snapshot()
         active_capture_id, active_serial = self.active_selection
         result = {
             "server_id": self.server_id,
             "revision": revision,
             "author": author,
-            "state": saved,
+            "state": {},
             "project_path": None if self.project is None else str(self.project.root),
             "project_generation": int(self.project_generation),
             "active_capture_id": active_capture_id,
@@ -2657,7 +2693,11 @@ class State:
             "render": render_activity,
             "work": WorkQueueState.from_mapping(self.work_queue.snapshot()).to_mapping(),
         }
-        return SharedStateEnvelope.from_mapping(result).to_mapping()
+        envelope = SharedStateEnvelope.from_mapping(result)
+        if unchanged:
+            return envelope
+        # The snapshot's state is already an immutable copy
+        return dataclasses.replace(envelope, state=snapshot.state)
 
     def _persist_ui_state(self, saved: Dict[str, object], revision: int) -> Dict[str, object]:
         """Write only the newest state and serialize all state-file changes."""
@@ -2748,16 +2788,32 @@ class State:
         )
 
     def update_shared_ui_state(self, data: Dict[str, object]) -> Dict[str, object]:
-        data = SharedStateUpdateEnvelope.from_mapping(data).to_mapping()
-        media_loaded = self.scan_service.media_loaded
-        precalibration_before = self.precalibration_enabled()
-        change = self.shared_state_service.update(data, media_loaded=media_loaded)
+        # Each step's time goes to the trace and to the saved event. One save
+        # took 1.2-1.8 s on the Windows server, and the stack samples did
+        # not show where (2026-11-12 profile).
+        stages: Dict[str, float] = {}
+
+        @contextmanager
+        def stage(name: str):
+            started = time.perf_counter()
+            with perf_trace.span(f"save {name}"):
+                yield
+            stages[name] = round((time.perf_counter() - started) * 1000.0, 1)
+
+        with stage("check"):
+            data = SharedStateUpdateEnvelope.from_mapping(data).to_mapping()
+            media_loaded = self.scan_service.media_loaded
+            precalibration_before = self.precalibration_enabled()
+        with stage("update"):
+            change = self.shared_state_service.update(data, media_loaded=media_loaded)
         if not change.changed:
             return self.shared_ui_state()
-        saved = change.to_mapping()["state"]
+        with stage("copy"):
+            saved = change.to_mapping()["state"]
         revision = change.revision
         author = change.author
-        persistence = self._persist_ui_state(saved, revision)
+        with stage("persist"):
+            persistence = self._persist_ui_state(saved, revision)
         if persistence["skipped_stale"]:
             return self.shared_ui_state()
         if self.precalibration_enabled() != precalibration_before:
@@ -2766,14 +2822,17 @@ class State:
             log_status(LOGGER, "NKCOLOR_PRECALIBRATION", "preference changed",
                        on=self.precalibration_enabled())
             self._rebuild_derived_pixels(self.project_generation)
-        self._refresh_crop_density_bounds(change.changed_crop_ids)
-        result = self.shared_ui_state()
+        with stage("crop_bounds"):
+            self._refresh_crop_density_bounds(change.changed_crop_ids)
+        with stage("answer"):
+            result = self.shared_ui_state()
         result.update({"revision": revision, "author": author})
         self.add_debug_event(
             "server.state.saved",
             {
                 "revision": revision,
                 "schema": saved.get("schema"),
+                "stage_ms": stages,
                 "persist_ms": persistence["elapsed_ms"],
                 "persist_bytes": persistence["bytes"],
                 "replace_retries": persistence["replace_retries"],
@@ -4462,11 +4521,25 @@ class State:
                 autocrop.bounds,
                 editor.full_source_shape,
             )
+            density_key = None
             if self.precalibration_enabled():
-                density_bounds = editor.density_bounds_for_crop(density_crop)
+                density_key = _density_bounds_key(editor, density_crop, str(item["process"]))
+                if (
+                    prepared is not None
+                    and prepared.density_bounds is not None
+                    and prepared.density_bounds_key == density_key
+                ):
+                    # Same pixels, crop, roll conversion and code: measured
+                    # before. Measuring again was 39 % of each folder open's
+                    # prepare time on the Windows server (2026-11-12).
+                    density_bounds = np.asarray(prepared.density_bounds, dtype=np.float32)
+                else:
+                    density_bounds = editor.density_bounds_for_crop(density_crop)
+                    if prepared is not None:
+                        prepared_store.update_density_bounds(
+                            prepared_key, image, density_bounds, density_key
+                        )
                 density_method = None
-                if prepared is not None:
-                    prepared_store.update_density_bounds(prepared_key, image, density_bounds)
             else:
                 # No pre-calibration code runs: the frame gets the unused axis
                 density_bounds = np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)
@@ -4481,6 +4554,7 @@ class State:
                     layout,
                     infrared_sources=editor.infrared_sources,
                     density_bounds_method=density_method,
+                    density_bounds_key=density_key,
                 )
             if prepared_editor is not None:
                 editor.sources = dict(prepared.sources)
@@ -5212,7 +5286,8 @@ def serve(
         def body(self) -> Dict[str, object]:
             length = int(self.headers.get("Content-Length", "0"))
             self._request_bytes = length
-            return read_json_body(self.rfile, length)
+            with perf_trace.span("http read body", bytes=length):
+                return read_json_body(self.rfile, length)
 
         def do_GET(self):  # noqa: N802
             request = urlparse(self.path)

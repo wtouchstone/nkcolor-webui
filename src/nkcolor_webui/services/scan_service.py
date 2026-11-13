@@ -60,6 +60,8 @@ from nkcolor_webui.services.scan_naming import (
 from nkcolor_webui.work_queue import PriorityWorkQueue, WorkContext, WorkPriority
 
 
+#: How long the film status poll reuses one scanner list.
+DEVICE_LIST_SECONDS = 3.0
 _ACTIVE_JOB_STATES = frozenset(("queued", "starting", "scanning", "processing", "cancelling"))
 DEFAULT_SCAN_QUARTER_TURNS = 3
 FRAME_PLACEMENT_FILE = "nkcolor-frame-placement.json"
@@ -414,6 +416,22 @@ class ScanService:
         return copy.deepcopy(
             self._direct.devices() if self._direct.available else self._cli.devices()
         )
+
+    def _polled_devices(self):
+        """The scanner list for the film status poll, listed at most every
+        ``DEVICE_LIST_SECONDS``. Each list took about 100 ms on Windows, and
+        every open page polls about once a second (2026-11-12 profile).
+        Only a list that has a scanner is kept, so a scanner that comes back
+        shows on the next poll."""
+        now = time.monotonic()
+        with self._state_lock:
+            cached = getattr(self, "_device_list", None)
+            if cached is not None and now - cached[0] < DEVICE_LIST_SECONDS:
+                return copy.deepcopy(cached[1])
+        devices = self.devices()
+        with self._state_lock:
+            self._device_list = (now, copy.deepcopy(devices)) if devices else None
+        return devices
 
     def version(self) -> Optional[str]:
         return self._cli.version()
@@ -997,7 +1015,7 @@ class ScanService:
             return {"media_loaded": media_loaded, "busy": True, "job": job}
         if not self._direct.available:
             return {"media_loaded": None, "busy": False, "job": job}
-        devices = self.devices()
+        devices = self._polled_devices()
         locations = {
             str(item.get("location", ""))
             for item in devices
@@ -1008,6 +1026,8 @@ class ScanService:
         if not requested and devices:
             selected = str(devices[0].get("location", ""))
         if not selected:
+            with self._state_lock:
+                self._device_list = None
             close = getattr(self._direct, "close", None)
             if close is not None:
                 close()

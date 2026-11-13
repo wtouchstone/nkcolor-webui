@@ -3,6 +3,9 @@
 
   const noAction = () => {};
   const falseValue = () => false;
+  // A hidden page polls the shared state this rarely (2026-11-12 profile:
+  // each open page's polls cost the server about a fifth of a core).
+  const HIDDEN_POLL_DELAY = 5000;
 
   function requireFunction(value, name) {
     if (typeof value !== 'function') throw new TypeError(`SessionFeature needs ${name}.`);
@@ -281,6 +284,16 @@
     startPolling() {
       if (this.disposed || this._polling) return false;
       this._polling = true;
+      if (root.document && typeof root.document.addEventListener === 'function') {
+        this._onVisible = () => {
+          // A page that comes back into view asks at once
+          if (this._hidden() || !this._polling || !this._pollCancel) return;
+          this._pollCancel();
+          this._pollCancel = null;
+          this._poll();
+        };
+        root.document.addEventListener('visibilitychange', this._onVisible);
+      }
       this._poll();
       return true;
     }
@@ -290,6 +303,10 @@
       this._polling = false;
       if (this._pollCancel) this._pollCancel();
       this._pollCancel = null;
+      if (this._onVisible && root.document && typeof root.document.removeEventListener === 'function') {
+        root.document.removeEventListener('visibilitychange', this._onVisible);
+      }
+      this._onVisible = null;
       return true;
     }
 
@@ -323,7 +340,12 @@
     async _poll() {
       if (!this._polling || this.disposed) return;
       try {
-        const envelope = await this.request('/api/ui-state');
+        // The server leaves out the state of a revision this page has: the
+        // page ignores it, and it was most of each poll's cost (2026-11-12).
+        const known = this.serverId && this.revision >= 0
+          ? `?server_id=${encodeURIComponent(this.serverId)}&revision=${encodeURIComponent(String(this.revision))}`
+          : '';
+        const envelope = await this.request(`/api/ui-state${known}`);
         await this.apply(envelope);
       } catch (error) {
         this.reportError(error, 'poll');
@@ -332,9 +354,13 @@
           this._pollCancel = this._schedule(() => {
             this._pollCancel = null;
             this._poll();
-          }, this.pollDelay);
+          }, this._hidden() ? Math.max(this.pollDelay, HIDDEN_POLL_DELAY) : this.pollDelay);
         }
       }
+    }
+
+    _hidden() {
+      return Boolean(root.document && root.document.hidden);
     }
 
     _context() {

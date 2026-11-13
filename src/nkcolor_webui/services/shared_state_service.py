@@ -17,12 +17,16 @@ SanitizeState = Callable[[object], object]
 MergeState = Callable[[object, object, object], object]
 
 
+_PLAIN = (str, bool, int, float, type(None))
+
+
 def _freeze(value: object) -> object:
-    if isinstance(value, Mapping):
+    kind = type(value)
+    if kind in _PLAIN:
+        return value
+    if kind is dict or isinstance(value, Mapping):
         return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
-    if isinstance(value, list):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, tuple):
+    if kind is list or kind is tuple or isinstance(value, (list, tuple)):
         return tuple(_freeze(item) for item in value)
     return copy.deepcopy(value)
 
@@ -34,9 +38,12 @@ def _copy_mapping(value: StateMapping) -> dict:
 
 
 def _thaw(value: object) -> object:
-    if isinstance(value, Mapping):
+    kind = type(value)
+    if kind in _PLAIN:
+        return value
+    if kind is dict or kind is MappingProxyType or isinstance(value, Mapping):
         return {str(key): _thaw(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
+    if kind is list or kind is tuple or isinstance(value, (list, tuple)):
         return [_thaw(item) for item in value]
     return copy.deepcopy(value)
 
@@ -128,12 +135,21 @@ class SharedStateService:
     def server_id(self) -> str:
         return self._server_id
 
+    def _frozen_locked(self) -> StateMapping:
+        """The immutable view of the state, made once per change: every
+        poll used to copy the whole state (2026-11-12 profile)."""
+        frozen = getattr(self, "_frozen", None)
+        if frozen is None or frozen[0] is not self._state:
+            frozen = (self._state, _freeze(self._state))
+            self._frozen = frozen
+        return frozen[1]
+
     def _snapshot_locked(self) -> SharedStateSnapshot:
         return SharedStateSnapshot(
             server_id=self._server_id,
             revision=self._revision,
             author=self._author,
-            state=_freeze(self._state),
+            state=self._frozen_locked(),
         )
 
     def snapshot(self) -> SharedStateSnapshot:
@@ -241,7 +257,7 @@ class SharedStateService:
                 changed_crop_ids=changed_crop_ids if changed else (),
                 revision=self._revision,
                 author=self._author,
-                state=_freeze(self._state),
+                state=self._frozen_locked(),
             )
 
     def scanner_folder(self) -> str:

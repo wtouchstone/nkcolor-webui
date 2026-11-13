@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 import json
 import hashlib
@@ -14,6 +15,7 @@ from typing import Dict, Mapping, Optional
 import numpy as np
 
 from nkcolor.density_bounds import DENSITY_BOUNDS_METHOD
+from nkcolor.lazy_sources import LazySources
 from nkcolor.native_core import selected_python_reference
 from nkcolor.emulation.io import BitLayout
 
@@ -149,6 +151,25 @@ class PreparedImage:
     density_bounds: Optional[np.ndarray]
     full_shape: tuple
     layout: Optional[BitLayout]
+    #: What the density bounds were measured from (``save``); None if unknown
+    density_bounds_key: Optional[str] = None
+
+
+# The app makes a new store for each call, so the locks and the metadata
+# cache belong to the process, keyed by folder. Reading prepared.json on
+# every call was 9 % of the prepare time on the Windows server (2026-11-12).
+_LOCKS: Dict[str, threading.RLock] = {}
+_METADATA: Dict[str, tuple] = {}
+_SHARED_LOCK = threading.Lock()
+
+
+def _file_state(path: Path) -> tuple:
+    stat = path.stat()
+    return (int(stat.st_size), int(stat.st_mtime_ns), int(stat.st_ino))
+
+
+def _array_record(array: np.ndarray) -> Dict[str, object]:
+    return {"dtype": "uint16", "shape": [int(value) for value in array.shape]}
 
 
 class PreparedImageStore:
@@ -156,12 +177,10 @@ class PreparedImageStore:
 
     def __init__(self, root: Path):
         self.root = Path(root)
-        self.locks: Dict[str, threading.RLock] = {}
-        self.locks_lock = threading.Lock()
 
     def _lock(self, key: str) -> threading.RLock:
-        with self.locks_lock:
-            return self.locks.setdefault(str(key), threading.RLock())
+        with _SHARED_LOCK:
+            return _LOCKS.setdefault(str(self._folder(key)), threading.RLock())
 
     def _folder(self, key: str) -> Path:
         return self.root / str(key)
@@ -176,17 +195,65 @@ class PreparedImageStore:
         }
 
     def _metadata(self, key: str, source: Path) -> Optional[Dict[str, object]]:
+        """The folder's metadata if it matches ``source``. A copy: the
+        caller may change it. The file is read again only when its size or
+        time changes."""
+        path = self._folder(key) / "prepared.json"
         try:
-            metadata = json.loads(
-                (self._folder(key) / "prepared.json").read_text(encoding="utf-8")
-            )
+            record = self._source_record(source)
+            state = _file_state(path)
+            with _SHARED_LOCK:
+                cached = _METADATA.get(str(path))
+            if cached is not None and cached[0] == state:
+                metadata = cached[1]
+            else:
+                metadata = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(metadata, dict):
+                    return None
+                with _SHARED_LOCK:
+                    _METADATA[str(path)] = (state, metadata)
             if metadata.get("format") != FORMAT:
                 return None
-            if metadata.get("source") != self._source_record(source):
+            if metadata.get("source") != record:
                 return None
-            return metadata
+            return copy.deepcopy(metadata)
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return None
+
+    def _write_metadata(self, key: str, metadata: Dict[str, object]) -> None:
+        target = self._folder(key) / "prepared.json"
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+            os.replace(temporary, target)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            state = _file_state(target)
+        except OSError:
+            return
+        with _SHARED_LOCK:
+            _METADATA[str(target)] = (state, copy.deepcopy(metadata))
+
+    @staticmethod
+    def _lazy(folder: Path, names, records: Mapping[str, object]) -> LazySources:
+        """Arrays read on first use and checked against their saved shape."""
+        def check(name: str, image: np.ndarray) -> np.ndarray:
+            if image.dtype != np.uint16 or list(image.shape) != records[name]["shape"]:
+                raise ValueError(f"the prepared {name} preview does not match its record")
+            return image
+
+        def loader(name: str):
+            return lambda: np.load(folder / f"{name}.npy", mmap_mode="r", allow_pickle=False)
+
+        return LazySources(
+            {name: loader(name) for name in names},
+            check,
+            {name: tuple(records[name]["shape"]) for name in names},
+        )
 
     def load(self, key: str, source: Path) -> Optional[PreparedImage]:
         with self._lock(key):
@@ -195,6 +262,11 @@ class PreparedImageStore:
                 metadata = self._metadata(key, source)
                 if metadata is None:
                     return None
+                arrays = metadata.get("arrays")
+                if isinstance(arrays, dict) and all(
+                    isinstance(arrays.get(quality), dict) for quality in QUALITIES
+                ):
+                    return self._lazy_image(folder, metadata, arrays)
                 sources = {
                     quality: np.load(folder / f"{quality}.npy", mmap_mode="r", allow_pickle=False)
                     for quality in QUALITIES
@@ -224,23 +296,58 @@ class PreparedImageStore:
                         for quality in QUALITIES
                     ):
                         return None
-                bounds = None
-                if metadata.get("density_bounds_method") == DENSITY_BOUNDS_METHOD:
-                    bounds = np.asarray(metadata["density_bounds"], dtype=np.float32).reshape(3, 2)
-                full_shape = tuple(int(value) for value in metadata["full_shape"])
-                raw_layout = metadata.get("layout")
-                layout = None
-                if isinstance(raw_layout, dict):
-                    layout = BitLayout(
-                        int(raw_layout["container_bits"]),
-                        int(raw_layout["effective_bits"]),
-                        int(raw_layout["shift"]),
-                        bool(raw_layout["confident"]),
-                        int(raw_layout["observed_max"]),
-                    )
-                return PreparedImage(sources, infrared_sources, bounds, full_shape, layout)
+                # Older metadata has no array records: these arrays were just
+                # checked, so record them and the next open reads them lazily
+                metadata["arrays"] = {
+                    **{quality: _array_record(sources[quality]) for quality in QUALITIES},
+                    **{
+                        f"{quality}-infrared": _array_record(infrared_sources[quality])
+                        for quality in infrared_sources
+                    },
+                }
+                self._write_metadata(key, metadata)
+                return self._image(sources, infrared_sources, metadata)
             except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
                 return None
+
+    def _lazy_image(self, folder: Path, metadata, arrays) -> PreparedImage:
+        sources = self._lazy(folder, QUALITIES, arrays)
+        infrared_sources: Mapping[str, np.ndarray] = {}
+        if metadata.get("infrared"):
+            names = [f"{quality}-infrared" for quality in QUALITIES]
+            if not all(isinstance(arrays.get(name), dict) for name in names):
+                raise ValueError("the prepared infrared previews have no record")
+            for quality in QUALITIES:
+                if arrays[f"{quality}-infrared"]["shape"] != arrays[quality]["shape"][:2]:
+                    raise ValueError("the prepared infrared previews do not match")
+            infrared = self._lazy(folder, names, arrays)
+            infrared_sources = LazySources(
+                {quality: (lambda quality=quality: infrared[f"{quality}-infrared"]) for quality in QUALITIES}
+            )
+        return self._image(sources, infrared_sources, metadata)
+
+    @staticmethod
+    def _image(sources, infrared_sources, metadata) -> PreparedImage:
+        bounds = None
+        bounds_key = None
+        if metadata.get("density_bounds_method") == DENSITY_BOUNDS_METHOD:
+            bounds = np.asarray(metadata["density_bounds"], dtype=np.float32).reshape(3, 2)
+            bounds_key = metadata.get("density_bounds_key")
+        full_shape = tuple(int(value) for value in metadata["full_shape"])
+        raw_layout = metadata.get("layout")
+        layout = None
+        if isinstance(raw_layout, dict):
+            layout = BitLayout(
+                int(raw_layout["container_bits"]),
+                int(raw_layout["effective_bits"]),
+                int(raw_layout["shift"]),
+                bool(raw_layout["confident"]),
+                int(raw_layout["observed_max"]),
+            )
+        return PreparedImage(
+            sources, infrared_sources, bounds, full_shape, layout,
+            str(bounds_key) if bounds_key is not None else None,
+        )
 
     def save(
         self,
@@ -252,10 +359,13 @@ class PreparedImageStore:
         layout: Optional[BitLayout] = None,
         infrared_sources: Optional[Mapping[str, np.ndarray]] = None,
         density_bounds_method: Optional[str] = None,
+        density_bounds_key: Optional[str] = None,
     ) -> PreparedImage:
         """Save the prepared sources. ``density_bounds_method`` names how the
         bounds were made; None is the measured axis (``DENSITY_BOUNDS_METHOD``).
-        Bounds saved under another name load as no bounds."""
+        Bounds saved under another name load as no bounds.
+        ``density_bounds_key`` names what the bounds were measured from, so a
+        later open with the same inputs uses them as they are."""
         with self._lock(key):
             folder = self._folder(key)
             folder.mkdir(parents=True, exist_ok=True)
@@ -297,8 +407,16 @@ class PreparedImageStore:
                 "source": self._source_record(source),
                 "density_bounds": np.asarray(density_bounds, dtype=np.float32).reshape(3, 2).tolist(),
                 "density_bounds_method": density_bounds_method or DENSITY_BOUNDS_METHOD,
+                "density_bounds_key": density_bounds_key,
                 "full_shape": [int(value) for value in full_shape],
                 "infrared": bool(infrared_sources),
+                "arrays": {
+                    **{quality: _array_record(np.asarray(sources[quality])) for quality in QUALITIES},
+                    **{
+                        f"{quality}-infrared": _array_record(np.asarray(infrared_sources[quality]))
+                        for quality in (QUALITIES if infrared_sources else ())
+                    },
+                },
                 "layout": None if layout is None else {
                     "container_bits": layout.container_bits,
                     "effective_bits": layout.effective_bits,
@@ -307,16 +425,7 @@ class PreparedImageStore:
                     "observed_max": layout.observed_max,
                 },
             }
-            target = folder / "prepared.json"
-            temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-            try:
-                temporary.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-                os.replace(temporary, target)
-            finally:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            self._write_metadata(key, metadata)
         loaded = self.load(key, source)
         if loaded is None:
             raise RuntimeError("could not read the prepared image data")
@@ -327,26 +436,24 @@ class PreparedImageStore:
         key: str,
         source: Path,
         density_bounds: np.ndarray,
+        density_bounds_key: Optional[str] = None,
     ) -> None:
         """Upgrade old bounds without rewriting the prepared image arrays."""
         with self._lock(key):
             metadata = self._metadata(key, source)
             if metadata is None:
                 return
-            metadata["density_bounds"] = np.asarray(
-                density_bounds, dtype=np.float32
-            ).reshape(3, 2).tolist()
+            bounds = np.asarray(density_bounds, dtype=np.float32).reshape(3, 2).tolist()
+            if (
+                metadata.get("density_bounds") == bounds
+                and metadata.get("density_bounds_method") == DENSITY_BOUNDS_METHOD
+                and metadata.get("density_bounds_key") == density_bounds_key
+            ):
+                return
+            metadata["density_bounds"] = bounds
             metadata["density_bounds_method"] = DENSITY_BOUNDS_METHOD
-            target = self._folder(key) / "prepared.json"
-            temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-            try:
-                temporary.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-                os.replace(temporary, target)
-            finally:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            metadata["density_bounds_key"] = density_bounds_key
+            self._write_metadata(key, metadata)
 
     @staticmethod
     def render_key(

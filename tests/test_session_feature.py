@@ -374,3 +374,45 @@ def test_a_foreign_write_between_its_base_and_its_save_is_applied(browser):
     )
 
     assert result == {"result": True, "value": 1, "other": 5, "revision": 12}
+
+
+def test_poll_sends_its_revision_and_slows_down_while_hidden(browser):
+    """2026-11-12 Windows profile: each poll carried the whole state."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const urls=[],delays=[],applied=[];let local={edit:{value:0}};let next=null;
+          const answers=[
+            {server_id:'server-a',revision:8,author:'other',state:{edit:{value:1}}},
+            {server_id:'server-a',revision:8,author:'other',state:{}},
+            {server_id:'server-a',revision:8,author:'other',state:{}},
+          ];
+          const session=new NkcolorSessionFeature.SessionFeature({
+            request:async(url)=>{urls.push(url);return answers.shift();},serializeUpdate:value=>value,clientId:'client-a',
+            sections:{edit:{snapshot:()=>local,apply:(state)=>{local=state;applied.push(state.edit.value)}}},
+            schedule:(callback,delay)=>{delays.push(delay);next=callback;return ()=>{next=null;};},
+            report:()=>{},reportError:()=>{},
+          });
+          session.pollDelay=750;
+          session.startPolling();
+          await new Promise(resolve=>setTimeout(resolve,20));
+          next();
+          await new Promise(resolve=>setTimeout(resolve,20));
+          Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+          next();
+          await new Promise(resolve=>setTimeout(resolve,20));
+          delete document.hidden;
+          session.stopPolling();
+          return {urls,delays,applied,value:local.edit.value};
+        })()
+        """
+    )
+
+    assert result["urls"] == [
+        "/api/ui-state",
+        "/api/ui-state?server_id=server-a&revision=8",
+        "/api/ui-state?server_id=server-a&revision=8",
+    ]
+    assert result["delays"] == [750, 750, 5000]
+    assert result["applied"] == [1]
+    assert result["value"] == 1

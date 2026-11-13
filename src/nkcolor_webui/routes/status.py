@@ -229,9 +229,15 @@ def get(
         return _json(_status_response(state))
 
     if request.path == "/api/ui-state":
-        EmptyRequest.from_mapping(request.query)
-        response = SharedStateEnvelope.from_mapping(state.shared_ui_state())
-        return _json(response)
+        query = EmptyRequest.from_mapping(request.query).extra_fields
+        try:
+            known_revision = int(query["revision"]) if "revision" in query else None
+        except (TypeError, ValueError):
+            known_revision = None
+        known_server_id = query.get("server_id", "")
+        return _json(state.shared_ui_envelope(
+            known_server_id if isinstance(known_server_id, str) else "", known_revision
+        ))
 
     if request.path == "/api/debug-log":
         EmptyRequest.from_mapping(request.query)

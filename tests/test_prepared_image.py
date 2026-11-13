@@ -1,6 +1,7 @@
 import json
 
 import numpy as np
+import pytest
 
 from nkcolor.emulation.io import BitLayout
 from nkcolor_webui.editor_cache import EditorContextCache
@@ -133,3 +134,70 @@ def test_stored_renders_are_keyed_by_the_build(monkeypatch):
     first = prepared_image.PreparedImageStore.render_key(payload, False)
     monkeypatch.setattr(prepared_image, "_BUILD", "another-build")
     assert prepared_image.PreparedImageStore.render_key(payload, False) != first
+
+
+def _three(shape=(2, 3, 3), value=7):
+    return {quality: np.full(shape, value, dtype=np.uint16) for quality in ("draft", "display", "editor")}
+
+
+def test_prepared_previews_load_on_first_use_and_keep_the_bounds_key(tmp_path):
+    """2026-11-12: a folder open opens no preview file (Windows profile)."""
+    from nkcolor.lazy_sources import LazySources
+
+    source = tmp_path / "scan.tiff"
+    source.write_bytes(b"pixels")
+    store = PreparedImageStore(tmp_path / "prepared")
+    infrared = {quality: np.full((2, 3), 9, dtype=np.uint16) for quality in ("draft", "display", "editor")}
+    bounds = np.asarray(((0, 1), (1, 2), (2, 3)), dtype=np.float32)
+    store.save("item", source, _three(), bounds, (2, 3, 3), infrared_sources=infrared,
+               density_bounds_key="key-1")
+
+    loaded = store.load("item", source)
+    assert isinstance(loaded.sources, LazySources)
+    assert loaded.density_bounds_key == "key-1"
+    assert not loaded.sources.loaded("editor")
+    assert loaded.sources.shape("editor") == (2, 3, 3)
+    assert not loaded.sources.loaded("editor")
+    assert int(loaded.sources["editor"][0, 0, 0]) == 7
+    assert int(loaded.infrared_sources["display"][0, 0]) == 9
+
+    store.update_density_bounds("item", source, bounds + 1, "key-2")
+    again = store.load("item", source)
+    assert again.density_bounds_key == "key-2"
+    assert np.array_equal(again.density_bounds, bounds + 1)
+
+
+def test_a_damaged_preview_fails_when_it_is_read(tmp_path):
+    source = tmp_path / "scan.tiff"
+    source.write_bytes(b"pixels")
+    store = PreparedImageStore(tmp_path / "prepared")
+    store.save("item", source, _three(), np.zeros((3, 2)), (2, 3, 3))
+    np.save(tmp_path / "prepared" / "item" / "display.npy", np.zeros((5, 5, 3), dtype=np.uint16))
+
+    loaded = store.load("item", source)
+    assert int(loaded.sources["draft"][0, 0, 0]) == 7
+    with pytest.raises(ValueError, match="display"):
+        loaded.sources["display"]
+
+
+def test_old_metadata_gets_array_records_and_the_cache_follows_the_file(tmp_path):
+    from nkcolor.lazy_sources import LazySources
+
+    source = tmp_path / "scan.tiff"
+    source.write_bytes(b"pixels")
+    store = PreparedImageStore(tmp_path / "prepared")
+    store.save("item", source, _three(), np.zeros((3, 2)), (2, 3, 3))
+    metadata_path = tmp_path / "prepared" / "item" / "prepared.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata.pop("arrays")
+    metadata_path.write_text(json.dumps(metadata))
+
+    old = store.load("item", source)
+    assert not isinstance(old.sources, LazySources)
+    assert "arrays" in json.loads(metadata_path.read_text())
+    assert isinstance(store.load("item", source).sources, LazySources)
+
+    # A new store (the app makes one per call) sees the same folder; a removed
+    # metadata file is seen at once
+    metadata_path.unlink()
+    assert PreparedImageStore(tmp_path / "prepared").load("item", source) is None
