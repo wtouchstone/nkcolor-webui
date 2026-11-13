@@ -1,145 +1,68 @@
 # nkcolor-webui
 
-This is the scanner control and edit application for `nkscan` and `nkcolor`.
-It runs on the computer connected to the scanner. A browser on another computer
-can use it over the local network.
+## What we added over Nikon Scan
 
-Use **File > Open Folder** to open a roll. The Web UI accepts only nkcolor
-packed TIFF files. Each TIFF contains the raw RGB scan, infrared data, meter
-images, and scanner records. New scans produce this format directly. The roll
-folder has no matching metadata folders. The application data folder holds
-edits and files that speed up the editor.
+- Runs on Mac, Windows and Linux. Nikon no longer offers Nikon Scan.
+- Uses the generic USB driver. You do not need Nikon's driver.
+- Runs on the computer with the scanner. You use it from a web browser on any
+  computer on your network.
+- Several browsers can be open at once. They stay in sync.
+- Each scan is one file with the raw scan and all the data Nikon's colour
+  needs. You can render it again later without scanning again.
+- Edits never change the scan. Every edit is saved, with its history.
+- You can turn Nikon colour management on or off after the scan.
+- Multi-sampling on the LS-50.
+- On the LS-8000, each colour gets enough light for its own film base. The
+  raw film base comes out neutral. Nikon's colour does not change.
+- LS-8000 black point fix: lets the LS-8000 reach true black. Nikon Scan
+  never does on this scanner.
+- Scans 120 film with its border.
+- Overscan around each frame.
+- An autofocus button on each frame.
+- Moves a frame in millimetres.
+- A scan queue that shows the time left.
+- Dust removal during the scan, or later from a saved infrared layer.
+- Removes banding on scanners with several sensor lines, such as the LS-8000.
+- Removes colour fringes from camera lenses.
+- Recovers clipped highlights.
+- Lets you set the colour balance by hand in place of Nikon's automatic
+  balance.
+- Automatic crop, fine rotation, and a level tool.
+- A view of the raw negative.
+- Lightroom-style editing: Whites, Highlights, Mids, Shadows and Blacks
+  sliders, HSL for each colour, colour grading wheels, and temperature.
+- Batch edits on many frames at once.
+- Exports TIFF, PNG, JPEG, JPEG XL, WebP and AVIF.
+- File name templates for export.
+- Uploads to Immich.
+- Keyboard shortcuts that you can change.
+- A full-screen viewer that can follow another browser.
+- Experimental, off by default: a Pre-calibration tab for ECN-2 film and
+  C-41 film developed in ECN-2. It has the roll film base, test chart
+  correction, automatic neutral grey, and the daylight and tungsten light
+  shift.
 
-Set **Scan folder** in the Scan tab to choose the project for new scans. Clear
-the field to use a temporary folder supplied by the operating system.
+## Where we fall short of Nikon Scan
 
-The first release has two preview sizes. It sends a small result while a curve
-or matrix control moves. It sends a larger result after the control stops. The
-full Nikon calculation still runs for both previews. Only the pixel count
-changes.
-
-The edit panel groups density curves, crosstalk, and stock plus development
-presets under `Pre-calibration`. Presets are explicit edits. The base Nikon
-reconstruction remains independent of the preset name.
-
-The pre-calibration axis uses one measured density range for the open folder.
-Each image contributes its 0.1% to 99.9% pixel range. This removes isolated
-dust and defective pixels from the two ends while each histogram keeps its
-true position on the shared axis.
-
-On a multi-line scanner such as the LS-8000, `Calibrate banding` in the Scan
-panel scans the first selected frame two times: one time in normal mode and
-one time in Super Fine mode. The pair gives a banding correction for that
-scanner model and resolution. When `Banding correction` is checked, each scan
-is corrected when it is written to disk, and the capture records the
-correction.
-
-The geometry panel edits the crop on the image. Its green box has corner and
-edge handles. A round handle above the box controls fine rotation.
-
-One level tool accepts horizontal and vertical guides. It detects each guide's
-direction from its angle. Each guide has movable ends and its own delete
-button. Multiple horizontal guides use a length-weighted average. Multiple
-vertical guides use their positions to estimate the angle at the image center.
-The tool combines both groups when they agree. It reports an error when they
-disagree by more than 1.5 degrees.
-
-The Web UI detects the exposed frame with the NegPy autocrop method. It saves
-one boundary record in the application data folder. Fine rotation always uses
-a crop that stays inside that boundary. Open `Crop and rotate` to see the saved
-boundary and the current real crop. The autocrop buffer moves each saved edge
-inward by the selected number of full-scan pixels.
-
-The crop editor receives one full-resolution 8-bit display image. The Nikon
-color calculation keeps its original precision before that conversion. Crop,
-rotation, flip, zoom, and pan then run in the browser without another image
-render. Trackpad pinch changes zoom. Two-finger movement pans the image.
-The pan area adds half of the preview-window size around every image edge, so
-any edge can move to the center without letting the image disappear. Drag the
-rotation number for small changes. Its arrow buttons move by 0.5 degrees.
-The crop tool keeps a separate draft for each image while the section is open.
-You can move between images without losing those drafts. It applies and saves
-all pending crop work when you select Apply or close the section.
-Use Raw negative beside the background controls to see the unedited scanner
-pixels. This view does not change the saved edit.
-
-## Run the current captured frame
-
-```bash
-python -m pip install -e ../nkcolor -e .
-nkcolor-webui --capture ../images/verification/ls50/complete-20260902
-```
-
-The server listens on all local interfaces by default. Open its local IP
-address on the MacBook. An optional token remains available through `--token`.
-
-Live scanner thumbnails need the `nkscan` Python package. That package requires
-Python 3.13. Full scans use the `nkscan` executable because it writes the full
-meter and scanner command evidence. Each detected frame has left and right
-quarter-turn controls. The framing thumbnail, preview, scan, edit, and export
-use the selected orientation.
-
-Dust removal runs inside nkscan. The server requests and keeps the infrared
-scan when dust removal is active. nkscan measures its calibration from the
-frame pixels and applies its verified scanner profile.
-
-## Build the standalone server
-
-Build on the same operating system and processor type as the server machine.
-The build includes `nkcolor`, the `nkscan` command-line program, and the direct
-`nkscan` scanner component.
-
-On macOS or Linux:
-
-```bash
-./build-standalone.sh
-```
-
-On Windows PowerShell:
-
-```powershell
-.\build-standalone.ps1
-```
-
-For an early Windows test package from macOS or Linux, install `cargo-xwin`
-and run `./build-windows-test.sh`. This produces a Windows x86-64 executable
-with an embedded Python runtime. Validate the final release with the native
-PowerShell build on Windows.
-
-After changing `browser-native/src`, install Rust's `wasm32-unknown-unknown`
-target and run `./build-browser-native.sh` before packaging. It writes
-`static/nkcolor-native.wasm`: the browser pixel math (CML4, the Edit tab and
-the pre-calibration steps). The page and the worker use it only after it
-matches the JavaScript on test inputs.
-
-The same test build also produces one large EXE. It extracts its runtime once
-to `%LOCALAPPDATA%\nkcolor` and reuses that cache on later starts. This avoids
-manual extraction of the many small Python files.
-
-The self-contained result is in `dist/<system>-<processor>/`. The ZIP file in
-`dist/` contains the same result. It needs no Python install. Windows opens a
-command window for `nkcolor-server/nkcolor-server.exe`. On macOS, double-click
-`Start nkcolor.command`, or run `./start-nkcolor.sh` from Terminal.
-
-The server prints the URL for this machine and each local-network IP address.
-On the first launch, it asks if it opens the default browser at each start.
-It saves the answer in `browser-choice.json` in the data folder. Delete that
-file to see the question again. `--browser` and `--no-browser` decide one
-start and skip the question. It does not ask without a desktop session or a
-console for input. Scans are stored outside the executable
-in the selected roll folder.
-
-Use `--data-folder PATH` to select the folder for settings and presets that
-apply to all rolls. The default is `Pictures/nkcolor/app-data` on Windows and
-macOS. Use `--project PATH` to open a roll when the server starts.
-
-The header has separate scanner and software status controls. Expand the
-software status to see active work, progress, and the next queued tasks. The
-server keeps one worker available for the open image. Edited thumbnails and
-full scan processing use the lower-priority background slot. The browser loads
-only nearby thumbnails and limits concurrent thumbnail requests.
-
-On Windows, the launcher keeps server output and crash details in
-`%USERPROFILE%\Pictures\nkcolor\logs\nkcolor-server.log`. The console prints
-this path. Development builds use the `DEBUG` log level by default. Set
-`NKCOLOR_LOG_LEVEL=INFO` for a smaller log.
+- Exact Nikon colour works only on the LS-50, LS-5000 and LS-8000. Other
+  scanners get an approximation.
+- Slides and Kodachrome are shown as scanned. Nikon's slide processing is not
+  rebuilt.
+- Black and white negatives work only on the LS-50 and LS-5000. Colour
+  management is off for them. There is no Grayscale output.
+- Colour management gives Nikon sRGB only. There is no Adobe RGB or other
+  colour space.
+- Exported files have no colour profile inside them.
+- Digital ROC and Digital GEM are not available.
+- Dust removal is nkscan's own method. It is not Nikon's Digital ICE.
+- No sharpening (Nikon's Unsharp Mask).
+- No eyedroppers in Curves for black, grey and white.
+- Curves have no number boxes for black, white and gamma.
+- The LCH editor works after colour management. Nikon's works inside it.
+- Scans are always 16-bit. There is no 8-bit scan.
+- No output size, print resolution or scale controls.
+- No Scan Image Enhancer.
+- The slide feeder and the roll film adapter are not tested.
+- Thumbnails do not start by themselves when film goes in.
+- No help pages inside the app.
+- No printing.
