@@ -10,3 +10,6 @@
 .work-activity summary{grid-template-columns:auto minmax(110px,210px) 90px auto}
 /* UI audit, 2026-11-13: the dust quality select lines up with the selects above it. */
 .dust-driver-settings{padding-right:0}
+/* The header status stays one line: a long task name ends in an ellipsis; the open list wraps it (user report, 2026-11-13). */
+#scannerActivityText,#workActivityText{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.scanner-task>span:first-child{min-width:0;overflow-wrap:anywhere}

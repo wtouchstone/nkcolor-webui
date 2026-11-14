@@ -218,7 +218,7 @@ def post(
     if request.path == "/api/edit/banding":
         model = BandingCorrectionRequest.from_mapping(data)
         value = state.work_queue.run(
-            f"Banding correction {model.capture_id}",
+            f"Banding correction {state.capture_label(model.capture_id)}",
             WorkPriority.IMMEDIATE,
             lambda _context: state.set_banding_correction(model.capture_id, model.enabled),
             category="image",
@@ -344,7 +344,7 @@ def post(
             else {"category": "image"}
         )
         (source, metadata), compute_ms = state.work_queue.run(
-            f"Cache client preview {capture_id}",
+            f"Cache client preview {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL if model.apply_geometry else WorkPriority.IMMEDIATE,
             _timed(lambda _context: state.client_precalibration_source(
                 capture_id,
@@ -373,7 +373,7 @@ def post(
     if request.path == "/api/library/precal-context.bin":
         model = CaptureIdRequest.from_mapping(data)
         body, metadata = state.work_queue.run(
-            f"Cache client meter {model.id}",
+            f"Cache client meter {state.capture_label(model.id)}",
             WorkPriority.THUMBNAIL,
             lambda _context: state.client_precalibration_context(model.id),
             category="thumbnail",
@@ -428,7 +428,7 @@ def post(
         model = ClientPrecalReferenceRequest.from_mapping(data)
         payload = model.edit.to_mapping()
         (body, metadata), compute_ms = state.work_queue.run(
-            f"Test client processing {model.id}",
+            f"Test client processing {state.capture_label(model.id)}",
             WorkPriority.IMMEDIATE if not model.apply_geometry else WorkPriority.THUMBNAIL,
             _timed(lambda _context: state.client_precalibration_reference(
                 model.id,
@@ -454,7 +454,7 @@ def post(
         payload = model.edit.to_mapping()
         model_key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         body, metadata = state.work_queue.run(
-            f"Build client preview {capture_id}",
+            f"Build client preview {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL,
             lambda _context: state.client_precalibration_model(capture_id, payload),
             category="thumbnail",

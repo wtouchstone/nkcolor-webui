@@ -63,6 +63,10 @@ class _State:
     def render_payload(payload):
         return dict(payload)
 
+    @staticmethod
+    def capture_label(capture_id):
+        return str(capture_id)
+
     def __init__(self):
         self.editor = type("Editor", (), {"full_source_shape": (10, 20, 3)})()
         self.autocrop = type("Crop", (), {"bounds": (0.1, 0.1, 0.9, 0.9)})()

@@ -51,9 +51,12 @@ class FakeProjectState:
         self.project_generation = 4
         self.active_capture_id = "frame-a"
         self.editor = SimpleNamespace(cms_supported=True)
-        self.captures = {"frame-a": {"nikon_available": True}}
+        self.captures = {"frame-a": {"nikon_available": True, "name": "Roll (001).tiff"}}
         self.selection_serial = 9
         self.events = []
+
+    def capture_label(self, capture_id):
+        return str(self.captures.get(capture_id, {}).get("name") or capture_id)
 
     @property
     def active_selection(self):
@@ -177,7 +180,7 @@ def test_edited_library_thumbnail_get_uses_the_exact_work_queue_call():
     _assert_immutable_jpeg(response, b"edited-thumbnail")
     assert state.events == [("edited-thumbnail", "frame-a", True)]
     assert state.work_queue.calls[0][:3] == (
-        "Update thumbnail frame-a",
+        "Update thumbnail Roll (001).tiff",
         WorkPriority.THUMBNAIL,
         {
             "category": "thumbnail",
@@ -208,7 +211,7 @@ def test_negative_download_get_sends_an_attached_tiff_from_the_work_queue():
     )
     assert state.events == [("negative", "frame-a", 1500)]
     assert state.work_queue.calls[0][:3] == (
-        "Download negative frame-a",
+        "Download negative Roll (001).tiff",
         WorkPriority.THUMBNAIL,
         {
             "category": "thumbnail",
@@ -353,3 +356,15 @@ def test_project_routes_return_none_for_unmatched_paths():
     assert project_routes.post(HttpRequest.from_target("POST", "/api/export", {}), state) is None
     assert state.events == []
     assert state.work_queue.calls == []
+
+
+def test_work_status_names_an_image_by_its_file_name():
+    """User report, 2026-11-13: the header status showed a long id for a
+    thumbnail task. It shows the image's file name, and the id only for an
+    image the server no longer lists."""
+    from nkcolor_webui import app
+
+    state = app.State.__new__(app.State)
+    state.captures = {"3f6a116d30f24e80": {"name": "Scan (001).tiff"}}
+    assert state.capture_label("3f6a116d30f24e80") == "Scan (001).tiff"
+    assert state.capture_label("gone") == "gone"

@@ -56,18 +56,18 @@ EXPECTED_STYLE_HASHES = {
     # now include the viewer toolbar wrap, wider select column, full-row
     # folder and scanner fields, rail caption fix and the other audit rules.
     (1280, 900): {
-        "scan": "c3cc120f46fe23ca4e0487ce95549657db72baf8e7e2ad1a9000cbc5fc9d6a31",
-        "precalibration": "712f0bc763d18b37803db0c32cb5e817c0c0bfbac4bd804b1a6634a334eba34d",
-        "edit": "455d3b17067c51837294d8aea5b6e004e38f17f8bc481ab23e1eb0702460e430",
-        "export": "0a72233b14c9ee5e6d5a54426e2a6903f45e5e71aad9366dd9430dae94ebb760",
-        "viewer": "56514cffe3d487d047aebbb8e61c6109acac8d0be6dd07a5987178ba435e87ca",
+        "scan": "70c0ba9717a116bb0e61b245d001cbed327f2afd043d30e22d7013bf2286661e",
+        "precalibration": "08ed0e5b8f0e0fd0fd87c76a94d8fd046241e6a674232dae64414865da09ab19",
+        "edit": "d6b9979cd1fd6fe7f8a8e7ef1032b65bcdb8d1b4c593a42ce37ca84a84b75338",
+        "export": "bf2594e745ff495104f5bf26bd87cdb55c7526b75ae5a795b31495ea641479bb",
+        "viewer": "c0a70730856026d0a2a7a0673cb84676f4933252a81b44352ab0f46a9fe9e857",
     },
     (780, 700): {
-        "scan": "7d42fbdf45e34e5363319bb9d2d0446c9c53d35bdf044c81564134389b1a7219",
-        "precalibration": "736540b3ab29dd051872f48397f6c2b13dc1a8316ab429591e702053b7bdf064",
-        "edit": "c51ef4c7ed99f9d63da1e28445e37bf2d6162d9b9955c86b5e5937015b4163a8",
-        "export": "f9b19749726c355b5978930b0acfb0d81d630b2b1769e39a701552632463d402",
-        "viewer": "32405e61e108e201f58dd2ebcb5e08e466be6db6c77d350fd0e5910f80e761d3",
+        "scan": "aa22dfd6cf4b64bba3234ae00aadcfce568c2e69953de34d9a2aefa8a470416b",
+        "precalibration": "52a794ace17cbb4c7e157f2835870695fc53ab080e667f7a921383641d940aeb",
+        "edit": "016de4dc9141a49ef3e12b8031f0257eef7357394045cbc105d6c87a6396d340",
+        "export": "40162b442ca978faec049b7ab57414d9002bdc5c898392259458e611b13bfd8d",
+        "viewer": "8c747799b9c1531388457ae4dbf960a931791bca02624613c5e1366df47911ff",
     },
 }
 
@@ -123,7 +123,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_623_unique_rules():
+def test_split_contains_625_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -155,11 +155,12 @@ def test_split_contains_623_unique_rules():
     # 2026-11-13: 623 rules. The pin said 611 while the stylesheets had 613;
     # the UI audit added 10 (viewer toolbar 3 and its media group, rail
     # caption 1, grading readout 1, label columns 2, log wrap 1, header
-    # status 1, dust settings 1).
+    # status 1, dust settings 1). Then +2: the header task name ends in an
+    # ellipsis and wraps in the open task list (625).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 623
-    assert len(proposed) == 623
+    assert sum(proposed.values()) == 625
+    assert len(proposed) == 625
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

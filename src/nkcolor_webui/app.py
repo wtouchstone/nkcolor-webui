@@ -3028,6 +3028,15 @@ class State:
     def library_items(self):
         return self.project_service.list_items()
 
+    def capture_label(self, capture_id: object) -> str:
+        """The image's file name for a work status line, or the id if unknown.
+
+        The header shows the task name; an id is long and means nothing to the
+        user (user report, 2026-11-13: "use the name not the hash").
+        """
+        item = self.captures.get(str(capture_id)) or {}
+        return str(item.get("name") or capture_id)
+
     def _rebuild_derived_pixels(self, generation: int) -> None:
         """Discard derived pixels and rebuild them with the current correction."""
         with self.capture_lock:

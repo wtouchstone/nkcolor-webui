@@ -55,7 +55,7 @@ def get(request: HttpRequest, state) -> RouteResponse:
         capture_id = thumbnail_query.id
         version = thumbnail_query.version
         thumbnail = state.work_queue.run(
-            f"Update thumbnail {capture_id}",
+            f"Update thumbnail {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL,
             lambda _context: state.capture_edited_thumbnail(
                 capture_id, allow_unprepared=True
@@ -73,7 +73,7 @@ def get(request: HttpRequest, state) -> RouteResponse:
     if request.path == "/api/library/negative.tiff":
         query = NegativeDownloadQuery.from_mapping(request.query)
         body, filename = state.work_queue.run(
-            f"Download negative {query.id}",
+            f"Download negative {state.capture_label(query.id)}",
             WorkPriority.THUMBNAIL,
             lambda _context: state.capture_negative(query.id, query.max_side),
             category="thumbnail",
