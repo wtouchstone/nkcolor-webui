@@ -108,7 +108,9 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
     no colour profile): PNG, JPEG, WebP and TIFF carry Nikon's sRGB profile;
     JPEG XL and AVIF carry their own sRGB colour description. A gray PNG,
     JPEG or TIFF carries Nikon's gray gamma 2.2 profile. WebP has no gray
-    picture, so a gray WebP is written as RGB with equal channels.
+    picture, and imagecodecs writes a gray AVIF five times larger than the
+    RGB file (measured 2026-11-13: 6.5 MB against 1.3 MB). Both are written
+    as RGB with equal channels; chroma sampling makes that 0.98 MB.
     """
     format_name = encoding.format
     height, width = image.shape[:2]
@@ -167,14 +169,15 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
         )
     if format_name == "avif":
         lossless = bool(encoding["lossless"])
+        if gray:
+            image = np.ascontiguousarray(np.repeat(image[:, :, None], 3, axis=2))
         return imagecodecs.avif_encode(
             _reduce_bits(image, bit_depth),
             level=100 if lossless else int(encoding["quality"]),
             # AVIF counts speed, the reverse of effort.
             speed=10 - int(encoding["effort"]),
             bitspersample=bit_depth,
-            # A gray picture is monochrome (4:0:0)
-            pixelformat="yuv400" if gray else "yuv444" if lossless else "yuv" + str(encoding["chroma"]),
+            pixelformat="yuv444" if lossless else "yuv" + str(encoding["chroma"]),
             # Mark the file sRGB: without these the file says "unspecified"
             # (2026-11-13). The decoded pixels do not change.
             primaries="srgb",
