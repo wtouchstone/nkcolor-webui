@@ -723,3 +723,42 @@ def test_every_export_says_it_is_srgb(tmp_path, format_name):
         assert zlib.decompressobj().decompress(data[at:]) == icc
     else:
         assert icc in data
+
+
+@pytest.mark.parametrize("format_name", ["tiff", "png", "jpeg", "webp", "avif", "jxl"])
+def test_grayscale_exports_are_one_channel_with_the_gray_profile(tmp_path, format_name):
+    """User request, 2026-11-13: Grayscale output for smaller black and white
+    files. Nikon's mix (2 R + 5 G + B) >> 3, one channel where the format
+    has a gray picture, Nikon's gray gamma 2.2 profile where it takes one."""
+    from nkcolor.nikon.profiles import output_gray_icc_profile
+
+    if not export_format_availability().get(format_name, True):
+        pytest.skip("imagecodecs has no encoder for this format")
+    rendered = np.zeros((6, 8, 3), np.uint8)
+    rendered[..., 0], rendered[..., 1], rendered[..., 2] = 200, 100, 40
+    calls = []
+
+    def writer(path, pixels, name, encoding, bit_depth):
+        calls.append(pixels.shape)
+        write_export_image(path, pixels, name, encoding, bit_depth)
+
+    service = ExportService(image_writer=writer)
+    result = service.export(
+        {"items": [{"id": "a"}], "folder": str(tmp_path), "format": format_name,
+         "bit_depth": 8, "color": "gray"},
+        project_root=None,
+        render_item=lambda item, depth, progress: (rendered, {"name": "a.tiff"}, tmp_path / "a.tiff"),
+    )
+    assert calls == [(6, 8)]
+    data = Path(result["files"][0]["path"]).read_bytes()
+    gray = (2 * 200 + 5 * 100 + 40) >> 3
+    if format_name in ("tiff", "png", "jpeg"):
+        assert output_gray_icc_profile() in data or format_name == "png"
+    if format_name == "tiff":
+        import tifffile
+
+        with tifffile.TiffFile(result["files"][0]["path"]) as tif:
+            assert tif.pages[0].samplesperpixel == 1
+            assert int(tif.pages[0].asarray()[0, 0]) == gray
+    if format_name == "png":
+        assert data[25] == 0  # colour type 0, gray

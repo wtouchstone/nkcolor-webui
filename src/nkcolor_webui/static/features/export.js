@@ -5,6 +5,7 @@
     'exportFolder',
     'exportFormat',
     'exportBitDepth',
+    'exportColor',
     'exportEncoding',
     'exportNameTemplate',
     'uploadDestination',
@@ -397,6 +398,8 @@
           folder: this._elements.exportFolder.value.trim(),
           format: this._elements.exportFormat.value,
           bit_depth: Number(this._elements.exportBitDepth.value),
+          // RGB, or Nikon Scan's Grayscale (2026-11-13)
+          color: this._elements.exportColor.value,
           encoding: this.encodingFor(this._elements.exportFormat.value),
           name_template: this._elements.exportNameTemplate.value,
           upload: {

@@ -31,6 +31,7 @@ document.body.innerHTML = `
     <option value="avif">AVIF</option>
   </select>
   <select id="exportBitDepth"><option value="16">16</option><option value="8">8</option></select>
+  <select id="exportColor"><option value="rgb" selected>RGB</option><option value="gray">Grayscale</option></select>
   <div id="exportEncoding"></div>
   <input id="exportNameTemplate" value="{{original name}}_edited">
   <select id="uploadDestination"><option value="none">None</option><option value="immich">Immich</option></select>
@@ -179,6 +180,7 @@ def test_export_feature_preserves_payload_results_and_immich_output_in_a_browser
                         "folder": "/roll/exports",
                         "format": "tiff",
                         "bit_depth": 16,
+                        "color": "rgb",
                         "encoding": {"compression": "deflate"},
                         "name_template": "{{original name}}_edited",
                         "upload": {

@@ -600,6 +600,17 @@ def _bit_depth_text(depths: Tuple[int, ...]) -> str:
     return ", ".join(ordered[:-1]) + f", or {ordered[-1]}"
 
 
+#: The export colour choices: RGB, or Nikon Scan's Grayscale (2026-11-13)
+EXPORT_COLORS = ("rgb", "gray")
+
+
+def _export_color(value: object) -> str:
+    color = text(value, "export colour").lower()
+    if color not in EXPORT_COLORS:
+        raise ValueError("export colour must be rgb or gray")
+    return color
+
+
 def export_bit_depth(format_name: str, value: object) -> int:
     """Validate one export bit depth against what the format can write."""
     depths = EXPORT_FORMATS[format_name].bit_depths
@@ -661,6 +672,8 @@ class ExportRequest:
     folder: str = ""
     format: str = "tiff"
     bit_depth: int = 16
+    #: ``rgb``, or ``gray`` for Nikon Scan's Grayscale (2026-11-13)
+    color: str = "rgb"
     name_template: str = DEFAULT_EXPORT_NAME_TEMPLATE
     upload: ExportUploadSettings = field(
         default_factory=lambda: ExportUploadSettings.from_mapping({})
@@ -688,6 +701,7 @@ class ExportRequest:
             folder=text(data.get("folder", ""), "export folder").strip(),
             format=format_name,
             bit_depth=bit_depth,
+            color=_export_color(data.get("color", "rgb")),
             name_template=_export_name_template(
                 data.get("name_template", DEFAULT_EXPORT_NAME_TEMPLATE)
             ),
@@ -700,6 +714,7 @@ class ExportRequest:
                     "folder",
                     "format",
                     "bit_depth",
+                    "color",
                     "name_template",
                     "upload",
                     "encoding",
@@ -716,6 +731,7 @@ class ExportRequest:
                 "folder": self.folder,
                 "format": self.format,
                 "bit_depth": self.bit_depth,
+                "color": self.color,
                 "name_template": self.name_template,
                 "upload": self.upload.to_mapping(),
                 "encoding": self.encoding.to_mapping(),

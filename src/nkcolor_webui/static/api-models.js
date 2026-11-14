@@ -736,7 +736,9 @@
     return result;
   }
 
-  const EXPORT_FIELDS = ['items', 'folder', 'format', 'bit_depth', 'name_template', 'upload', 'encoding'];
+  const EXPORT_FIELDS = ['items', 'folder', 'format', 'bit_depth', 'color', 'name_template', 'upload', 'encoding'];
+  // RGB, or Nikon Scan's Grayscale (2026-11-13)
+  const EXPORT_COLORS = ['rgb', 'gray'];
   // Each format's label, bit depths (default first), and encoder settings as
   // [kind, allowed values or [min, max], default]. These mirror EXPORT_FORMATS and
   // EXPORT_ENCODING_SETTINGS in models/operations.py.
@@ -815,12 +817,15 @@
       throw new RangeError(`${label} export bit depth must be ${depthText(bitDepths)}`);
     }
     const encoding = adaptExportEncoding(format, source.encoding);
+    const color = string(source.color === undefined ? 'rgb' : source.color, 'export colour').toLowerCase();
+    if (!EXPORT_COLORS.includes(color)) throw new RangeError('export colour must be rgb or gray');
     return {
       ...extraFields(source, EXPORT_FIELDS),
       items: source.items.map(adaptExportItemRequest),
       folder: string(source.folder === undefined ? '' : source.folder, 'export folder').trim(),
       format,
       bit_depth: bitDepth,
+      color,
       name_template: exportNameTemplate(source.name_template === undefined ? '{{original name}}_edited' : source.name_template),
       upload: adaptExportUploadSettings(source.upload === undefined ? {} : source.upload),
       encoding,

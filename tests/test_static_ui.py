@@ -1276,6 +1276,8 @@ def test_export_tab_supports_full_depth_batch_output():
     assert 'id="exportFormat"' in html
     assert '<option value="jxl">JPEG XL</option>' in html
     assert 'id="exportBitDepth"' in html
+    # Nikon Scan's Grayscale (2026-11-13)
+    assert '<option value="gray">Grayscale</option>' in html
     assert "targetState:{saveCurrent:()=>savedEditState.saveCurrent()" in javascript
     assert "prepareTargets(items)" in export_feature
     assert "'/api/export'" in export_feature

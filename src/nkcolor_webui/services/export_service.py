@@ -14,7 +14,7 @@ import uuid
 import numpy as np
 
 from nkcolor import native_codecs
-from nkcolor.nikon.profiles import output_icc_profile
+from nkcolor.nikon.profiles import output_gray_icc_profile, output_icc_profile
 from nkcolor_webui.exporting import render_export_name
 from nkcolor_webui.immich import ImmichClient
 from nkcolor_webui.models import ExportRequest
@@ -97,7 +97,8 @@ def _reduce_bits(image: np.ndarray, bits: int) -> np.ndarray:
 
 
 def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> bytes:
-    """Encode one RGB image in memory.
+    """Encode one RGB or gray image in memory. A two-dimensional image is
+    gray: Nikon Scan's Grayscale (2026-11-13).
 
     The native library writes PNG, JPEG and WebP (``nkcolor.native_codecs``,
     byte for byte the files of OpenCV and imagecodecs). JPEG XL and AVIF
@@ -105,23 +106,29 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
 
     Every file says it is sRGB (user report, 2026-11-13: exported files had
     no colour profile): PNG, JPEG, WebP and TIFF carry Nikon's sRGB profile;
-    JPEG XL and AVIF carry their own sRGB colour description.
+    JPEG XL and AVIF carry their own sRGB colour description. A gray PNG,
+    JPEG or TIFF carries Nikon's gray gamma 2.2 profile. WebP has no gray
+    picture, so a gray WebP is written as RGB with equal channels.
     """
     format_name = encoding.format
     height, width = image.shape[:2]
+    gray = image.ndim == 2
+    profile = output_gray_icc_profile() if gray else output_icc_profile()
     if format_name == "png":
         return native_codecs.embed_icc(
             native_codecs.encode_png(image, int(encoding["level"])),
-            "png", output_icc_profile(), width, height,
+            "png", profile, width, height,
         )
     if format_name == "jpeg":
         return native_codecs.embed_icc(
             native_codecs.encode_jpeg_export(
                 image, int(encoding["quality"]), str(encoding["chroma"])
             ),
-            "jpeg", output_icc_profile(), width, height,
+            "jpeg", profile, width, height,
         )
     if format_name == "webp":
+        if gray:
+            image = np.ascontiguousarray(np.repeat(image[:, :, None], 3, axis=2))
         return native_codecs.embed_icc(
             native_codecs.encode_webp(
                 image,
@@ -140,19 +147,20 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
         # libjxl: distance 0 is mathematically lossless, the same file as the
         # lossless switch (measured 2026-11-06); 1.0 is "visually lossless"
         lossless = bool(encoding["lossless"]) or float(encoding["distance"]) == 0.0
+        # A gray file has a transfer curve and no primaries
+        colour = {"photometric": "gray"} if gray else {"photometric": "rgb", "primaries": "srgb"}
         return imagecodecs.jpegxl_encode(
             image,
             effort=int(encoding["effort"]),
             lossless=lossless,
             distance=None if lossless else float(encoding["distance"]),
             bitspersample=8 if image.dtype == np.uint8 else 16,
-            photometric="rgb",
             # The pixels are sRGB-encoded at every depth (Nikon sRGB, or the
             # CMS-off output read as sRGB like the other formats). Without
             # these imagecodecs labels 16-bit files linear, so viewers show
             # them flat (user report, 2026-11-06). 8-bit bytes are unchanged.
-            primaries="srgb",
             transfer="srgb",
+            **colour,
             # Without it libjxl runs on one core. All cores gave the same
             # bytes, lossy and lossless, about 6 times faster (2026-11-06)
             numthreads=os.cpu_count() or 1,
@@ -165,7 +173,8 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
             # AVIF counts speed, the reverse of effort.
             speed=10 - int(encoding["effort"]),
             bitspersample=bit_depth,
-            pixelformat="yuv444" if lossless else "yuv" + str(encoding["chroma"]),
+            # A gray picture is monochrome (4:0:0)
+            pixelformat="yuv400" if gray else "yuv444" if lossless else "yuv" + str(encoding["chroma"]),
             # Mark the file sRGB: without these the file says "unspecified"
             # (2026-11-13). The decoded pixels do not change.
             primaries="srgb",
@@ -181,7 +190,7 @@ def _write_export_image_profiled(
     encoding: Optional[ExportEncoding] = None,
     bit_depth: Optional[int] = None,
 ) -> Dict[str, float]:
-    """Write one RGB image and return internal stage timings."""
+    """Write one RGB or gray image and return internal stage timings."""
     if format_name not in EXPORT_FORMATS:
         raise ValueError(EXPORT_FORMAT_ERROR)
     if encoding is None:
@@ -196,7 +205,8 @@ def _write_export_image_profiled(
         # The native library writes the file as tifffile wrote it
         # (``native_codecs.write_tiff``).
         started = perf_counter()
-        native_codecs.write_tiff(path, image, str(encoding["compression"]), output_icc_profile())
+        profile = output_gray_icc_profile() if image.ndim == 2 else output_icc_profile()
+        native_codecs.write_tiff(path, image, str(encoding["compression"]), profile)
         timings["encode_write"] = (perf_counter() - started) * 1000.0
         return timings
     started = perf_counter()
@@ -215,7 +225,7 @@ def write_export_image(
     encoding: Optional[ExportEncoding] = None,
     bit_depth: Optional[int] = None,
 ) -> None:
-    """Write one RGB image without changing its sample precision."""
+    """Write one RGB or gray image without changing its sample precision."""
     _write_export_image_profiled(path, image, format_name, encoding, bit_depth)
 
 
@@ -387,6 +397,12 @@ class ExportService:
                 failed_stage = "render-result"
                 if not isinstance(item_metadata, Mapping):
                     raise TypeError("export item metadata must be a mapping")
+                if request.color == "gray":
+                    # Nikon Scan's Grayscale: one channel from the finished
+                    # RGB picture (2026-11-13)
+                    failed_stage = "grayscale"
+                    with profile.measure("grayscale"):
+                        pixels = native_codecs.gray_from_rgb(pixels)
                 source_path = Path(source_image)
                 failed_stage = "naming"
                 stage_started = self._clock()
