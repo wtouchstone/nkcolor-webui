@@ -536,3 +536,25 @@ def test_failed_work_rows_show_newest_first_without_buttons(browser):
         ["Update thumbnail a", "Failed · decode failed"],
     ]
     assert result["buttons"] == 0
+
+
+def test_a_long_header_task_name_keeps_its_start_and_end():
+    """User report, 2026-11-13: a long thumbnail task name ran out of the
+    header. The line keeps the task and the frame number and cuts the middle."""
+    from browser_harness import running_browser
+
+    with running_browser() as page:
+        page.call("Emulation.setDeviceMetricsOverride",
+                  {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False})
+        name = "Update thumbnail Olympus XA Vision3 250D Lake Valhalla (006).tiff"
+        result = page.evaluate(
+            "(() => { shellFeature.renderWork({active:[{name:%r,progress:null}],queued:[],failed:[]});"
+            " const e = document.getElementById('workActivityText');"
+            " return {text: e.textContent, fits: e.scrollWidth <= e.clientWidth,"
+            " list: document.querySelector('#workTaskList .scanner-task span').textContent}; })()" % name
+        )
+    assert result["fits"]
+    assert result["text"].startswith("Update thumbnail")
+    assert result["text"].endswith("(006).tiff")
+    assert "…" in result["text"]
+    assert result["list"] == name

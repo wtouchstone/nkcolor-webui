@@ -21,6 +21,30 @@
     return Math.round(Math.max(RAIL_MIN, Math.min(RAIL_MAX, width)));
   }
 
+  // Fit a status line by cutting the middle, so the task stays at the start
+  // and the frame number at the end (user report, 2026-11-13: frames of one
+  // roll share a long name prefix). The open task list shows the full name.
+  function fitMiddle(element, text) {
+    element.textContent = text;
+    if (!element.isConnected || element.scrollWidth <= element.clientWidth) return;
+    let low = 1;
+    let high = text.length - 1;
+    let best = '\u2026';
+    while (low <= high) {
+      const keep = Math.floor((low + high) / 2);
+      const head = Math.ceil(keep / 2);
+      const candidate = `${text.slice(0, head)}\u2026${text.slice(text.length - (keep - head))}`;
+      element.textContent = candidate;
+      if (element.scrollWidth <= element.clientWidth) {
+        best = candidate;
+        low = keep + 1;
+      } else {
+        high = keep - 1;
+      }
+    }
+    element.textContent = best;
+  }
+
   function isVisible(element) {
     if (!element?.isConnected) return false;
     return element.getClientRects().length > 0;
@@ -336,10 +360,18 @@
       const current = active[0];
       const lastFailure = failed.at(-1);
       const busy = active.length > 0 || queued.length > 0;
-      this._elements.workActivityText.textContent = current
+      const line = current
         ? current.name
         : queued.length ? `Waiting · ${queued[0].name}`
           : lastFailure ? `Failed · ${lastFailure.name}` : 'Software ready';
+      const text = this._elements.workActivityText;
+      if (line !== this._workLine || text.textContent !== this._workFitted
+          || text.clientWidth !== this._workWidth) {
+        fitMiddle(text, line);
+        this._workLine = line;
+        this._workFitted = text.textContent;
+        this._workWidth = text.clientWidth;
+      }
       this._elements.workActivityDot.className = `scanner-activity-dot ${
         busy ? 'busy' : lastFailure ? 'failed' : 'ready'
       }`;
