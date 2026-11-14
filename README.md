@@ -1,68 +1,61 @@
 # nkcolor-webui
 
-## What we added over Nikon Scan
+nkcolor-webui is a modernized replacement for Nikon Scan intended to run headless on a computer connected to the scanner and connected to via a client on another machine. It features Nikon's exact color pipeline for identical inversions. Most features that Nikon Scan offered remain, as well as some major quality of life improvements.
 
-- Runs on Mac, Windows and Linux. Nikon no longer offers Nikon Scan.
-- Uses the generic USB driver. You do not need Nikon's driver.
-- Runs on the computer with the scanner. You use it from a web browser on any
-  computer on your network.
-- Several browsers can be open at once. They stay in sync.
-- Each scan is one file with the raw scan and all the data Nikon's colour
-  needs. You can render it again later without scanning again.
-- Edits never change the scan. Every edit is saved, with its history.
-- You can turn Nikon colour management on or off after the scan.
-- Multi-sampling on the LS-50.
-- On the LS-8000, each colour gets enough light for its own film base. The
-  raw film base comes out neutral. Nikon's colour does not change.
+The software is currently in beta. The main scanning flow is pretty well-tested, but some more edge case features may be buggy.
+
+## Notable QOL improvements:
+
+### Core/WebUI
+- Headless scanning. No need to have the scanner on your desk
+- Runs on Mac, Windows and Linux
+- Web UI can be synchronized across browsers. You can edit on one monitor and use another for color reference, including full-screen viewer.
+- Unlike Nikon Scan, the original negative scan and all its metadata required for Nikon Inversion are preserved in a single TIFF. Edits are non-destructive and operate on the original negative. Edit history in a SQLite DB.
+  
+### Scanner behavior
+- Better negative exposure options
+- Full CCD width scanning; 120 film with rebate/border.
+- Overscan around each frame.
+- Dust removal during the scan or scan with a saved infrared layer.
+- Banding removal for multi-line CCD scanners (LS-5000, LS-8000, LS-9000)
+  
+### Inversion fixes
 - LS-8000 black point fix: lets the LS-8000 reach true black. Nikon Scan
   never does on this scanner.
-- Scans 120 film with its border.
-- Overscan around each frame.
-- An autofocus button on each frame.
-- Moves a frame in millimetres.
-- A scan queue that shows the time left.
-- Dust removal during the scan, or later from a saved infrared layer.
-- Removes banding on scanners with several sensor lines, such as the LS-8000.
-- Removes colour fringes from camera lenses.
-- Recovers clipped highlights.
-- Lets you set the colour balance by hand in place of Nikon's automatic
-  balance.
-- Automatic crop, fine rotation, and a level tool.
-- A view of the raw negative.
+- Clipped highlight recovery
+- Override Nikon color balance (frames that Nikon Scan produces hard-to-correct casts are usually caused by this)
+- WIP Pre-calibration tab for cinema film (Nikon Scan was not set up to handle Vision3) or C41/ECN-2 film cross processed.
+  
+### Editor features
 - Lightroom-style editing: Whites, Highlights, Mids, Shadows and Blacks
   sliders, HSL for each colour, colour grading wheels, and temperature.
-- Batch edits on many frames at once.
+- Automatic crop, fine rotation, and a level tool.
+- View raw negative
 - Exports TIFF, PNG, JPEG, JPEG XL, WebP and AVIF.
-- File name templates for export.
-- Uploads to Immich.
-- Keyboard shortcuts that you can change.
-- A full-screen viewer that can follow another browser.
-- Experimental, off by default: a Pre-calibration tab for ECN-2 film and
-  C-41 film developed in ECN-2. It has the roll film base, test chart
-  correction, automatic neutral grey, and the daylight and tungsten light
-  shift.
+- WIP: Uploads to Immich.
+- WIP: Customizable keyboard shortcuts
+- WIP: Lens color fringe correction.
+- WIP: batch editing
 
-## Where we fall short of Nikon Scan
+## Notable shortcomings/WIP
 
 - Exact Nikon colour works only on the LS-50, LS-5000 and LS-8000. Other
   scanners get an approximation.
-- Slides and Kodachrome are shown as scanned. Nikon's slide processing is not
-  rebuilt.
+- Nikon's slide film processing is not rebuilt.
 - Black and white negatives work only on the LS-50 and LS-5000. Colour
   management is off for them. There is no Grayscale output.
 - Colour management gives Nikon sRGB only. There is no Adobe RGB or other
   colour space.
 - Exported files have no colour profile inside them.
-- Digital ROC and Digital GEM are not available.
-- Dust removal is nkscan's own method. It is not Nikon's Digital ICE.
-- No sharpening (Nikon's Unsharp Mask).
-- No eyedroppers in Curves for black, grey and white.
-- Curves have no number boxes for black, white and gamma.
-- The LCH editor works after colour management. Nikon's works inside it.
-- Scans are always 16-bit. There is no 8-bit scan.
-- No output size, print resolution or scale controls.
-- No Scan Image Enhancer.
-- The slide feeder and the roll film adapter are not tested.
-- Thumbnails do not start by themselves when film goes in.
-- No help pages inside the app.
-- No printing.
+- No Digital ROC, Digital GEM, or Scan Image Enhancer.
+- No Unsharp Mask.
+
+## Setup
+
+Scanner handling is driven by nkscan. This means the prerequisites for driver and software are the same. Windows requires a generic USB driver while Mac and Linux should work out of the box.
+
+The release executables are portable and don't need installing. It will create a folder in your Pictures directory for shared metadata.
+
+## LLM Disclaimer
+
+Creation of this program heavily leveraged LLMs.
