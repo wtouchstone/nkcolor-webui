@@ -112,7 +112,9 @@ def _record_from_item(item: ProjectItem) -> Dict[str, object]:
             "thumbnail": thumbnail,
             "process": item.process,
             "scan_hash": item.scan_hash,
-            "nikon_available": item.capture is not None and item.warning is None,
+            # A slide has Nikon's slide tables, not the negative pipeline
+            "nikon_available": item.capture is not None and item.warning is None and item.slide is None,
+            "slide": item.slide,
             "nikon_note": item.nikon_note,
             "infrared_available": item.infrared_available,
             "warning": item.warning,

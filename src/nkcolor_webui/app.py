@@ -162,7 +162,8 @@ from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
 from .services.export_service import ExportService, write_export_image
 from .models.scan import DEFAULT_SCAN_QUARTER_TURNS
-from .nikon_evidence import nikon_note
+from .nikon_evidence import nikon_note, slide_note
+from nkcolor.nikon.slides import capture_slide
 from .services.project_service import ProjectService, StaleProjectError
 from .services.scan_service import (
     ScanJob,
@@ -2089,6 +2090,10 @@ class State:
             pass
         nikon_available, warning = nikon_evidence(manifest)
         note = nikon_note(manifest)
+        # A slide scan renders with Nikon's slide tables (2026-11-13)
+        slide = capture_slide(manifest)
+        if slide is not None:
+            nikon_available, warning, note = False, None, slide_note(slide)
         infrared_available = manifest.get("scan", {}).get("infrared_channel") == 3
         if frame is None and manifest:
             try:
@@ -2129,7 +2134,8 @@ class State:
                 "image": image,
                 "name": name or image.name,
                 "thumbnail": thumbnail,
-                "process": "negative",
+                "process": "positive" if slide is not None else "negative",
+                "slide": slide,
                 "nikon_available": nikon_available,
                 "nikon_note": note,
                 "infrared_available": infrared_available,
@@ -2537,7 +2543,9 @@ class State:
             "thumbnail": thumbnail,
             "process": item.process,
             "scan_hash": item.scan_hash,
-            "nikon_available": item.capture is not None and item.warning is None,
+            # A slide has Nikon's slide tables, not the negative pipeline
+            "nikon_available": item.capture is not None and item.warning is None and item.slide is None,
+            "slide": item.slide,
             "nikon_note": item.nikon_note,
             "infrared_available": item.infrared_available,
             "super_fine": item.super_fine,
@@ -3933,6 +3941,7 @@ class State:
                 editor = FileEditSession(
                     image_path,
                     str(item["process"]),
+                    slide=item.get("slide"),
                 )
                 profile.add("editor_open", (time.perf_counter() - stage_started) * 1000.0)
                 stage_started = time.perf_counter()
@@ -4341,7 +4350,7 @@ class State:
             scan = editor.bundle.manifest["scan"]
             scan_hash = editor.bundle.manifest["sha256"][scan["file"]]
         else:
-            editor = FileEditSession(image_path, str(item["process"]))
+            editor = FileEditSession(image_path, str(item["process"]), slide=item.get("slide"))
             scan_hash = str(item.get("scan_hash") or file_sha256(image_path))
         detected = CropRecord(Path(item["metadata"]) / "nkcolor").load_or_detect(
             image_path, scan_hash, editor.full_source
@@ -4518,6 +4527,7 @@ class State:
                 editor = FileEditSession(
                     image,
                     str(item["process"]),
+                    slide=item.get("slide"),
                     preview_sources=None if prepared is None else prepared.sources,
                     layout=None if prepared is None else prepared.layout,
                     density_bounds=None if prepared is None else prepared.density_bounds,

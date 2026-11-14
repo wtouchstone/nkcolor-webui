@@ -112,6 +112,9 @@ def test_locked_finish_frame_source_is_unchanged():
     2026-11-11: the thumbnail reduction runs in the native library
     (``native_codecs.resize_area``, the same bytes as ``cv2.resize``; port
     step 4, user direction: all production code is Rust).
+    2026-11-13: a slide scan's thumbnail renders with Nikon's slide tables,
+    not with the negative pipeline (user request: rebuild Nikon's slide
+    processing).
     """
     source = (
         _normalized_source(ScanJob._finish_frame)
@@ -122,8 +125,8 @@ def test_locked_finish_frame_source_is_unchanged():
     # ``ast.dump`` writes other text in other Python versions: the workspace
     # venv runs Python 3.8, the shipped build Python 3.13.
     assert hashlib.sha256(source).hexdigest() in {
-        "44c0afda969a9a36653bc2e1d6c65e17caf2aadb93adab1882cf68bd4797b143",  # 3.8
-        "a3d70300b728ef7bf9d22fcde0a80ef6b7b9577994a771116c4c6693d2c56e68",  # 3.13
+        "b0c7801bb5b857eedd6907f05812fa2e0f83b10a2dea103bf02b2939a47bc13c",  # 3.8
+        "0e78432ffe156cdc1dd8c3e6c5671d9c011fd1301afd93d124d8f4d26c146da7",  # 3.13
     }
 
 
@@ -361,7 +364,17 @@ def test_scanner_helpers_have_stable_results(tmp_path):
         "nikon_meter": False,
         "exposures": [1, 2, 3],
     }
+    # A slide keeps its film and Nikon's slide tables; it needs no negative
+    # meter (2026-11-13: before, an exact scan always metered as a negative)
     prepared, exact = prepare_preview_capture_options(options, "LS-50 ED")
+    assert exact is False
+    assert prepared == {
+        "film": "positive",
+        "nikon_pipeline": True,
+        "meter": True,
+        "nikon_meter": False,
+    }
+    prepared, exact = prepare_preview_capture_options({**options, "film": "negative"}, "LS-50 ED")
     assert exact is True
     assert prepared == {
         "film": "negative",
@@ -779,8 +792,8 @@ def test_capture_preview_publishes_through_injected_callback(tmp_path, monkeypat
         full_source_shape = (6, 8, 3)
         sources = {"display": np.zeros((3, 4, 3), dtype=np.uint16)}
 
-        def __init__(self, _path, _process):
-            pass
+        def __init__(self, _path, _process, slide=None):
+            assert slide is None
 
         def render(self, settings, quality):
             assert settings.cms is False

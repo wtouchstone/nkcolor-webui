@@ -34,13 +34,15 @@ from nkcolor.nikon.enhancement import (
     apply_drag,
 )
 from nkcolor.native_core import get_native_core
+from nkcolor.nikon.slides import SlideCapture
 
 
 FS16 = 65535
 
 
 class FileEditSession:
-    """Use pixels-only inversion for a negative, or preserve a positive TIFF."""
+    """Use pixels-only inversion for a negative. A positive keeps its pixels,
+    or gets Nikon's slide tables when ``slide`` names them (2026-11-13)."""
 
     def __init__(
         self,
@@ -55,8 +57,11 @@ class FileEditSession:
         source: Optional[np.ndarray] = None,
         source_transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
         source_revision: str = "raw",
+        slide: Optional[SlideCapture] = None,
     ):
         self.precalibration_lock = threading.Lock()
+        self.slide = slide
+        self._slide_tables = None
         self._source_path = Path(path)
         self._source_transform = source_transform
         self.source_revision = str(source_revision)
@@ -176,7 +181,7 @@ class FileEditSession:
         if settings.infrared_dust != "off":
             raise ValueError("this packed TIFF has no infrared channel")
         if self.process == "positive":
-            return source
+            return self._slide_base(source)
         native = get_native_core("emulation_default")
         if native is not None and self._is_identity(settings):
             height, width = source.shape[:2]
@@ -200,6 +205,19 @@ class FileEditSession:
             )
         with self.precalibration_lock:
             return self._base_with_precalibration(source, settings)
+
+    def _slide_base(self, source: np.ndarray) -> np.ndarray:
+        """A slide through Nikon's slide tables and the gamma 2.2 encode, or
+        the pixels as they are when the scan has no slide tables."""
+        if self.slide is None:
+            return source
+        if self._slide_tables is None:
+            self._slide_tables = self.slide.display_tables()
+        native = get_native_core("nikon_tables")
+        if native is not None:
+            return native.optimized_rgb16_lut(np.ascontiguousarray(source), self._slide_tables)
+        tables = self._slide_tables
+        return np.stack([tables[c][source[..., c]] for c in range(3)], axis=-1)
 
     def _base_with_precalibration(
         self, source: np.ndarray, settings: EditSettings

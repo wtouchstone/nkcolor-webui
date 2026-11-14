@@ -17,7 +17,8 @@ from nkcolor.emulation.io import detect_bit_layout
 from nkcolor.capture import CaptureBundle
 from nkcolor.packed_tiff import is_packed_tiff
 
-from nkcolor_webui.nikon_evidence import nikon_evidence, nikon_note
+from nkcolor.nikon.slides import SlideCapture, capture_slide
+from nkcolor_webui.nikon_evidence import nikon_evidence, nikon_note, slide_note
 
 TIFF_SUFFIXES = {".tif", ".tiff"}
 #: Record that names the pixels behind one image's derived files.
@@ -111,6 +112,19 @@ class ProjectItem:
     super_fine: bool = False
     #: Marks an exact Nikon pipeline that is not validated (``nikon_note``)
     nikon_note: Optional[str] = None
+    #: Nikon's slide tables for a slide scan (2026-11-13)
+    slide: Optional[SlideCapture] = None
+
+
+def scanned_command(bundle) -> Optional[list]:
+    """The nkscan command line the capture keeps, or None."""
+    if "evidence/command.json" not in bundle.manifest.get("sha256", {}):
+        return None
+    try:
+        command = json.loads(bundle.path("evidence/command.json").read_text())
+    except (OSError, ValueError, KeyError):
+        return None
+    return command if isinstance(command, list) else None
 
 
 def scanned_super_fine(bundle) -> bool:
@@ -121,13 +135,8 @@ def scanned_super_fine(bundle) -> bool:
     be Super Fine (user direction, 2026-11-06: say Super Fine only when it is
     certain).
     """
-    if "evidence/command.json" not in bundle.manifest.get("sha256", {}):
-        return False
-    try:
-        command = json.loads(bundle.path("evidence/command.json").read_text())
-    except (OSError, ValueError, KeyError):
-        return False
-    return isinstance(command, list) and "--superfine" in command
+    command = scanned_command(bundle)
+    return command is not None and "--superfine" in command
 
 
 class Project:
@@ -259,6 +268,11 @@ class Project:
                 infrared_available = scan.get("infrared_channel") == 3
                 super_fine = scanned_super_fine(bundle)
                 _nikon_available, warning = nikon_evidence(manifest)
+                slide = capture_slide(manifest, scanned_command(bundle))
+                if slide is not None:
+                    # A slide renders with Nikon's slide tables; the negative
+                    # meter warning does not apply to it
+                    warning = None
                 frame_number = manifest.get("frame", {}).get("number")
                 frame = int(frame_number) - 1 if frame_number is not None else None
                 metadata = self.metadata_for(image)
@@ -266,7 +280,7 @@ class Project:
                 item = ProjectItem(
                     self.item_id(image),
                     image,
-                    "negative",
+                    "positive" if slide is not None else "negative",
                     image,
                     warning,
                     frame,
@@ -274,7 +288,8 @@ class Project:
                     scan_hash,
                     infrared_available,
                     super_fine,
-                    nikon_note(manifest),
+                    slide_note(slide) if slide is not None else nikon_note(manifest),
+                    slide,
                 )
                 items.append(item)
             except Exception as error:

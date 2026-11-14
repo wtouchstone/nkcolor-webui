@@ -24,6 +24,7 @@ from nkcolor_webui.project import Project
 from nkcolor_webui.services import ProjectService
 from nkcolor_webui.scanner import (
     DirectNkscan,
+    exact_nikon_scan,
     NkscanCli,
     build_scan_command,
     frame_table_base_density,
@@ -214,10 +215,28 @@ def test_a_black_and_white_scan_job_meters_with_nikons_bw_rule(tmp_path, monkeyp
     job.close()
 
 
+@pytest.mark.parametrize(
+    "model, film, expected",
+    [
+        ("LS-50 ED", "positive", ("positive", True, False)),
+        ("LS-8000 ED", "kodachrome", ("kodachrome", True, False)),
+        ("LS-9000 ED", "positive", ("positive", True, False)),
+        ("LS-50 ED", "negative", ("negative", True, True)),
+        ("LS-50 ED", "mono", ("mono", True, True)),
+        ("Epson V850", "positive", ("positive", False, False)),
+    ],
+)
+def test_an_exact_nikon_slide_keeps_its_film(model, film, expected):
+    """User request, 2026-11-13: rebuild Nikon's slide processing. A slide on
+    a scanner with Nikon's slide tables keeps its film and needs no
+    negative meter."""
+    assert exact_nikon_scan(model, film) == expected
+
+
 def test_ls8000_full_nikon_preview_forces_fresh_nikon_autoexposure():
     options, exact = prepare_preview_capture_options(
         {
-            "film": "positive",
+            "film": "negative",
             "meter": False,
             "nikon_meter": False,
             "nikon_pipeline": True,
@@ -1151,7 +1170,7 @@ def test_render_failure_keeps_prepared_pixels_for_registration_and_releases_them
     class RenderFailureEditor:
         cms_supported = False
 
-        def __init__(self, _capture, _process, source=None):
+        def __init__(self, _capture, _process, source=None, slide=None):
             self.source = source
             self.sources = {"display": np.asarray(source, dtype=np.uint16)}
             self.released = False

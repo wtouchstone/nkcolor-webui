@@ -29,6 +29,7 @@ import tifffile
 from nkcolor import native_codecs
 from nkcolor.capture import package_nkscan_frame
 from nkcolor.nikon import EditSettings, NikonEditSession
+from nkcolor.nikon.slides import capture_slide
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
     supports_scanner_model,
@@ -47,6 +48,7 @@ from nkcolor_webui.scanner import (
     NkscanCli,
     build_scan_command,
     exact_nikon_film,
+    exact_nikon_scan,
     frame_table_base_density,
     uses_nikon_negative_meter,
 )
@@ -227,17 +229,16 @@ def prepare_preview_capture_options(
     """Require a fresh Nikon meter whenever a preview requests full Nikon data."""
     result = dict(options)
     film = str(result.get("film", "negative"))
-    exact_nikon = bool(result.get("nikon_pipeline", True)) and supports_scanner_model(
-        scanner_model
-    )
-    if exact_nikon:
-        # Nikon's two negative film types: black and white keeps its own curves
-        film = exact_nikon_film(film)
-        exact_nikon = uses_nikon_negative_meter(scanner_model, film)
+    exact_nikon = False
+    exact = False
+    if bool(result.get("nikon_pipeline", True)):
+        # Nikon's two negative film types: black and white keeps its own
+        # curves. A slide keeps its film and Nikon's slide tables.
+        film, exact, exact_nikon = exact_nikon_scan(scanner_model, film)
     result["film"] = film
     result["meter"] = True
     result["nikon_meter"] = exact_nikon
-    result["nikon_pipeline"] = exact_nikon
+    result["nikon_pipeline"] = exact
     # A supplied exposure makes nkscan skip metering. A preview must meter its
     # own frame so it can produce both a correctly exposed image and evidence.
     result.pop("exposures", None)
@@ -888,7 +889,13 @@ class ScanService:
         if full_nikon:
             editor = NikonEditSession(capture)
         else:
-            editor = FileEditSession(bundle.path(bundle.manifest["scan"]["file"]), "negative")
+            # A slide renders with Nikon's slide tables (2026-11-13)
+            slide = capture_slide(bundle.manifest)
+            editor = FileEditSession(
+                bundle.path(bundle.manifest["scan"]["file"]),
+                "positive" if slide is not None else "negative",
+                slide=slide,
+            )
         try:
             thumbnail_source.save(capture, editor.sources["display"])
         except OSError as error:
@@ -1574,14 +1581,14 @@ class ScanJob:
                 if len(frame_rects) == len(submitted_frames):
                     options["frame_rects"] = frame_rects
             scanner_model = str(options.get("scanner_model", "")).strip() or None
-            exact = bool(options.get("nikon_pipeline", True)) and supports_scanner_model(scanner_model)
-            if exact:
-                film = exact_nikon_film(options.get("film"))
-                exact = uses_nikon_negative_meter(scanner_model, film)
+            exact = metered = False
+            if bool(options.get("nikon_pipeline", True)):
+                film, exact, metered = exact_nikon_scan(scanner_model, options.get("film"))
             notices = []
             if exact:
-                # Nikon's two negative film types: black and white keeps its own curves
-                options.update({"film": film, "meter": True, "nikon_meter": True})
+                # Nikon's two negative film types: black and white keeps its
+                # own curves. A slide keeps its film and Nikon's slide tables.
+                options.update({"film": film, "meter": True, "nikon_meter": metered})
             else:
                 options.update({"nikon_pipeline": False, "meter": True, "nikon_meter": False})
                 warning = exact_nikon_warning(scanner_model)
@@ -1891,14 +1898,17 @@ class ScanJob:
                 except (OSError, ValueError):
                     scan_pixels = tifffile.imread(target)
                 scan_source = np.asarray(scan_pixels)
-                exact_nikon = supports_scanner_model(scanner_model)
+                # A slide renders with Nikon's slide tables (2026-11-13)
+                slide = capture_slide(bundle.manifest)
+                exact_nikon = slide is None and supports_scanner_model(scanner_model)
                 if exact_nikon:
                     editor = NikonEditSession(target, source=scan_source, verify=False)
                 else:
                     editor = FileEditSession(
                         target,
-                        "negative",
+                        "positive" if slide is not None else "negative",
                         source=scan_source[..., :3],
+                        slide=slide,
                     )
                 prepared_editor = editor
                 image, _metadata = editor.render(

@@ -608,6 +608,8 @@ def test_export_defaults_match_the_current_export_service():
         "folder": "",
         "format": "tiff",
         "bit_depth": 16,
+        # RGB unless Grayscale is asked for (2026-11-13)
+        "color": "rgb",
         "name_template": "{{original name}}_edited",
         "upload": {
             "destination": "none",
@@ -650,6 +652,7 @@ def test_export_round_trip_preserves_items_uploads_and_future_fields():
         "folder": "/tmp/exports",
         "format": "png",
         "bit_depth": 8,
+        "color": "rgb",
         "upload": {
             **source["upload"],
             "destination": "immich",

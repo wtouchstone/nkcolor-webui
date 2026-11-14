@@ -22,6 +22,8 @@ from nkcolor.nikon.pipeline import (
     supports_scanner_model,
 )
 
+from nkcolor.nikon.slides import FILMS as SLIDE_FILMS, slide_family
+
 from .dust import nkscan_dust_supported, selected_mode
 
 
@@ -139,8 +141,27 @@ def uses_nikon_negative_meter(scanner_model: object, film: str) -> bool:
 
 
 def exact_nikon_film(film: object) -> str:
-    """The film an exact Nikon scan uses: black and white stays, all else is colour negative."""
+    """The film an exact Nikon negative scan uses: black and white stays, all
+    else is colour negative."""
     return "mono" if film == "mono" else "negative"
+
+
+def exact_nikon_scan(scanner_model: object, film: object) -> Tuple[str, bool, bool]:
+    """The film, whether the scan is exact Nikon, and whether it needs the
+    Nikon negative meter.
+
+    A slide (Positive or Kodachrome) keeps its film on a scanner with Nikon's
+    slide tables: nkscan meters it with its port of Nikon Scan's slide
+    meter, and the render uses the slide tables (2026-11-13). Before, an
+    exact Nikon scan was always metered as a negative, also for a slide.
+    """
+    if film in SLIDE_FILMS and slide_family(scanner_model) is not None:
+        return str(film), True, False
+    if not supports_scanner_model(scanner_model):
+        return str(film), False, False
+    nikon_film = exact_nikon_film(film)
+    metered = uses_nikon_negative_meter(scanner_model, nikon_film)
+    return nikon_film, metered, metered
 
 
 def frame_table_base_density(items) -> Optional[List[float]]:

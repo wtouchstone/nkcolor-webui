@@ -1980,7 +1980,12 @@
       const changes = Array.from(this._exactChanges(this.state) || []);
       const note = String(this._exactNote() || '');
       element.className = 'exact-mode-status';
-      if (!available) {
+      if (!available && note) {
+        // A slide: Nikon's slide tables, not yet compared with Nikon Scan
+        element.classList.add('unvalidated');
+        element.textContent = 'Exact Nikon, not validated';
+        element.title = note;
+      } else if (!available) {
         element.classList.add('emulated');
         element.textContent = 'Emulated inversion';
         element.title = 'This image has no complete Nikon capture data.';

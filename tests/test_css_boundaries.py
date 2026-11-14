@@ -55,19 +55,23 @@ EXPECTED_STYLE_HASHES = {
     # 2026-11-13 (UI audit): the pins were stale since before this date; they
     # now include the viewer toolbar wrap, wider select column, full-row
     # folder and scanner fields, rail caption fix and the other audit rules.
+    # 2026-11-13: the Export panel gained the Color space row (RGB or
+    # Grayscale). Every element after it moves one index, so every mode's
+    # hash changes; the dashed Edit status rule applies only to slides and
+    # black and white frames.
     (1280, 900): {
-        "scan": "70c0ba9717a116bb0e61b245d001cbed327f2afd043d30e22d7013bf2286661e",
-        "precalibration": "08ed0e5b8f0e0fd0fd87c76a94d8fd046241e6a674232dae64414865da09ab19",
-        "edit": "d6b9979cd1fd6fe7f8a8e7ef1032b65bcdb8d1b4c593a42ce37ca84a84b75338",
-        "export": "bf2594e745ff495104f5bf26bd87cdb55c7526b75ae5a795b31495ea641479bb",
-        "viewer": "c0a70730856026d0a2a7a0673cb84676f4933252a81b44352ab0f46a9fe9e857",
+        "scan": "b6214269bb5d30c0fc882276b6128de31e6486ca6e2a21531e3329aef52d9a64",
+        "precalibration": "5c482c566dfb2bd272c38e848abf5361064742ea2c7c456dec499a55740d3b75",
+        "edit": "543ba402e2b6e377f13fa8098989af1baff47c57ea5136f739c1f64cce02841c",
+        "export": "b66a3414c09b3dc0c187ba1621e5cda02756b38f08985dc937fbc1f0227cca61",
+        "viewer": "d7e71aefe010b87c8a76e2476111056458ae188cd38680c5cc4b35942e415492",
     },
     (780, 700): {
-        "scan": "aa22dfd6cf4b64bba3234ae00aadcfce568c2e69953de34d9a2aefa8a470416b",
-        "precalibration": "52a794ace17cbb4c7e157f2835870695fc53ab080e667f7a921383641d940aeb",
-        "edit": "016de4dc9141a49ef3e12b8031f0257eef7357394045cbc105d6c87a6396d340",
-        "export": "40162b442ca978faec049b7ab57414d9002bdc5c898392259458e611b13bfd8d",
-        "viewer": "8c747799b9c1531388457ae4dbf960a931791bca02624613c5e1366df47911ff",
+        "scan": "395323a23e511ec4f95c36fb22898142d11b2377008942b52dace47c02f63b37",
+        "precalibration": "e2af642920b163c29e506314bd3dba18ea7c89b1cbc10840c705cfc52663fdd5",
+        "edit": "de55da842826a9dd43b307c0092592cd0304c935f6aa565fca253d0fe361f8aa",
+        "export": "029119d3fafa9bfc9c960da35bd3707aa8ef377b956cd23d7784c4113a885221",
+        "viewer": "238ae8508a829892b27b516ea7c023733c68a5341ededac0bd0b1aac786a88f4",
     },
 }
 

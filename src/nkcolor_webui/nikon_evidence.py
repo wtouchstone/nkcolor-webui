@@ -66,4 +66,19 @@ def nikon_note(manifest: object) -> Optional[str]:
     )
 
 
-__all__ = ("GENERIC_METER_WARNING", "exact_nikon_warning", "nikon_evidence", "nikon_note")
+def slide_note(slide) -> str:
+    """The text that marks a slide scan's Nikon slide tables as not
+    validated (2026-11-13): no Nikon Scan slide output was compared."""
+    return (
+        f"The {slide.family.name} slide reconstruction follows Nikon's code. It "
+        "has not been compared with Nikon Scan output."
+    )
+
+
+__all__ = (
+    "GENERIC_METER_WARNING",
+    "exact_nikon_warning",
+    "nikon_evidence",
+    "nikon_note",
+    "slide_note",
+)
