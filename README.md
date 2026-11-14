@@ -31,7 +31,7 @@ The software is currently in beta. The main scanning flow is pretty well-tested,
   sliders, HSL for each colour, colour grading wheels, and temperature.
 - Automatic crop, fine rotation, and a level tool.
 - View raw negative
-- Exports TIFF, PNG, JPEG, JPEG XL, WebP and AVIF.
+- Exports TIFF, PNG, JPEG, JPEG XL, WebP and AVIF, in RGB or Grayscale, with a colour profile.
 - WIP: Uploads to Immich.
 - WIP: Customizable keyboard shortcuts
 - WIP: Lens color fringe correction.
@@ -39,14 +39,16 @@ The software is currently in beta. The main scanning flow is pretty well-tested,
 
 ## Notable shortcomings/WIP
 
-- Exact Nikon colour works only on the LS-50, LS-5000 and LS-8000. Other
-  scanners get an approximation.
-- Nikon's slide film processing is not rebuilt.
-- Black and white negatives work only on the LS-50 and LS-5000. Colour
-  management is off for them. There is no Grayscale output.
+- Exact Nikon colour is validated on the LS-50, LS-5000 and LS-8000. The
+  LS-9000, LS-4000 and LS-40 run the same Nikon code, but are not validated
+  against Nikon Scan. The LS-4000 and LS-40 have no colour management yet.
+- Nikon's slide processing (Positive and Kodachrome) is rebuilt but not
+  validated. On the LS-50, LS-5000 and LS-9000 the small red black level
+  Nikon subtracts is not measured yet. Slides have no colour management yet.
+- Black and white negatives work on the LS-50, LS-5000 and LS-9000, not
+  validated. Colour management is off for them.
 - Colour management gives Nikon sRGB only. There is no Adobe RGB or other
   colour space.
-- Exported files have no colour profile inside them.
 - No Digital ROC, Digital GEM, or Scan Image Enhancer.
 - No Unsharp Mask.
 
