@@ -222,7 +222,7 @@
     return adaptScanFrameRequest(value);
   }
 
-  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'infrared_available', 'super_fine', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
+  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'nikon_note', 'infrared_available', 'super_fine', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
 
   function adaptProjectItem(value) {
     const source = record(value, 'project item');
@@ -249,6 +249,9 @@
       active: boolean(source.active, false, 'project item.active'),
       process: nullableString(source.process, 'project item.process'),
       nikon_available: boolean(source.nikon_available, false, 'project item.nikon_available'),
+      // Sent only for an exact Nikon pipeline that is not validated (2026-11-13)
+      ...(nullableString(source.nikon_note, 'project item.nikon_note')
+        ? {nikon_note: source.nikon_note} : {}),
       infrared_available: boolean(source.infrared_available, false, 'project item.infrared_available'),
       // Sent only for a scan known to be Super Fine, as by the server (2026-11-06)
       ...(boolean(source.super_fine, false, 'project item.super_fine') ? {super_fine: true} : {}),

@@ -574,6 +574,8 @@
       );
       const exact = options.exact || {};
       this._exactAvailable = optionalFunction(exact.available, 'exact.available', () => true);
+      // Text that marks a pipeline not yet compared with Nikon Scan (2026-11-13)
+      this._exactNote = optionalFunction(exact.note, 'exact.note', () => '');
       this._exactChanges = optionalFunction(
         exact.changes,
         'exact.changes',
@@ -1976,6 +1978,7 @@
       if (!element) return;
       const available = Boolean(this._exactAvailable());
       const changes = Array.from(this._exactChanges(this.state) || []);
+      const note = String(this._exactNote() || '');
       element.className = 'exact-mode-status';
       if (!available) {
         element.classList.add('emulated');
@@ -1985,6 +1988,10 @@
         element.classList.add('modified');
         element.textContent = `Modified from exact Nikon · ${changes.join(', ')}`;
         element.title = 'These active settings change exact Nikon output.';
+      } else if (note) {
+        element.classList.add('unvalidated');
+        element.textContent = 'Exact Nikon, not validated';
+        element.title = note;
       } else {
         element.textContent = 'Exact Nikon';
         element.title = 'No active color setting changes Nikon output.';

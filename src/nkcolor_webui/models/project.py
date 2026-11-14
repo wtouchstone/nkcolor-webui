@@ -24,6 +24,7 @@ _FIELDS = (
     "active",
     "process",
     "nikon_available",
+    "nikon_note",
     "infrared_available",
     "super_fine",
     "warning",
@@ -46,6 +47,8 @@ class ProjectItemApiRecord:
     active: bool = False
     process: Optional[str] = None
     nikon_available: bool = False
+    #: Marks an exact Nikon pipeline that is not validated (2026-11-13)
+    nikon_note: Optional[str] = None
     infrared_available: bool = False
     super_fine: bool = False
     warning: Optional[str] = None
@@ -89,6 +92,7 @@ class ProjectItemApiRecord:
             nikon_available=boolean(
                 data.get("nikon_available", False), "project item Nikon availability"
             ),
+            nikon_note=optional_text(data.get("nikon_note"), "project item Nikon note"),
             infrared_available=boolean(
                 data.get("infrared_available", False),
                 "project item infrared availability",
@@ -140,6 +144,9 @@ class ProjectItemApiRecord:
         # Sent only for a scan known to be Super Fine (2026-11-06)
         if self.super_fine:
             result["super_fine"] = True
+        # Sent only when set, so other items keep their earlier shape
+        if self.nikon_note:
+            result["nikon_note"] = self.nikon_note
         # Sent only when the render worked around a problem (2026-11-07)
         if self.render_warning:
             result["render_warning"] = self.render_warning

@@ -9,7 +9,11 @@ from __future__ import annotations
 
 from typing import Mapping, Optional, Tuple
 
-from nkcolor.nikon.pipeline import has_complete_nikon_evidence, supports_scanner_model
+from nkcolor.nikon.pipeline import (
+    capture_pipeline,
+    has_complete_nikon_evidence,
+    supports_scanner_model,
+)
 
 
 GENERIC_METER_WARNING = (
@@ -44,4 +48,22 @@ def nikon_evidence(manifest: object) -> Tuple[bool, Optional[str]]:
     return False, exact_nikon_warning(scanner_model)
 
 
-__all__ = ("GENERIC_METER_WARNING", "exact_nikon_warning", "nikon_evidence")
+def nikon_note(manifest: object) -> Optional[str]:
+    """The text that marks an exact Nikon capture as not validated, or None.
+
+    User direction, 2026-11-13: a pipeline ported from Nikon's code that no
+    Nikon Scan output has been compared with is marked as not validated.
+    """
+    data = dict(manifest) if isinstance(manifest, Mapping) else {}
+    if not has_complete_nikon_evidence(data):
+        return None
+    pipeline = capture_pipeline(data)
+    if pipeline is None or pipeline.validated:
+        return None
+    return (
+        f"The {pipeline.name} reconstruction follows Nikon's code. It has not "
+        "been compared with Nikon Scan output."
+    )
+
+
+__all__ = ("GENERIC_METER_WARNING", "exact_nikon_warning", "nikon_evidence", "nikon_note")

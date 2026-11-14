@@ -172,7 +172,7 @@ def browser():
                   drawToneProbe:options.nativeAlgorithms?undefined:
                     (detail=>{if(detail.element){detail.element.dataset.mode=detail.mode;
                       detail.element.dataset.probe=JSON.stringify(detail.probe)}})},
-                exact:{available:()=>true,changes:options.nativeAlgorithms?undefined:()=>[]},
+                exact:{available:()=>true,changes:options.nativeAlgorithms?undefined:()=>[],note:()=>options.exactNote||''},
                 lifecycle:options.lifecycle?{
                   commitBatch:detail=>events.push(['lifecycle','commit-batch',detail.kind]),
                   scheduleState:detail=>events.push(['lifecycle','schedule',detail.kind]),
@@ -932,6 +932,28 @@ def test_a_manual_color_balance_makes_the_image_not_exact(browser):
         """
     )
     assert result == "Modified from exact Nikon · Manual color balance"
+
+
+def test_a_pipeline_that_is_not_validated_says_so(browser):
+    """User direction, 2026-11-13: mark a port no Nikon Scan output was
+    compared with as not validated. A change still reads as modified."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditColorFeature({nativeAlgorithms:true,exactNote:'Not compared.'});
+          fixture.feature.bind();
+          fixture.feature.syncExactStatus();
+          const plain={text:fixture.exactModeStatus.textContent,title:fixture.exactModeStatus.title,
+            dashed:fixture.exactModeStatus.classList.contains('unvalidated')};
+          fixture.state.inversion_balance={nikon:false,red:.1,blue:0};
+          fixture.feature.syncExactStatus();
+          const changed=fixture.exactModeStatus.textContent;
+          fixture.feature.dispose();return {plain,changed};
+        })()
+        """
+    )
+    assert result["plain"] == {"text": "Exact Nikon, not validated", "title": "Not compared.", "dashed": True}
+    assert result["changed"] == "Modified from exact Nikon · Manual color balance"
 
 
 def test_reset_all_and_dispose_are_single_and_complete(browser):

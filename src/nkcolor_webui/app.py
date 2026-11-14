@@ -162,6 +162,7 @@ from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
 from .services.export_service import ExportService, write_export_image
 from .models.scan import DEFAULT_SCAN_QUARTER_TURNS
+from .nikon_evidence import nikon_note
 from .services.project_service import ProjectService, StaleProjectError
 from .services.scan_service import (
     ScanJob,
@@ -2087,6 +2088,7 @@ class State:
         except (OSError, ValueError, TypeError):
             pass
         nikon_available, warning = nikon_evidence(manifest)
+        note = nikon_note(manifest)
         infrared_available = manifest.get("scan", {}).get("infrared_channel") == 3
         if frame is None and manifest:
             try:
@@ -2129,6 +2131,7 @@ class State:
                 "thumbnail": thumbnail,
                 "process": "negative",
                 "nikon_available": nikon_available,
+                "nikon_note": note,
                 "infrared_available": infrared_available,
                 "warning": warning,
                 "preview": preview,
@@ -2535,6 +2538,7 @@ class State:
             "process": item.process,
             "scan_hash": item.scan_hash,
             "nikon_available": item.capture is not None and item.warning is None,
+            "nikon_note": item.nikon_note,
             "infrared_available": item.infrared_available,
             "super_fine": item.super_fine,
             "warning": item.warning,

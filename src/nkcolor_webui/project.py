@@ -17,7 +17,7 @@ from nkcolor.emulation.io import detect_bit_layout
 from nkcolor.capture import CaptureBundle
 from nkcolor.packed_tiff import is_packed_tiff
 
-from nkcolor_webui.nikon_evidence import nikon_evidence
+from nkcolor_webui.nikon_evidence import nikon_evidence, nikon_note
 
 TIFF_SUFFIXES = {".tif", ".tiff"}
 #: Record that names the pixels behind one image's derived files.
@@ -109,6 +109,8 @@ class ProjectItem:
     infrared_available: bool = False
     #: The scan command asked for Super Fine (one CCD row); False when unknown
     super_fine: bool = False
+    #: Marks an exact Nikon pipeline that is not validated (``nikon_note``)
+    nikon_note: Optional[str] = None
 
 
 def scanned_super_fine(bundle) -> bool:
@@ -272,6 +274,7 @@ class Project:
                     scan_hash,
                     infrared_available,
                     super_fine,
+                    nikon_note(manifest),
                 )
                 items.append(item)
             except Exception as error:

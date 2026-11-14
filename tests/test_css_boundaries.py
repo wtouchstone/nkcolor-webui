@@ -123,7 +123,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_625_unique_rules():
+def test_split_contains_626_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -156,11 +156,12 @@ def test_split_contains_625_unique_rules():
     # the UI audit added 10 (viewer toolbar 3 and its media group, rail
     # caption 1, grading readout 1, label columns 2, log wrap 1, header
     # status 1, dust settings 1). Then +2: the header task name ends in an
-    # ellipsis and wraps in the open task list (625).
+    # ellipsis and wraps in the open task list (625). Then +1: the dashed
+    # Edit status of a pipeline that is not validated (626).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 625
-    assert len(proposed) == 625
+    assert sum(proposed.values()) == 626
+    assert len(proposed) == 626
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

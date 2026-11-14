@@ -5,6 +5,8 @@
 .exact-mode-status{margin:8px 0;padding:7px 9px;border:1px solid #3d7652;border-radius:4px;background:#14281b;color:#8ce0a8;font-size:11px}
 .exact-mode-status.modified{border-color:#9b7131;background:#302514;color:#f0c56e}
 .exact-mode-status.emulated{border-color:#665e43;background:#242117;color:#d7c98f}
+/* Exact Nikon that no Nikon Scan output has been compared with (2026-11-13) */
+.exact-mode-status.unvalidated{border-style:dashed}
 .deviation-control{padding:5px 0 11px;border-bottom:1px solid #363636}
 .deviation-control small{margin-left:auto;padding:2px 5px;border:1px solid #80612c;border-radius:3px;color:#e6b95e;font-size:9px;text-transform:uppercase;letter-spacing:.04em}
 .pixel-probe-dot{stroke:#0a0a0a;stroke-width:2.5;vector-effect:non-scaling-stroke;pointer-events:none;filter:drop-shadow(0 0 2px #fff)}

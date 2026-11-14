@@ -14,7 +14,7 @@ import pytest
 
 from browser_harness import CHROME, running_blank_browser
 
-from nkcolor_webui.nikon_evidence import GENERIC_METER_WARNING, nikon_evidence
+from nkcolor_webui.nikon_evidence import GENERIC_METER_WARNING, nikon_evidence, nikon_note
 
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "nkcolor_webui" / "static"
@@ -42,6 +42,20 @@ def test_the_server_reads_one_answer_for_every_capture():
     available, warning = nikon_evidence(other)
     assert available is False
     assert "Epson V850" in warning
+
+
+def test_a_pipeline_without_nikon_scan_output_is_marked_not_validated():
+    """User direction, 2026-11-13: black and white is ported from Nikon's code
+    but never compared with Nikon Scan output, so it is marked not validated."""
+    colour = {"scanner": {"model": "LS-50 ED"}, "meter": {"method": "nikon-negative"}}
+    mono = {"scanner": {"model": "LS-50 ED"}, "meter": {"method": "nikon-monochrome-negative"}}
+    generic = {"scanner": {"model": "LS-50 ED"}, "meter": {"method": "average"}}
+
+    assert nikon_note(colour) is None
+    assert nikon_note(generic) is None
+    assert nikon_evidence(mono) == (True, None)
+    assert "LS-50/LS-5000 black and white negative" in nikon_note(mono)
+    assert "not been compared with Nikon Scan output" in nikon_note(mono)
 
 
 def test_the_browser_never_marks_a_complete_capture(browser):

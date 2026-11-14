@@ -513,7 +513,7 @@ editColorFeature=new EditColorFeature({
   pixels:{analyze:pixels=>editPixelsFeature.math.analyze(pixels,state.output)},
   readCropPixels:()=>editPixelsFeature.cropPixels(),
   lifecycle:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,queueLive:()=>editPixelsFeature.queueLive(),loadSettledPreview:loadSettledEditorPreview,queueHistograms:()=>editPixelsFeature.queueHistograms(),markNikonRebuild:()=>editWorkspace?.markNikonRebuild(),reload:()=>location.reload()},
-  exact:{available:()=>editWorkspace?.exactNikonAvailable||false},
+  exact:{available:()=>editWorkspace?.exactNikonAvailable||false,note:()=>String(libraryItems.find(entry=>entry.id===activeCapture())?.nikon_note||'')},
   inversion:{requestNikonBalance:async()=>(await api('/api/builder',apiModels.serializeBuilderViewRequest({...editWorkspace.payload('display'),inversion_balance:null,channel:0}))).nikon_balance,setBanding:async enabled=>{const id=activeCapture();if(!id)return false;await api('/api/edit/banding',{capture_id:id,enabled:Boolean(enabled)});precalibrationClientRenderer?.clearSources('banding correction changed');editPixelsFeature?.invalidateBase();return true}},
   callbacks:{synced:()=>{hslFeature.sync();lensCorrectionFeature?.sync()}},
 }).bind();
