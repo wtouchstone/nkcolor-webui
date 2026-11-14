@@ -697,3 +697,29 @@ def test_jpeg_xl_is_labelled_srgb_at_every_bit_depth(monkeypatch):
     export_service._encode(np.zeros((2, 2, 3), np.uint16), encoding, 16)
     assert [(c["primaries"], c["transfer"], c["bitspersample"]) for c in calls] == [
         ("srgb", "srgb", 8), ("srgb", "srgb", 16)]
+
+
+@pytest.mark.parametrize("format_name", ["tiff", "png", "jpeg", "webp", "avif"])
+def test_every_export_says_it_is_srgb(tmp_path, format_name):
+    """User report, 2026-11-13: exported files had no colour profile.
+    PNG, JPEG, WebP and TIFF carry Nikon's sRGB profile whole; AVIF says
+    sRGB in its colour box (primaries 1, transfer 13)."""
+    from nkcolor.nikon.profiles import output_icc_profile
+
+    if format_name == "avif" and not export_format_availability().get("avif", True):
+        pytest.skip("imagecodecs has no AVIF encoder")
+    path = tmp_path / f"output.{format_name}"
+    image = np.arange(6 * 8 * 3, dtype=np.uint16).reshape(6, 8, 3).astype(np.uint8)
+    write_export_image(path, image, format_name)
+    data = path.read_bytes()
+    icc = output_icc_profile()
+    if format_name == "avif":
+        at = data.index(b"colrnclx") + 8
+        assert data[at : at + 4] == b"\x00\x01\x00\x0d"
+    elif format_name == "png":
+        import zlib
+
+        at = data.index(b"iCCPICC Profile\0\0") + 17
+        assert zlib.decompressobj().decompress(data[at:]) == icc
+    else:
+        assert icc in data

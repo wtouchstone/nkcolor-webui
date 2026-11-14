@@ -14,6 +14,7 @@ import uuid
 import numpy as np
 
 from nkcolor import native_codecs
+from nkcolor.nikon.profiles import output_icc_profile
 from nkcolor_webui.exporting import render_export_name
 from nkcolor_webui.immich import ImmichClient
 from nkcolor_webui.models import ExportRequest
@@ -101,20 +102,34 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
     The native library writes PNG, JPEG and WebP (``nkcolor.native_codecs``,
     byte for byte the files of OpenCV and imagecodecs). JPEG XL and AVIF
     still come from imagecodecs.
+
+    Every file says it is sRGB (user report, 2026-11-13: exported files had
+    no colour profile): PNG, JPEG, WebP and TIFF carry Nikon's sRGB profile;
+    JPEG XL and AVIF carry their own sRGB colour description.
     """
     format_name = encoding.format
+    height, width = image.shape[:2]
     if format_name == "png":
-        return native_codecs.encode_png(image, int(encoding["level"]))
+        return native_codecs.embed_icc(
+            native_codecs.encode_png(image, int(encoding["level"])),
+            "png", output_icc_profile(), width, height,
+        )
     if format_name == "jpeg":
-        return native_codecs.encode_jpeg_export(
-            image, int(encoding["quality"]), str(encoding["chroma"])
+        return native_codecs.embed_icc(
+            native_codecs.encode_jpeg_export(
+                image, int(encoding["quality"]), str(encoding["chroma"])
+            ),
+            "jpeg", output_icc_profile(), width, height,
         )
     if format_name == "webp":
-        return native_codecs.encode_webp(
-            image,
-            int(encoding["quality"]),
-            int(encoding["effort"]),
-            bool(encoding["lossless"]),
+        return native_codecs.embed_icc(
+            native_codecs.encode_webp(
+                image,
+                int(encoding["quality"]),
+                int(encoding["effort"]),
+                bool(encoding["lossless"]),
+            ),
+            "webp", output_icc_profile(), width, height,
         )
     codec = _FORMAT_CODECS[format_name]
     if imagecodecs is None or not getattr(imagecodecs, codec).available:
@@ -151,6 +166,10 @@ def _encode(image: np.ndarray, encoding: ExportEncoding, bit_depth: int) -> byte
             speed=10 - int(encoding["effort"]),
             bitspersample=bit_depth,
             pixelformat="yuv444" if lossless else "yuv" + str(encoding["chroma"]),
+            # Mark the file sRGB: without these the file says "unspecified"
+            # (2026-11-13). The decoded pixels do not change.
+            primaries="srgb",
+            transfer="srgb",
         )
     raise ValueError(EXPORT_FORMAT_ERROR)
 
@@ -177,7 +196,7 @@ def _write_export_image_profiled(
         # The native library writes the file as tifffile wrote it
         # (``native_codecs.write_tiff``).
         started = perf_counter()
-        native_codecs.write_tiff(path, image, str(encoding["compression"]))
+        native_codecs.write_tiff(path, image, str(encoding["compression"]), output_icc_profile())
         timings["encode_write"] = (perf_counter() - started) * 1000.0
         return timings
     started = perf_counter()
