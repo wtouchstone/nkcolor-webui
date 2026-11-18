@@ -12,6 +12,15 @@
     green: '#67d391',
     blue: '#65a8ef',
   });
+  // Where each stretch of a density curve comes from (user direction,
+  // 2026-11-18: "you can see where the info is coming from and what the
+  // potential issue is"): test chart greys, the roll's frames, or nothing
+  // (the curve is extended there).
+  const DENSITY_SOURCE_TITLES = Object.freeze({
+    charts: 'From the test chart greys',
+    roll: 'From the roll frames',
+    none: 'No data: the curve is extended here',
+  });
   const densityX = value => 18 + 268 * value;
   const densityY = value => 202 - 184 * value;
   const clamp01 = value => Math.max(0, Math.min(1, value));
@@ -176,6 +185,8 @@
         for (const [name, element] of Object.entries(densityElements)) {
           requireElement(element, `density ${name}`);
         }
+        // Optional: the background that shows each curve stretch's source
+        densityElements.sources = elements.densitySources || null;
         for (const name of [
           'CurveEditor',
           'evaluateCurve',
@@ -414,6 +425,8 @@
       this.analysisImageUrl = null;
       this._densityEnabled = densityEnabled;
       this._densityElements = densityElements;
+      // Per channel, the stretches of the curve each Neutralize input decided
+      this._densitySources = null;
       this._ownsHistogramData = ownsHistogramData;
       this._histograms = null;
       this._densityBounds = null;
@@ -934,6 +947,7 @@
         densityCurvePath(points, this._evaluateCurve),
       );
       this._densityElements.line.style.stroke = DENSITY_COLORS[channel];
+      this._drawDensitySources(channel);
       // The shared curve tool draws the reference lines. The black and white
       // points of a density curve are its first and last points.
       this._densityCurveTool.drawReferences({
@@ -973,6 +987,46 @@
       this._densityElements.handles.replaceChildren(...handles);
       this._updateDensityUndo();
       return true;
+    }
+
+    /** Show where each stretch of the density curves comes from, or nothing for null. */
+    setDensitySources(sources) {
+      this._densitySources = sources && typeof sources === 'object' ? sources : null;
+      if (this._densityEnabled && !this.disposed) this.drawDensity();
+      return true;
+    }
+
+    _drawDensitySources(channel) {
+      const target = this._densityElements.sources;
+      if (!target) return;
+      const stretches = this._densitySources?.[channel];
+      if (!Array.isArray(stretches)) {
+        target.replaceChildren();
+        return;
+      }
+      // Stretches no input decided are extended: fill them as "none"
+      const parts = [];
+      let at = 0;
+      for (const item of [...stretches].sort((a, b) => a.range[0] - b.range[0])) {
+        const [start, end] = item.range.map(clamp01);
+        if (start > at) parts.push({source: 'none', start: at, end: start});
+        if (end > Math.max(start, at)) parts.push({source: item.source, start: Math.max(start, at), end});
+        at = Math.max(at, end);
+      }
+      if (at < 1) parts.push({source: 'none', start: at, end: 1});
+      target.replaceChildren(...parts.map(part => {
+        const rect = this.services.createSvgNode('rect', {
+          x: densityX(part.start),
+          y: densityY(1),
+          width: Math.max(0, densityX(part.end) - densityX(part.start)),
+          height: densityY(0) - densityY(1),
+          class: `density-source density-source-${part.source}`,
+        });
+        const title = this.services.createSvgNode('title', {});
+        title.textContent = DENSITY_SOURCE_TITLES[part.source];
+        rect.append(title);
+        return rect;
+      }));
     }
 
     _commitDensity({before, points, selection}) {

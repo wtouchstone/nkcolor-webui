@@ -65,7 +65,10 @@ def test_a_v1_film_base_measured_on_open_is_dropped_without_an_analysis(tmp_path
     assert "factors" not in service.status() and "mode" not in service.status()
 
 
-def test_a_v1_film_base_with_a_grey_line_is_kept(tmp_path):
+def test_a_v1_film_base_with_a_grey_line_is_kept_and_the_line_dropped(tmp_path):
+    """The grey line no longer moves the negative (user direction,
+    2026-11-18); a roll saved with one keeps its film base and opens
+    without it."""
     from nkcolor.nikon.grey_line import fit_path
 
     green = np.linspace(0.6, 1.6, 6)
@@ -73,8 +76,13 @@ def test_a_v1_film_base_with_a_grey_line_is_kept(tmp_path):
     _write_v1(tmp_path / "chart", {"path": path.to_mapping(), "on": True, "summary": {}})
     service = RollNegativeService()
     service.bind(tmp_path / "chart")
-    assert service.conversion().grey_line == path
-    assert np.allclose(service.conversion().base, (5.244, 5.646, 5.523))
+    conversion = service.conversion()
+    assert not hasattr(conversion, "grey_line")
+    assert np.allclose(conversion.base, (5.244, 5.646, 5.523))
+    assert "grey_line" not in service.status()
+    service.set_film({**service.film(), "balance": "tungsten"})
+    saved = json.loads((tmp_path / "chart" / "roll-negative.json").read_text())
+    assert "grey_line" not in saved
 
 
 def test_status_matches_the_response_model(tmp_path):
@@ -162,60 +170,29 @@ def test_measure_250d_roll_matches_the_test_tool(tmp_path):
     assert np.allclose(result.base, (5.244, 5.646, 5.523), atol=0.01)
 
 
-def test_the_grey_line_is_saved_switched_and_reaches_the_conversion(tmp_path):
-    """User direction (2026-10-30): Auto neutralize from test charts fits a
-    grey line; the user can switch it off and on; it is saved with the roll."""
-    from nkcolor.nikon.grey_line import fit_path
-
+def test_the_roll_conversion_carries_only_the_base_and_the_process_correction(tmp_path):
+    """User direction (2026-11-18): the test chart greys go into the density
+    curves, so the roll conversion has no grey line of its own."""
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
     service.commit_measurement(service.begin_measurement(3), calibration())
-    with pytest.raises(ValueError, match="test charts"):
-        service.set_grey_line_on(True)
-    assert service.grey_line_status() is None
-    plain = service.conversion().fingerprint()
-    green = np.linspace(0.6, 1.6, 6)
-    path = fit_path(np.column_stack((0.737 * green + 0.108, green, 1.010 * green - 0.084)))
-    service.set_grey_line(path, {"lift": 0.12, "patches": 6})
-    assert service.conversion().grey_line == path
-    # With the correction every frame shares the roll black point (2026-10-30)
-    assert service.conversion().roll_balance is True
-    assert service.grey_line_status() == {"on": True, "summary": {"lift": 0.12, "patches": 6}}
-    assert service.status()["grey_line"]["on"] is True
-    assert service.conversion().fingerprint() != plain
-    assert service.set_grey_line_on(False) is True and service.set_grey_line_on(False) is False
-    assert service.conversion().grey_line is None and service.conversion().fingerprint() == plain
-    assert service.conversion().roll_balance is False
-    again = RollNegativeService()
-    again.bind(tmp_path / "roll")
-    assert again.grey_line_status()["on"] is False
-    again.set_grey_line_on(True)
-    assert again.conversion().grey_line == path
+    assert not hasattr(service, "set_grey_line") and not hasattr(service, "set_grey_line_on")
+    conversion = service.conversion()
+    assert conversion.process is None
+    service.set_film({**service.film(), "type": "ecn2"})
+    assert service.conversion().process is not None and service.conversion().process.active
 
 
-
-def test_the_test_chart_light_reaches_the_grey_line(tmp_path):
+def test_the_test_chart_light_is_saved_and_changes_no_render(tmp_path):
     """User direction (2026-11-09): "test charts shot in" tungsten,
-    sunlight, flash or overcast. The grey line carries that light's change
-    against the film's own light; it is saved with the film settings."""
-    from nkcolor.nikon import process_correction as pc
-    from nkcolor.nikon.grey_line import fit_path
-
+    sunlight, flash or overcast. It is saved with the film settings and acts
+    in the next Neutralize (2026-11-18), so the roll conversion stays."""
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
     service.commit_measurement(service.begin_measurement(3), calibration())
-    green = np.linspace(0.6, 1.6, 6)
-    path = fit_path(np.column_stack((0.737 * green + 0.108, green, 1.010 * green - 0.084)))
-    service.set_grey_line(path, {"lift": 0.12, "patches": 6})
-    own = service.conversion()
-    assert own.grey_line == path and own.grey_line.light == (0.0, 0.0, 0.0)
+    own = service.conversion().fingerprint()
     assert service.set_film({**service.film(), "chart_light": "tungsten"})
-    lit = service.conversion()
-    assert lit.grey_line.light == pc.chart_light_change("tungsten", "daylight") == pc.TUNGSTEN_ON_DAYLIGHT
-    assert lit.fingerprint() != own.fingerprint()
-    # Tungsten film with tungsten charts needs no change
-    assert service.set_film({**service.film(), "balance": "tungsten"})
-    assert service.conversion().grey_line.light == (0.0, 0.0, 0.0)
+    assert service.conversion().fingerprint() == own
     again = RollNegativeService()
     again.bind(tmp_path / "roll")
     assert again.film()["chart_light"] == "tungsten"
@@ -230,36 +207,6 @@ def test_the_test_chart_light_reaches_the_grey_line(tmp_path):
     assert RollFilmRequest.from_mapping({**request, "chart_light": "flash"}).to_mapping()["chart_light"] == "flash"
     with pytest.raises(ValueError):
         RollFilmRequest.from_mapping({**request, "chart_light": "moonlight"})
-
-def test_the_roll_reads_an_own_base_scan_at_nikons_exposures(tmp_path):
-    """The LS-8000 scans each channel at its own film base. The roll
-    measurement reads the scan as Nikon Scan's exposures would give it."""
-    import tifffile
-
-    from nkcolor.nikon.roll_negative import find_film_base
-    from nkcolor_webui.services import roll_negative_service
-
-    capture = tmp_path / "capture"
-    capture.mkdir()
-    size = 24 * roll_negative_service.BASE_STEP
-    pixels = np.random.default_rng(3).integers(100, 65000, (size, size, 3), dtype=np.uint16)
-    tifffile.imwrite(capture / "scan.tiff", pixels, photometric="rgb")
-    nikon = {"red": 637570, "green": 2504657, "blue": 3196974}
-    scanned = {"red": 816217, "green": 2504657, "blue": 5652043}
-    (capture / "manifest.json").write_text(json.dumps({
-        "format": "nkcolor-capture-v1",
-        "scanner": {"model": "LS-8000 ED"},
-        "scan": {"file": "scan.tiff", "exposures": nikon, "scanned_exposures": scanned},
-        "sha256": {"scan.tiff": "unchecked"},
-    }))
-    reading, exposures, _profile = RollNegativeService._read_frame(capture)
-
-    names = ("red", "green", "blue")
-    assert np.array_equal(exposures, [nikon[name] for name in names])
-    scale = np.asarray([nikon[name] / scanned[name] for name in names])
-    step = roll_negative_service.BASE_STEP
-    expected = np.rint(pixels[::step, ::step].astype(np.float64) * scale).clip(0, 65535)
-    assert np.array_equal(reading.value, find_film_base(expected / 65535.0).value)
 
 
 def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):

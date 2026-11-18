@@ -1,14 +1,14 @@
-"""Project-scoped roll film base and test chart grey line.
+"""Project-scoped roll film base and film settings.
 
 The film base is measured as the first step of a roll analysis run, never
 on open (user direction, 2026-11-04). A roll with no analysis renders as
 plain Nikon. The slope match is removed (2026-11-04); a saved roll that
 holds it opens without it.
 
-The grey line (``nkcolor.nikon.grey_line``, user direction 2026-10-30) moves
-the roll's test chart greys and film base onto Nikon's grey line. Auto
-neutralize fits it from the roll's test charts; the user can switch it off
-and on. It is saved with the roll measurement.
+The test chart grey line no longer moves the negative in a step of its own:
+Neutralize puts the chart greys into the pre-calibration density curves
+(user direction, 2026-11-18). A saved roll that holds a grey line opens
+without it.
 
 The film settings (user direction, 2026-11-05) are the roll's film type,
 whether C-41 film was developed in ECN-2, and the light the film is
@@ -19,7 +19,6 @@ roll measurement.
 
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 from pathlib import Path
 import threading
@@ -30,7 +29,7 @@ import numpy as np
 import tifffile
 
 from nkcolor.capture import CaptureBundle, to_nikon_exposures
-from nkcolor.nikon import grey_line, process_correction, roll_negative
+from nkcolor.nikon import process_correction, roll_negative
 from nkcolor.nikon.pipeline import scanner_pipeline
 
 from ..state_store import preserve_unreadable, write_durable
@@ -72,15 +71,12 @@ def normalize_film(value) -> dict:
 
 
 class RollNegativeService:
-    """Own one roll's measured film base and test chart grey line."""
+    """Own one roll's measured film base and film settings."""
 
     def __init__(self):
         self._lock = threading.RLock()
         self._path: Optional[Path] = None
         self._calibration: Optional[roll_negative.RollCalibration] = None
-        self._grey_line: Optional[grey_line.GreyPath] = None
-        self._grey_line_on = False
-        self._grey_line_summary: Optional[dict] = None
         self._film = dict(DEFAULT_FILM)
         self._revision = 0
         self._task_token = 0
@@ -93,12 +89,12 @@ class RollNegativeService:
 
         ``analyzed``: the roll has a saved analysis. A v1 file also holds a
         film base measured on open; it is kept only when the roll has an
-        analysis or a grey line, so a roll with no analysis renders as plain
-        Nikon.
+        analysis or a saved grey line, so a roll with no analysis renders as
+        plain Nikon.
         """
         path = Path(project_cache) / "roll-negative.json"
         calibration = None
-        path_value, path_on, path_summary = None, False, None
+        had_line = False
         film = dict(DEFAULT_FILM)
         state = "idle"
         message = IDLE_MESSAGE
@@ -108,13 +104,10 @@ class RollNegativeService:
                 raise ValueError("unsupported roll measurement format")
             if value.get("calibration") is not None:
                 calibration = roll_negative.RollCalibration.from_mapping(value["calibration"])
-            saved_line = value.get("grey_line")
-            if saved_line is not None:
-                path_value = grey_line.GreyPath.from_mapping(saved_line["path"])
-                path_on = bool(saved_line.get("on", True))
-                path_summary = dict(saved_line.get("summary") or {})
+            # A grey line saved before 2026-11-18 is dropped on the next save
+            had_line = value.get("grey_line") is not None
             film = normalize_film(value.get("film"))
-            if value.get("format") == FORMAT_V1 and not analyzed and path_value is None:
+            if value.get("format") == FORMAT_V1 and not analyzed and not had_line:
                 calibration = None
             if calibration is not None:
                 state = "ready"
@@ -129,7 +122,6 @@ class RollNegativeService:
         with self._lock:
             self._path = path
             self._calibration = calibration
-            self._grey_line, self._grey_line_on, self._grey_line_summary = path_value, path_on, path_summary
             self._film = film
             self._revision += 1
             self._task_token += 1
@@ -141,7 +133,6 @@ class RollNegativeService:
         with self._lock:
             self._path = None
             self._calibration = None
-            self._grey_line, self._grey_line_on, self._grey_line_summary = None, False, None
             self._film = dict(DEFAULT_FILM)
             self._revision += 1
             self._task_token += 1
@@ -167,11 +158,6 @@ class RollNegativeService:
         value = {
             "format": FORMAT,
             "calibration": None if self._calibration is None else self._calibration.to_mapping(),
-            "grey_line": None if self._grey_line is None else {
-                "path": self._grey_line.to_mapping(),
-                "on": self._grey_line_on,
-                "summary": self._grey_line_summary,
-            },
             "film": self._film,
         }
         write_durable(self._path, json.dumps(value, indent=2) + "\n")
@@ -188,51 +174,13 @@ class RollNegativeService:
                 "base_frames": [0, 0, 0] if calibration is None else list(calibration.base_frames),
                 "revision": self._revision,
                 "message": self._message,
-                "grey_line": self._grey_line_status_locked(),
                 "film": dict(self._film),
             }
-
-    def _grey_line_status_locked(self) -> Optional[dict]:
-        if self._grey_line is None:
-            return None
-        return {"on": self._grey_line_on, "summary": self._grey_line_summary}
-
-    def grey_line_status(self) -> Optional[dict]:
-        with self._lock:
-            return self._grey_line_status_locked()
 
     def base(self) -> Optional[np.ndarray]:
         """The roll film base, exposure-normalized, or None before a measurement."""
         with self._lock:
             return None if self._calibration is None else self._calibration.base_array()
-
-    def set_grey_line(self, path: grey_line.GreyPath, summary: dict) -> None:
-        """Keep a newly fitted grey line and switch it on."""
-        with self._lock:
-            previous = (self._grey_line, self._grey_line_on, self._grey_line_summary)
-            self._grey_line, self._grey_line_on, self._grey_line_summary = path, True, dict(summary)
-            try:
-                self._write_locked()
-            except Exception:
-                self._grey_line, self._grey_line_on, self._grey_line_summary = previous
-                raise
-            self._revision += 1
-
-    def set_grey_line_on(self, on: bool) -> bool:
-        """Switch the grey line on or off. True on change."""
-        with self._lock:
-            if self._grey_line is None:
-                raise ValueError("Auto neutralize the roll from its test charts first")
-            if bool(on) == self._grey_line_on:
-                return False
-            self._grey_line_on = bool(on)
-            try:
-                self._write_locked()
-            except Exception:
-                self._grey_line_on = not bool(on)
-                raise
-            self._revision += 1
-            return True
 
     def film(self) -> dict:
         with self._lock:
@@ -274,25 +222,11 @@ class RollNegativeService:
         process = self.process_for(frame_light, slope_factors)
         with self._lock:
             calibration = self._calibration
-            path = self._grey_line if self._grey_line_on else None
-            film = dict(self._film)
-        if path is not None:
-            # A grey in the film's own light goes on Nikon's line, so the
-            # charts keep their light's change (user direction, 2026-11-09)
-            path = replace(path, light=process_correction.chart_light_change(
-                film["chart_light"], film["balance"]
-            ))
         if calibration is None and not process.active:
             return None
         return roll_negative.RollConversion(
             base=np.full(3, np.nan) if calibration is None else calibration.base_array(),
-            grey_line=path,
-            # With the test chart correction every frame shares the roll's
-            # black point (2026-10-30). Nikon's per-frame balance still runs
-            # (2026-11-02).
-            roll_balance=path is not None,
-            # The grey line, when on, replaces the process correction
-            process=process if process.active and path is None else None,
+            process=process if process.active else None,
         )
 
     def touch(self) -> None:

@@ -38,7 +38,7 @@ from nkcolor.nikon import (
     NikonEditSession,
     NikonFrameContext,
 )
-from nkcolor.nikon import ls5000_black
+from nkcolor.nikon import ls5000_black, process_correction
 from nkcolor.nikon.edit import full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
@@ -3126,7 +3126,6 @@ class State:
             for chart in self.chart_mark_service.status(paths) if chart["path"] in ids
         ]
         status["chart_greys"] = self.chart_mark_service.grey_count(paths)
-        status["grey_line"] = self.roll_negative_service.grey_line_status()
         return status
 
     def _roll_analysis_editor(self, path: Path):
@@ -3246,12 +3245,12 @@ class State:
         2026-11-03: "everything auto neutralization in one spot ... check
         boxes for what goes into the algo").
 
-        With test chart greys, the grey line is fitted to them; checked roll
-        frames give its shadows below the chart's black patch, and with no
-        frames the line meets the film base there. Without charts, the
-        checked frames give the grey scale and the density curves. A checked
-        roll input analyzes the roll first when its analysis is missing or
-        out of date.
+        Every checked input goes into one curve per channel, the
+        pre-calibration density curves (user direction, 2026-11-18). Test
+        chart greys decide between their thinnest and densest patch, the
+        checked frames outside it, and the rest is extended. The result
+        replaces the user's curve edits. A checked roll input analyzes the
+        roll first when its analysis is missing or out of date.
         """
         self.require_precalibration()
         eligible = self._roll_analysis_paths()
@@ -3261,31 +3260,52 @@ class State:
         if charts and self.chart_mark_service.grey_count(eligible) < 2:
             raise ValueError("mark at least two grey patches")
         collect = bool(lights) and not self.roll_analysis_service.status(eligible)["analyzed"]
-        if charts:
-            return self._queue_chart_neutralize(eligible, lights, collect=collect)
+        chart_marks = self.chart_mark_service.status(eligible) if charts else []
 
         def work(token: int, generation: int) -> None:
             if collect and not self._collect_for_neutralize(token, generation, eligible):
                 return
             shared = self.shared_state_service.snapshot().state or {}
+            frames = self.roll_analysis_service.frames_with_light(eligible, lights) if lights else []
+            measured, light = None, None
+            if charts:
+                measured = self.chart_mark_service.grey_densities(
+                    eligible, open_editor=self._converted_roll_editor
+                )
+                film = self.roll_negative_service.film()
+                light = process_correction.chart_light_change(film["chart_light"], film["balance"])
             result = self.roll_analysis_service.neutralize(
-                self.roll_analysis_service.frames_with_light(eligible, lights),
+                frames,
                 self.project_density_bounds(),
                 open_editor=self._converted_roll_editor,
                 precalibration=shared.get("pre_calibration", {}),
+                charts=measured,
+                light=light,
             )
-            result["inputs"] = {"daylight": bool(daylight), "tungsten": bool(tungsten), "charts": False}
+            result["inputs"] = {"daylight": bool(daylight), "tungsten": bool(tungsten), "charts": bool(charts)}
+            result["frame_count"] = len(frames) + sum(
+                any(p["kind"] == "grey" for p in c["patches"]) for c in chart_marks
+            )
+            result["source"] = " and ".join(
+                name for name, used in (("test charts", charts), ("roll frames", bool(lights))) if used
+            )
             with self.capture_lock:
                 if generation != self.project_generation:
                     return
             self.roll_analysis_service.commit_neutralize(token, result)
 
         if collect:
-            return self._queue_roll_analysis_task("collect", "Analyze roll, then neutralize", eligible, work)
-        # Checked here too, so a roll without such frames says so at once
-        frames = self.roll_analysis_service.frames_with_light(eligible, lights)
+            return self._queue_roll_analysis_task(
+                "collect", "Analyze roll, then neutralize", eligible, work, from_charts=bool(charts)
+            )
+        if lights:
+            # Checked here too, so a roll without such frames says so at once
+            paths = [path for path, _r, _s in self.roll_analysis_service.frames_with_light(eligible, lights)]
+        else:
+            paths = []
+        paths += [Path(chart["path"]) for chart in chart_marks]
         return self._queue_roll_analysis_task(
-            "neutralize", "Auto neutralize roll", [path for path, _r, _s in frames], work
+            "neutralize", "Auto neutralize roll", paths or eligible, work, from_charts=bool(charts)
         )
 
     def _collect_for_neutralize(self, token: int, generation: int, eligible) -> bool:
@@ -3437,54 +3457,6 @@ class State:
                    rebuild_ms=round((time.perf_counter() - rebuilding) * 1000.0, 1), elapsed_ms=elapsed())
         return self.roll_negative_service.base()
 
-    def _queue_chart_neutralize(self, eligible: List[Path], lights, *, collect: bool = False) -> Dict[str, object]:
-        """The test chart chain (user report, 2026-10-30: the charts could be
-        marked but nothing used them): analyze the roll first when a checked
-        roll input needs it, then fit the grey line to the chart greys. One
-        task, so the status polling follows both steps."""
-        charts = self.chart_mark_service.status(eligible)
-        lights = list(lights)
-
-        def work(token: int, generation: int) -> None:
-            if collect and not self._collect_for_neutralize(token, generation, eligible):
-                return
-            base = self.roll_negative_service.base()
-            measured = self.chart_mark_service.grey_above_base(
-                eligible, open_editor=self._roll_analysis_editor, base=base
-            )
-            # The shadows below the chart's black patch follow the roll's own
-            # population, from the checked frames (user report, 2026-10-30;
-            # inputs, 2026-11-03). With no frames the line meets the film base.
-            population = None
-            if lights:
-                population = self.roll_analysis_service.population_path(
-                    self.roll_analysis_service.frames_with_light(eligible, lights),
-                    open_editor=self._roll_analysis_editor, base=base,
-                )
-            result, path = self.roll_analysis_service.neutralize_from_charts(
-                measured,
-                chart_frames=sum(any(p["kind"] == "grey" for p in c["patches"]) for c in charts),
-                population=population,
-            )
-            result["inputs"] = {"daylight": "daylight" in lights, "tungsten": "tungsten" in lights, "charts": True}
-            with self.capture_lock:
-                if generation != self.project_generation:
-                    return
-            self.roll_negative_service.set_grey_line(path, result)
-            # Rebuild before the result shows, so the browser asks for new renders
-            self._rebuild_derived_pixels(generation)
-            self.roll_analysis_service.commit_neutralize(token, result)
-
-        if collect:
-            return self._queue_roll_analysis_task(
-                "collect", "Analyze roll, then neutralize from test charts",
-                eligible, work, from_charts=True,
-            )
-        return self._queue_roll_analysis_task(
-            "neutralize", "Auto neutralize roll from test charts",
-            [Path(chart["path"]) for chart in charts] or eligible, work, from_charts=True,
-        )
-
     def set_test_chart(self, capture_id: str, corners, patches, rect_transform=None) -> Dict[str, object]:
         """Save one frame's test chart marks and measure its patches."""
         self.require_precalibration()
@@ -3523,15 +3495,6 @@ class State:
             )
         return encode_jpeg(image, quality=90)
 
-    def set_grey_line_on(self, on: bool) -> Dict[str, object]:
-        """Switch the roll's test chart grey line on or off."""
-        self.require_precalibration()
-        generation = self.project_generation
-        if self.roll_negative_service.set_grey_line_on(on):
-            self._rebuild_derived_pixels(generation)
-            log_status(LOGGER, "NKCOLOR_GREY_LINE", "switched", on=bool(on))
-        return self.roll_analysis_status()
-
     def set_roll_frame_light(self, capture_id: str, light: str) -> Dict[str, object]:
         self.require_precalibration()
         generation = self.project_generation
@@ -3555,8 +3518,16 @@ class State:
         """
         self.require_precalibration()
         generation = self.project_generation
+        before = self.roll_negative_service.film()
         if self.roll_negative_service.set_film(dict(film)):
-            log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **self.roll_negative_service.film())
+            after = self.roll_negative_service.film()
+            log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **after)
+            # The charts' light acts only in the next Neutralize, through the
+            # density curves (2026-11-18), so it changes no render
+            if {k: v for k, v in before.items() if k != "chart_light"} == {
+                k: v for k, v in after.items() if k != "chart_light"
+            }:
+                return self.roll_negative_status()
             if self.roll_negative_service.needs_base():
                 # Queued here, so the status shows it at once
                 paths = self._roll_analysis_paths()

@@ -172,13 +172,6 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST",
-        "/api/precalibration/grey-line",
-        "GreyLineRequest",
-        "RollAnalysisStatusResponse",
-        "json",
-    ),
-    RouteBoundary(
-        "POST",
         "/api/raw-negative.jpg",
         "EmptyJsonRequest",
         "JpegResponseMetadata",

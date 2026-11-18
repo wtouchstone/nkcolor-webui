@@ -49,7 +49,6 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/precalibration/roll-film": editor.post,
     "/api/precalibration/roll-analysis/light": editor.post,
     "/api/edit/banding": editor.post,
-    "/api/precalibration/grey-line": editor.post,
     "/api/precalibration/test-chart": editor.post,
     "/api/raw-negative.jpg": editor.post,
     "/api/crop-source.jpg": editor.post,
@@ -100,7 +99,6 @@ PRECALIBRATION_PATHS = frozenset({
     "/api/precalibration/roll-analysis/neutralize",
     "/api/precalibration/roll-analysis/light",
     "/api/precalibration/roll-film",
-    "/api/precalibration/grey-line",
     "/api/precalibration/test-chart",
     "/api/precalibration/test-chart/image.jpg",
 })

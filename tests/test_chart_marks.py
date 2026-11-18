@@ -43,8 +43,9 @@ needs_chrome = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is
 
 def test_routes_are_registered():
     paths = {(b.method, b.path) for b in ROUTES}
-    assert ("POST", "/api/precalibration/grey-line") in paths
-    assert "/api/precalibration/grey-line" in POST_HANDLERS
+    # The separate test chart correction is gone (2026-11-18)
+    assert ("POST", "/api/precalibration/grey-line") not in paths
+    assert "/api/precalibration/grey-line" not in POST_HANDLERS
     assert ("POST", "/api/precalibration/test-chart") in paths
     # One neutralize for every input (2026-11-03): no separate chart route
     assert ("POST", "/api/precalibration/test-chart/neutralize") not in paths
@@ -102,31 +103,20 @@ class FakeEditor:
     def set_roll_conversion(self, conversion):
         self.roll_conversion = conversion
 
-    def builder_film_base(self):
+    #: The reference of the density axis: film base 0.05 above full scale
+    REFERENCE = np.full(3, 0.05)
+
+    def light_source(self, rows, settings):
+        return rows
+
+    def density_view(self):
+        return None, self.REFERENCE
+
+    def converted_builder_base(self):
         return nikon_builder.DEFAULT_DENSITIES + 0.15
 
-
-def test_the_shadow_toe_comes_from_the_roll_population():
-    """User report (2026-10-30): deep shadows below the chart's black patch
-    came out violet-blue. Their path comes from the roll's own pixels."""
-    editor = FakeEditor()
-    green = np.linspace(0.05, 1.4, 400)
-    blue_excess = np.interp(green, [0.0, 0.25, 0.5, 1.4], [0.08, 0.06, -0.04, -0.08])
-    density = np.column_stack((0.95 * green, green, green + blue_excess)) + 0.05
-    rows = np.clip(np.round(65535 * 10 ** -density), 1, 65535).astype(np.uint16)
-    rows = np.repeat(rows, 30, axis=0)
-    population = RollAnalysisService.population_path(
-        [(Path("a.tiff"), None, rows)], open_editor=lambda p: editor, base=np.full(3, 0.05))
-    toe_green = np.asarray(population.green) < 0.3
-    assert np.all(np.asarray(population.blue)[toe_green] - np.asarray(population.green)[toe_green] > 0.03)
-    greens = np.linspace(0.6, 1.4, 6)
-    measured = {"densities": np.column_stack((0.74 * greens + 0.1, greens, 1.01 * greens - 0.08)).tolist(),
-                "builder_base": editor.builder_film_base(),
-                "master": editor.precalibration_builder.assets.master,
-                "templates": editor.precalibration_builder.assets.templates}
-    result, path = RollAnalysisService.neutralize_from_charts(
-        measured, chart_frames=1, population=population)
-    assert result["toe"] is True and path.toe_green
+    def builder_film_base(self):
+        return nikon_builder.DEFAULT_DENSITIES + 0.15
 
 
 @pytest.fixture
@@ -187,16 +177,23 @@ def test_patches_are_measured_saved_and_used_for_the_grey_scale(service, tmp_pat
     again.bind(tmp_path / "cache")
     assert again.grey_count([path]) == 6
     assert json.loads((tmp_path / "cache/test-charts.json").read_text())["format"] == FORMAT
-    # Density above the roll film base, scanner exposure adjusted
-    base = np.array([0.05, 0.05, 0.05])
-    measured = service.grey_above_base([path], open_editor=lambda p: editor, base=base)
-    assert np.allclose(measured["densities"], np.array(editor.levels) - base, atol=1e-4)
-    assert np.allclose(editor.roll_conversion.base, base)
-    result, grey_path = RollAnalysisService.neutralize_from_charts(measured, chart_frames=1)
-    assert result["source"] == "test charts" and result["frame_count"] == 1 and result["patches"] == 6
-    # The grey line works on the raw negative, so the curves stay straight
-    assert all(points == [[0.0, 0.0], [1.0, 1.0]] for points in result["curves"].values())
-    assert grey_path.patches == 6 and result["lift"] >= 0.0
+    # Density above film base where the density curves act (2026-11-18)
+    measured = service.grey_densities([path], open_editor=lambda p: editor)
+    assert np.allclose(measured["densities"], np.array(editor.levels) - editor.REFERENCE, atol=1e-4)
+    assert len(measured["builder_bases"]) == 1
+    from nkcolor.nikon import process_correction
+
+    bounds = np.array([[-0.1, 2.0]] * 3)
+    light = process_correction.chart_light_change("flash", "daylight")
+    result = RollAnalysisService.neutralize([], bounds, open_editor=None, charts=measured, light=light)
+    # The chart greys go into the density curves: one curve per channel
+    assert result["chart"]["patches"] == 6 and result["curves"]["green"] == [[0.0, 0.0], [1.0, 1.0]]
+    assert result["curves"]["red"] != [[0.0, 0.0], [1.0, 1.0]]
+    # The charts decide one stretch of each curve; the rest is extended
+    for name in ("red", "green", "blue"):
+        assert [item["source"] for item in result["sources"][name]] == ["charts"]
+        start, end = result["sources"][name][0]["range"]
+        assert 0.0 < start < end < 1.0
     # No marks removes the chart
     service.set_chart(path, [], [], open_editor=lambda p: editor)
     assert service.status([path]) == [] and service.grey_count([path]) == 0
@@ -290,11 +287,13 @@ def test_marks_saved_with_level_guides_still_load_and_measure(service, tmp_path)
 
 def test_neutralize_needs_two_grey_patches():
     editor = FakeEditor()
-    measured = {"densities": [[0.5, 0.5, 0.5]], "builder_base": editor.builder_film_base(),
+    measured = {"densities": [[0.5, 0.5, 0.5]], "builder_bases": [editor.converted_builder_base()],
                 "master": editor.precalibration_builder.assets.master,
                 "templates": editor.precalibration_builder.assets.templates}
     with pytest.raises(ValueError, match="at least two grey patches"):
-        RollAnalysisService.neutralize_from_charts(measured, chart_frames=1)
+        RollAnalysisService.neutralize([], np.array([[-0.1, 2.0]] * 3), open_editor=None, charts=measured)
+    with pytest.raises(ValueError, match="select what to neutralize from"):
+        RollAnalysisService.neutralize([], np.array([[-0.1, 2.0]] * 3), open_editor=None)
 
 
 @pytest.fixture(scope="module")
@@ -518,15 +517,6 @@ def test_identify_mode_and_marked_greys_reach_the_neutralize_inputs(page):
     assert result["after"]["chart"] == 2 and result["after"]["saved"] == 2
 
 
-def test_the_grey_line_request_needs_a_switch():
-    from nkcolor_webui.models import GreyLineRequest
-
-    assert GreyLineRequest.from_mapping({"on": False}).to_mapping() == {"on": False}
-    for bad in ({}, {"on": 1}, {"on": "yes"}):
-        with pytest.raises(ValueError):
-            GreyLineRequest.from_mapping(bad)
-
-
 class _ImmediateQueue:
     def __init__(self):
         self.labels = []
@@ -564,21 +554,20 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
         token = analysis.begin("collect", 2)
         analysis.commit_collection(token, *collect(paths, open_editor=None))
         calls.clear()
-    monkeypatch.setattr(analysis, "population_path", lambda frames, **kw: calls.append(("population", len(frames))))
+    def neutralize(frames, bounds, *, charts=None, light=None, **kw):
+        calls.append(("fit", analysis.status(paths)["task"], analysis.status(paths)["analyzed"],
+                      len(frames), charts is not None, light))
+        return {"curves": {}}
 
-    def from_charts(measured, **kw):
-        calls.append(("fit", analysis.status(paths)["task"], analysis.status(paths)["analyzed"]))
-        return {"source": "test charts", "curves": {}}, "grey path"
-
-    monkeypatch.setattr(analysis, "neutralize_from_charts", from_charts)
+    monkeypatch.setattr(analysis, "neutralize", neutralize)
     charts = SimpleNamespace(
         grey_count=lambda eligible: 6,
         status=lambda eligible: [{"path": str(paths[0]), "patches": [{"kind": "grey"}] * 6}],
-        grey_above_base=lambda eligible, **kw: calls.append("measure") or {},
+        grey_densities=lambda eligible, **kw: calls.append("measure") or {"densities": []},
     )
-    negative = SimpleNamespace(base=lambda: np.zeros(3), grey_line_status=lambda: None,
-                               status=lambda **kw: {"state": "ready"},
-                               set_grey_line=lambda path, result: calls.append(("grey line", path)))
+    negative = SimpleNamespace(base=lambda: np.zeros(3), status=lambda **kw: {"state": "ready"},
+                               film=lambda: {"type": "c41", "ecn2_development": True,
+                                             "balance": "daylight", "chart_light": "flash"})
     state = object.__new__(State)
     state.__dict__.update(
         chart_mark_service=charts, roll_analysis_service=analysis, roll_negative_service=negative,
@@ -591,40 +580,49 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
     monkeypatch.setattr(state, "_roll_analysis_capture_ids",
                         lambda: {str(p): f"id{i}" for i, p in enumerate(paths)}, raising=False)
     monkeypatch.setattr(state, "_roll_analysis_editor", lambda path: None, raising=False)
+    monkeypatch.setattr(state, "_converted_roll_editor", lambda path: None, raising=False)
+    state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
     monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: calls.append("rebuild"), raising=False)
     return state, calls
 
 
+FLASH = (-0.026, 0.0, 0.045)
+
+
 def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path, monkeypatch):
+    """User direction (2026-11-18): the chart greys and the checked frames
+    make one curve, in one task."""
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
     status = state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     # One task: the analysis runs, then the fit, with the state running throughout
     assert calls[0] == ("collect", "running")
-    assert ("fit", "neutralize", True) in calls and ("grey line", "grey path") in calls
-    assert calls.index(("fit", "neutralize", True)) > 0
-    assert state.work_queue.labels == ["Analyze roll, then neutralize from test charts"]
+    assert ("fit", "neutralize", True, 2, True, FLASH) in calls and "measure" in calls
+    assert state.work_queue.labels == ["Analyze roll, then neutralize"]
     assert status["analyzed"] is True and status["state"] == "idle" and status["from_charts"] is False
-    assert status["result"]["source"] == "test charts"
+    assert status["result"]["source"] == "test charts and roll frames"
+    # No separate step moves the negative, so nothing is rebuilt
+    assert "rebuild" not in calls
 
 
 def test_the_chain_skips_a_current_analysis(tmp_path, monkeypatch):
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
     state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
-    assert ("fit", "neutralize", True) in calls
-    assert state.work_queue.labels == ["Auto neutralize roll from test charts"]
+    assert ("fit", "neutralize", True, 2, True, FLASH) in calls
+    assert state.work_queue.labels == ["Auto neutralize roll"]
 
 
 def test_charts_alone_need_no_analysis_and_meet_the_film_base(tmp_path, monkeypatch):
     """User direction (2026-11-03): with only test charts checked, neutralize
-    from their greys alone: no analysis, no roll population below the black
-    patch, so the line meets the film base there."""
+    from their greys alone: no analysis and no roll frames, so the curve
+    runs straight to film base below the thinnest patch."""
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
     status = state.queue_roll_neutralize(daylight=False, tungsten=False, charts=True)
-    assert not any(isinstance(call, tuple) and call[0] in ("collect", "population") for call in calls)
-    assert ("fit", "neutralize", False) in calls and ("grey line", "grey path") in calls
-    assert state.work_queue.labels == ["Auto neutralize roll from test charts"]
+    assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
+    assert ("fit", "neutralize", False, 0, True, FLASH) in calls
+    assert state.work_queue.labels == ["Auto neutralize roll"]
     assert status["result"]["inputs"] == {"daylight": False, "tungsten": False, "charts": True}
+    assert status["result"]["source"] == "test charts"
 
 
 def test_roll_frames_alone_analyze_first_then_fit_the_curves(tmp_path, monkeypatch):

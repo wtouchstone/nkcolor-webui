@@ -28,7 +28,6 @@ from typing import Dict, Iterable, List, Optional, Sequence
 import numpy as np
 
 from nkcolor import test_chart
-from nkcolor.nikon import roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
 
@@ -231,38 +230,37 @@ class ChartMarkService:
             chart = self._charts.get(str(path))
             return None if chart is None else json.loads(json.dumps(chart))
 
-    def grey_above_base(self, eligible: Iterable[Path], *, open_editor, base) -> dict:
-        """Every grey patch as density above the roll's film base.
+    def grey_densities(self, eligible: Iterable[Path], *, open_editor) -> dict:
+        """Every grey patch as density above film base, where the density
+        curves act.
 
-        The density is exposure-normalized (scanner exposure adjusted) on the
-        negative as scanned, the coordinate of the grey line
-        (``nkcolor.nikon.grey_line``). Returns the densities, the film base in
-        the builder's density scale of the first chart frame, and that frame's
-        Nikon curves (``master``, ``templates``).
+        ``open_editor`` gives each chart frame's editor with its roll
+        conversion, as Neutralize reads the roll's frames
+        (``RollAnalysisService.neutralize``): the patch codes go through the
+        frame's film process correction and are read from the reference of
+        the density axis. Returns the densities, each chart frame's film base
+        in the builder's density scale (``builder_bases``), and the first
+        frame's Nikon curves (``master``, ``templates``).
         """
-        base = np.asarray(base, dtype=np.float64).reshape(3)
-        if not np.all(np.isfinite(base)):
-            raise ValueError("the roll film base is not measured in every channel")
         with self._lock:
             charts = dict(self._current(eligible))
-        densities, builder_base, assets = [], None, None
+        densities, builder_bases, assets = [], [], None
         for path, chart in charts.items():
             greys = [patch for patch in chart["patches"] if patch["kind"] == "grey"]
             if not greys:
                 continue
             editor = open_editor(Path(path))
-            editor.set_roll_conversion(roll_negative.RollConversion(base=base))
             codes = np.array([[min(FS16, max(1.0, round(v))) for v in patch["code"]] for patch in greys])
-            converted = codes.astype(np.uint16)
-            exposures = np.maximum(np.asarray(editor.frame_context.captured_exposures, dtype=np.float64), 1.0)
-            density = -np.log10(np.maximum(converted.astype(np.float64), 1.0) / FS16) + np.log10(exposures)
-            densities.extend((density - base).tolist())
-            if builder_base is None:
-                builder_base = editor.builder_film_base()
+            converted = np.asarray(editor.light_source(codes.astype(np.uint16), None), dtype=np.float64)
+            _tables, reference = editor.density_view()
+            density = -np.log10(np.maximum(converted, 1.0) / FS16) - np.asarray(reference, dtype=np.float64)
+            densities.extend(density.tolist())
+            builder_bases.append(np.asarray(editor.converted_builder_base(), dtype=np.float64))
+            if assets is None:
                 assets = editor.precalibration_builder.assets
         if assets is None:
             raise ValueError("mark at least two grey patches")
-        return {"densities": densities, "builder_base": builder_base,
+        return {"densities": densities, "builder_bases": builder_bases,
                 "master": assets.master, "templates": assets.templates}
 
 

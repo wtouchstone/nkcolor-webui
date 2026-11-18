@@ -24,7 +24,6 @@ from nkcolor_webui.models import (
     RollFrameLightRequest,
     BandingCorrectionRequest,
     BandingCorrectionResponse,
-    GreyLineRequest,
     NeutralizeRequest,
     RollNegativeStatusResponse,
     BuilderViewRequest,
@@ -224,11 +223,6 @@ def post(
             category="image",
         )
         return HttpResponse.json_response(BandingCorrectionResponse.from_mapping(value).to_mapping())
-
-    if request.path == "/api/precalibration/grey-line":
-        model = GreyLineRequest.from_mapping(data)
-        value = RollAnalysisStatusResponse.from_mapping(state.set_grey_line_on(model.on)).to_mapping()
-        return HttpResponse.json_response(value)
 
     if request.path == "/api/precalibration/test-chart":
         model = TestChartMarksRequest.from_mapping(data)

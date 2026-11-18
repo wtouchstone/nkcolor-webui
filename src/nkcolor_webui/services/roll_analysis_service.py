@@ -445,9 +445,8 @@ class RollAnalysisService:
 
         ``frames`` holds (path, reference, pixel sample) per frame, from the
         analysis. Each sample is read as scanned, as exposure-normalized
-        density above the roll's film base: the grey
-        line's coordinate. Below the chart's black patch the grey line follows
-        this path (``nkcolor.nikon.grey_line``).
+        density above the roll's film base. The ECN-2 slope factors are
+        measured on it (``measure_slope_factors``).
         """
         base = np.asarray(base, dtype=np.float64).reshape(3)
         densities = []
@@ -481,39 +480,33 @@ class RollAnalysisService:
         )
 
     @staticmethod
-    def neutralize_from_charts(measured: dict, *, chart_frames: int, population=None):
-        """Fit the grey line to hand-marked test chart grey patches.
+    def neutralize(frames, bounds, *, open_editor, precalibration=None, charts=None, light=None) -> dict:
+        """Make the roll's one neutralizing curve from every checked input.
 
-        User direction (2026-10-30): when a roll has test charts, only their
-        grey patches decide. The grey patches and the film base move onto
-        Nikon's grey line (``nkcolor.nikon.grey_line``) on the raw negative,
-        so the curves stay straight. ``measured`` holds the grey patches as
-        density above the roll film base, the film base in the builder's
-        density scale, and Nikon's curves. Returns (result, grey path).
-        """
-        toe = None if population is None else (population.green, population.red, population.blue)
-        path = grey_line.fit_path(measured["densities"], toe=toe)
-        result = grey_line.summary(path, measured["master"], measured["templates"], measured["builder_base"])
-        result["frame_count"] = int(chart_frames)
-        result["curves"] = IDENTITY
-        result["source"] = "test charts"
-        return result, path
+        User direction (2026-11-18): one curve, from the checked inputs; a
+        new Neutralize replaces the user's edits. ``frames`` holds (path,
+        reference, pixel sample) per checked frame; it may be empty when
+        only test chart greys are checked. ``charts`` is the chart grey
+        measurement (``ChartMarkService.grey_densities``) or None, and
+        ``light`` the charts' light change (``process_correction
+        .chart_light_change``). ``precalibration`` holds the shared
+        crosstalk matrix. ``open_editor`` gives each frame's editor with its
+        roll conversion (film process correction), so the grey pixels are
+        read after it, where the curves act. The roll's grey pixels are the
+        ones Nikon Scan's analyzer takes as neutral
+        (``roll_grey.nikon_neutral_mask``, user direction 2026-11-03), read
+        after the roll conversion as Nikon reads its meter.
 
-    @staticmethod
-    def neutralize(frames, bounds, *, open_editor, precalibration=None) -> dict:
-        """Find the roll's grey scale from the given frames' saved data.
-
-        ``frames`` holds (path, reference, pixel sample) per frame.
-        ``precalibration`` holds the shared crosstalk matrix. ``open_editor``
-        gives each frame's editor with its roll conversion (film process
-        correction), so the grey pixels are read after it, where the curves
-        act. The grey pixels are the ones Nikon Scan's analyzer takes as
-        neutral (``roll_grey.nikon_neutral_mask``, user direction
-        2026-11-03), read after the roll conversion as Nikon reads its
-        meter. One pass, no render: until 2026-11-03 every frame was rendered
-        through Nikon's inversion four times to weigh its pixels.
+        Chart greys decide between their thinnest and densest patch, the
+        roll's pixels outside it, and the rest is extended
+        (``nkcolor.nikon.grey_line.neutral_points``). ``sources`` gives,
+        per channel, the stretch of the curve's input each one decides, from
+        0 to 1 on the curve's axis.
         """
         bounds = np.asarray(bounds, dtype=np.float64).reshape(3, 2)
+        frames = list(frames)
+        if not frames and charts is None:
+            raise ValueError("select what to neutralize from")
         shared = dict(precalibration or {})
         settings = EditSettings.from_mapping({
             "cms": False, "matrix": shared.get("matrix", np.eye(3).tolist()),
@@ -544,28 +537,66 @@ class RollAnalysisService:
             weights.append(neutral[keep].astype(np.float64))
             builder_bases.append(editor.converted_builder_base())
             assets = editor.precalibration_builder.assets
-        if not densities:
-            raise ValueError("the roll has no images to neutralize")
-        scale = roll_grey.grey_scale(densities, weights=weights)
-        result = scale.to_mapping()
-        result["bounds"] = bounds.tolist()
+        result = {}
+        scale = None
+        if densities:
+            scale = roll_grey.grey_scale(densities, weights=weights)
+            result.update(scale.to_mapping())
+            result["neutral_share"] = float(
+                sum(float(w.sum()) for w in weights) / max(1, sum(w.size for w in weights))
+            )
+        chart = None
+        master = None if assets is None else assets.master
+        templates = None if assets is None else assets.templates
+        if charts is not None:
+            chart = grey_line.fit_path(charts["densities"])
+            builder_bases.extend(charts["builder_bases"])
+            if master is None:
+                master, templates = charts["master"], charts["templates"]
         # A grey leaves on Nikon's grey line, where Nikon's colour gate and
         # fixed curves expect it (user direction, 2026-11-07). Equal densities
         # put red too dense and blue too thin for Nikon: its gate then kept
         # 6-36 % of the meter on 13 Berlin 500T frames
         # (diagnostics/berlin-nikon-balance/FINDINGS.md).
         line_base = np.median(np.asarray(builder_bases, dtype=np.float64), axis=0)
+        points = grey_line.neutral_points(
+            master, templates, line_base, population=scale, chart=chart,
+            light=light if chart is not None else None,
+        )
         result["curves"] = roll_grey.neutralizing_curves(
-            scale, bounds[:, 0], bounds[:, 1],
-            target=lambda green: grey_line.line_above_base(
-                assets.master, assets.templates, line_base, green
-            ),
+            points, bounds[:, 0], bounds[:, 1], goal=points["goal"]
         )
+        result["sources"] = curve_sources(points, bounds)
+        result["bounds"] = bounds.tolist()
         result["line_base"] = [float(v) for v in line_base]
-        result["neutral_share"] = float(
-            sum(float(w.sum()) for w in weights) / max(1, sum(w.size for w in weights))
-        )
+        if chart is not None:
+            result["chart"] = chart.to_mapping()
         return result
 
 
-__all__ = ("RollAnalysisService", "FORMAT", "STRIDE", "frame_signature", "picture_sample")
+def curve_sources(points: dict, bounds) -> dict:
+    """Per channel, the stretch of the curve's input each input decides.
+
+    The curve's axis runs from each channel's low density bound (0) to its
+    high one (1). A green range of the grey path maps to the channel's own
+    densities along that path. Stretches outside every range are extended.
+    """
+    bounds = np.asarray(bounds, dtype=np.float64).reshape(3, 2)
+    span = np.maximum(bounds[:, 1] - bounds[:, 0], 1e-9)
+    green = np.asarray(points["green"], dtype=np.float64)
+    result = {}
+    for channel, name in enumerate(grey_line.CHANNELS):
+        values = green if channel == 1 else np.maximum.accumulate(
+            np.asarray(points[name], dtype=np.float64)
+        )
+        stretches = []
+        for item in points["ranges"]:
+            low, high = (float(np.interp(g, green, values)) for g in item["green"])
+            start, end = (float(np.clip((v - bounds[channel, 0]) / span[channel], 0.0, 1.0)) for v in (low, high))
+            if end > start:
+                stretches.append({"source": item["source"], "range": [round(start, 6), round(end, 6)]})
+        result[name] = stretches
+    return result
+
+
+__all__ = ("RollAnalysisService", "FORMAT", "STRIDE", "curve_sources", "frame_signature", "picture_sample")

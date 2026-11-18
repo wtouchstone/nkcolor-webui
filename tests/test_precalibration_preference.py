@@ -75,7 +75,6 @@ def test_off_drops_pre_calibration_settings_from_render_requests(tmp_path):
     lambda state: state.queue_roll_analysis(),
     lambda state: state.queue_roll_neutralize(),
     lambda state: state.set_roll_frame_light("capture", "daylight"),
-    lambda state: state.set_grey_line_on(True),
     lambda state: state.set_test_chart("capture", [[0, 0], [1, 0], [1, 1], [0, 1]], []),
     lambda state: state.test_chart_image("capture"),
     lambda state: state.current_histograms(),
@@ -122,7 +121,7 @@ def test_off_prepares_and_renders_a_nikon_frame_without_any_pre_calibration_code
         (nikon_edit, "correct_linear"),
         (nikon_edit, "shared_relative_density_bounds"),
         (process_correction, "tables"),
-        (grey_line, "tables"),
+        (grey_line, "neutral_points"),
     ):
         monkeypatch.setattr(module, name, forbidden(f"{module.__name__}.{name}"))
     monkeypatch.setattr(nikon_edit.NikonEditSession, "density_bounds_for_crop", forbidden("density_bounds_for_crop"))

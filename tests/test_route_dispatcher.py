@@ -13,7 +13,7 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-11-05: +1 for the roll's film settings.
     # 2026-11-07: +1 for the negative download.
     # 2026-11-10: +3 for the trace switch, the trace tail and the server log tail.
-    assert len(route_keys()) == len(ROUTES) == 68
+    assert len(route_keys()) == len(ROUTES) == 67
 
 
 def test_dispatch_table_assigns_each_path_once():

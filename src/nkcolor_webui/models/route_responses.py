@@ -382,7 +382,6 @@ class RollAnalysisStatusResponse:
     message: str
     test_charts: Tuple[Mapping[str, object], ...] = ()
     chart_greys: int = 0
-    grey_line: Optional[Mapping[str, object]] = None
     # True while the test chart chain runs: analysis if needed, then neutralize
     from_charts: bool = False
 
@@ -432,15 +431,9 @@ class RollAnalysisStatusResponse:
                 ):
                     raise ValueError("test chart patch kind is invalid")
             charts.append(freeze_mapping(source, "test chart"))
-        grey_line = data.get("grey_line")
-        if grey_line is not None:
-            source = require_mapping(grey_line, "grey line status")
-            boolean(source.get("on"), "grey line switch")
-            grey_line = freeze_mapping(source, "grey line status")
         return cls(
             test_charts=tuple(charts),
             chart_greys=integer(data.get("chart_greys", 0), "test chart grey count"),
-            grey_line=grey_line,
             from_charts=boolean(data.get("from_charts", False), "roll analysis test chart chain"),
             available=boolean(data["available"], "roll analysis availability"),
             state=state,
@@ -464,7 +457,6 @@ class RollAnalysisStatusResponse:
             "message": self.message,
             "test_charts": [thaw_json(chart) for chart in self.test_charts],
             "chart_greys": self.chart_greys,
-            "grey_line": None if self.grey_line is None else thaw_json(self.grey_line),
             "from_charts": self.from_charts,
         }
 

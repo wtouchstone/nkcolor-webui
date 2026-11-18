@@ -59,19 +59,23 @@ EXPECTED_STYLE_HASHES = {
     # Grayscale). Every element after it moves one index, so every mode's
     # hash changes; the dashed Edit status rule applies only to slides and
     # black and white frames.
+    # 2026-11-18: one pre-calibration curve: the test chart correction switch
+    # and its "Density to add" chart left the panel, and the density curve
+    # gained its source background. Every later element moves, so every
+    # mode's hash changes.
     (1280, 900): {
-        "scan": "b6214269bb5d30c0fc882276b6128de31e6486ca6e2a21531e3329aef52d9a64",
-        "precalibration": "5c482c566dfb2bd272c38e848abf5361064742ea2c7c456dec499a55740d3b75",
-        "edit": "543ba402e2b6e377f13fa8098989af1baff47c57ea5136f739c1f64cce02841c",
-        "export": "b66a3414c09b3dc0c187ba1621e5cda02756b38f08985dc937fbc1f0227cca61",
-        "viewer": "d7e71aefe010b87c8a76e2476111056458ae188cd38680c5cc4b35942e415492",
+        "scan": "2d172cf7128968ace657cc0f927748c5f520dc632a9b0691be39b1df00f39ad9",
+        "precalibration": "6a3f25337636a6321f0f0cae76d58e8814fe7075c10b8413b18136d5587c7bb6",
+        "edit": "d49759a71e693618982fb0b485bf0023f2ef45c63b3756148c2007b2e1de3e3a",
+        "export": "f2cc8aebe6a00aacefdbeab0b9c79c7e437302bfd8e8889732cada67db1d1b58",
+        "viewer": "0d295022384e9d99d1d81e05222b96a7c922234572a6ac8afd2492b2be927fad",
     },
     (780, 700): {
-        "scan": "395323a23e511ec4f95c36fb22898142d11b2377008942b52dace47c02f63b37",
-        "precalibration": "e2af642920b163c29e506314bd3dba18ea7c89b1cbc10840c705cfc52663fdd5",
-        "edit": "de55da842826a9dd43b307c0092592cd0304c935f6aa565fca253d0fe361f8aa",
-        "export": "029119d3fafa9bfc9c960da35bd3707aa8ef377b956cd23d7784c4113a885221",
-        "viewer": "238ae8508a829892b27b516ea7c023733c68a5341ededac0bd0b1aac786a88f4",
+        "scan": "4112817a1e8d8fea00144e6dca3a52ab9522f8d7aa58be96de572fd988b79c76",
+        "precalibration": "ec17b650760e282334d6d9225335f9a54f4049886f2c6d3d900fa91ffab2fe06",
+        "edit": "ad95c640f5df86c5d07e217f6656c4cca6d9a578652154c2575dd6e5ae1fdce3",
+        "export": "b5447510d87dc1926d0bcd92c82138ee360755db3820f59d1339320ca93bf4f1",
+        "viewer": "78a1681340f439c4305e81b32412ec46fe5b80a3435f9f4d9eb91859a1a43517",
     },
 }
 
@@ -127,7 +131,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_626_unique_rules():
+def test_split_contains_622_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -162,10 +166,12 @@ def test_split_contains_626_unique_rules():
     # status 1, dust settings 1). Then +2: the header task name ends in an
     # ellipsis and wraps in the open task list (625). Then +1: the dashed
     # Edit status of a pipeline that is not validated (626).
+    # 2026-11-18: -4: one pre-calibration curve. The "Density to add" chart's
+    # 8 rules left; the density curve's source background added 4 (622).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 626
-    assert len(proposed) == 626
+    assert sum(proposed.values()) == 622
+    assert len(proposed) == 622
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

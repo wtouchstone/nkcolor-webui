@@ -78,10 +78,7 @@
             <label id="neutralizeChartsHost" class="toggle"><input id="neutralizeCharts" type="checkbox" checked><span id="neutralizeChartsLabel">Test chart greys</span></label>
           </fieldset>
           <div class="row"><span id="autoNeutralizeHost" class="disabled-help"><button id="autoNeutralize" type="button" disabled>Neutralize</button></span><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>
-          <div class="row"><button id="rollGreyLineToggle" class="hidden" type="button" aria-pressed="false">Test chart correction</button></div>
           <p id="rollAnalysisStatus" class="field-help">Open a roll to analyze it.</p>
-          <svg id="rollGreyChart" class="roll-grey-chart hidden" viewBox="0 0 320 200" role="img" aria-label="Grey scale adjustments"></svg>
-          <p id="rollGreyLines" class="field-help"></p>
         </details>
         <label>Stock + development<select id="preset"><option value="custom">Custom</option></select></label>
         <div class="two"><label>Stock<input id="presetStock" type="text" placeholder="Portra 400"></label><label>Development<input id="presetDevelopment" type="text" placeholder="ECN-2"></label></div>
@@ -108,7 +105,7 @@
               <div class="section-title"><span>Channel</span><span class="density-curve-actions"><select id="curveChannel"><option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option></select><button id="densityPopout" type="button" title="Open a large density editor" aria-label="Open a large density editor">Pop out</button></span></div>
               <svg id="curvePlot" class="curve-plot density-curve-plot" viewBox="0 0 300 220" aria-label="Density curve editor">
                 <path class="grid" d="M18 202H286M18 156H286M18 110H286M18 64H286M18 18H286M18 18V202M85 18V202M152 18V202M219 18V202M286 18V202"/>
-                <path id="histogram" class="histogram"/>
+                <g id="densitySources" class="density-sources"></g><path id="histogram" class="histogram"/>
                 <path class="density-axes" d="M18 18V202H286M14 202H22M14 156H22M14 110H22M14 64H22M14 18H22M18 198V206M85 198V206M152 198V206M219 198V206M286 198V206"/>
                 <path id="curveLine" class="curve-line"/>
                 <g id="densityPixelProbe"></g>

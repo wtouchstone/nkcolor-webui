@@ -39,6 +39,10 @@ RESULT = {
     "bounds": [[-0.1, 3.0], [-0.1, 3.0], [-0.1, 3.0]],
     "curves": {"red": [[0, 0], [0.2, 0.3], [1, 1]], "green": [[0, 0], [1, 1]],
                "blue": [[0, 0], [0.3, 0.25], [1, 0.9]]},
+    # Which stretch of each curve each input decided (2026-11-18)
+    "sources": {"red": [{"source": "roll", "range": [0.05, 0.2]}, {"source": "charts", "range": [0.2, 0.4]}],
+                "green": [{"source": "charts", "range": [0.1, 0.3]}],
+                "blue": [{"source": "charts", "range": [0.2, 0.45]}]},
 }
 
 
@@ -67,7 +71,7 @@ def test_the_models_check_states_lights_and_results():
              "test_charts": [{"capture_id": "a", "corners": [[0, 0], [1, 0], [1, 1], [0, 1]],
                               "transform": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                               "patches": [{"id": "g", "kind": "grey", "rect": [0, 0, 0.1, 0.1], "density": [1, 1, 1]}]}],
-             "chart_greys": 1, "grey_line": {"on": True, "summary": {"lift": 0.12}}, "from_charts": False}
+             "chart_greys": 1, "from_charts": False}
     assert RollAnalysisStatusResponse.from_mapping(value).to_mapping() == value
     for bad in ({"state": "ready"}, {"task": "grey"}, {"result": {**RESULT, "red": "x"}},
                 {"frames": [{**frames[0], "light": "flash"}]},
@@ -282,14 +286,14 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
     result = page.evaluate(
         "(async()=>{" + SETUP +
         "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'Not analyzed.',chart_greys:0};"
-        "const scheduled=[],applied=[],calls=[];let framesChanged=0;"
+        "const scheduled=[],applied=[],calls=[],sources=[];let framesChanged=0;"
         "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
         "elements:{neutralize,neutralizeHost:host,status,chart,lines,inputs},"
         "services:{requestStatus:async()=>saved,storage,"
         "requestNeutralize:async(inputs)=>{calls.push(JSON.stringify(inputs));return {...saved,state:'queued',task:saved.analyzed?'neutralize':'collect'}},"
         "requestLight:async(id,light)=>{calls.push(`light:${id}:${light}`);"
         "saved={...saved,frames:saved.frames.map(f=>f.capture_id===id?{...f,light}:f)};return saved},"
-        "applyCurves:curves=>applied.push(curves),onFramesChanged:()=>framesChanged++,"
+        "applyCurves:curves=>applied.push(curves),onFramesChanged:()=>framesChanged++,onSourcesChanged:s=>sources.push(s),"
         "schedule:callback=>{scheduled.push(callback);return scheduled.length},cancel:()=>{}}});"
         "await feature.refresh();const fresh=look();"
         "inputs.daylight.box.checked=false;inputs.daylight.box.dispatchEvent(new Event('change'));const nothing=look();"
@@ -302,11 +306,11 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
         "{capture_id:'b',light:'tungsten',detected:'tungsten',warmth:0.2}],"
         f"result:{json.dumps(RESULT)}}};"
         "await scheduled.pop()();const done={...look(),applied:applied.length,curves:applied[0],"
-        "lines:chart.querySelectorAll('polyline').length,a:feature.frameLight('a'),b:feature.frameLight('b'),changed:framesChanged};"
+        "sources:sources.slice(),a:feature.frameLight('a'),b:feature.frameLight('b'),changed:framesChanged};"
         "await feature.toggleFrameLight('b');const toggled={b:feature.frameLight('b'),labels:look().labels};"
-        "await feature.refresh();const reloaded=applied.length;"
+        "await feature.refresh();const reloaded=applied.length,resent=sources.length;"
         "feature.dispose();[host,status,chart,lines].forEach(n=>n.remove());"
-        "return {fresh,nothing,kept,chartsOnly,both,analyzing,done,toggled,reloaded,calls};})()"
+        "return {fresh,nothing,kept,chartsOnly,both,analyzing,done,toggled,reloaded,resent,calls};})()"
     )
 
     copy = page.evaluate("({...NkcolorRollAnalysisFeature.COPY, counted: null, noFrames: null})")
@@ -326,7 +330,10 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
     assert result["calls"][0] == json.dumps({"daylight": True, "tungsten": False, "charts": True}).replace(" ", "")
     # Done: the curves apply once; the counts show
     assert result["done"]["applied"] == 1 and result["done"]["curves"] == RESULT["curves"]
-    assert result["done"]["lines"] == 3 and result["done"]["button"] == copy["neutralize"]
+    assert result["done"]["button"] == copy["neutralize"]
+    # The curve sources go to the density curve once per change: none, then the result's
+    assert result["done"]["sources"] == [None, RESULT["sources"]]
+    assert result["resent"] == 2
     assert result["done"]["labels"] == {"daylight": "Daylight frames (1)", "tungsten": "Tungsten frames (1)",
                                         "charts": "Test chart greys (6)"}
     assert result["done"]["a"]["glyph"] == "daylight" and result["done"]["b"]["glyph"] == "tungstenLight"
@@ -366,35 +373,17 @@ def test_the_frame_card_shows_the_light_as_a_toggle(page):
 
 
 @needs_chrome
-def test_the_test_chart_correction_switch_shows_and_switches_the_grey_line(page):
-    result = page.evaluate(
-        "(async()=>{" + SETUP +
-        "document.body.append(greyLine);"
-        "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'',chart_greys:6,grey_line:null};"
-        "const calls=[];let changed=0;"
-        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
-        "elements:{neutralize,neutralizeHost:host,status,chart,lines,greyLine,inputs},"
-        "services:{requestStatus:async()=>saved,requestNeutralize:async()=>saved,storage,"
-        "requestLight:async()=>saved,applyCurves:()=>{},"
-        "requestGreyLine:async on=>{calls.push(on);saved={...saved,grey_line:{...saved.grey_line,on}};return saved},"
-        "onRollConversionChanged:()=>changed++}});"
-        "await feature.refresh();"
-        "const none={hidden:greyLine.classList.contains('hidden'),on:feature.greyLineOn(),changed};"
-        "saved={...saved,grey_line:{on:true,summary:{lift:0.12}}};await feature.refresh();"
-        "const shown={hidden:greyLine.classList.contains('hidden'),pressed:greyLine.getAttribute('aria-pressed'),"
-        "label:greyLine.textContent,title:greyLine.title,on:feature.greyLineOn(),changed};"
-        "greyLine.click();await new Promise(r=>setTimeout(r,0));"
-        "const off={pressed:greyLine.getAttribute('aria-pressed'),on:feature.greyLineOn(),changed};"
-        "feature.dispose();[host,greyLine,status,chart,lines].forEach(n=>n.remove());"
-        "return {none,shown,off,calls};})()"
-    )
-
+def test_the_separate_test_chart_correction_is_gone(page):
+    """User direction (2026-11-18): one curve; the test chart correction
+    switch and its "Density to add" chart are removed."""
     copy = page.evaluate("NkcolorRollAnalysisFeature.COPY")
-    assert result["none"] == {"hidden": True, "on": False, "changed": 0}
-    assert result["shown"] == {"hidden": False, "pressed": "true", "label": copy["greyLine"],
-                               "title": copy["greyLineHelp"], "on": True, "changed": 1}
-    assert result["off"] == {"pressed": "false", "on": False, "changed": 2}
-    assert result["calls"] == [False]
+    assert "greyLine" not in copy and "greyLineHelp" not in copy
+    exported = page.evaluate("Object.keys(NkcolorRollAnalysisFeature)")
+    assert "drawChart" not in exported and "lineText" not in exported
+    html = (STATIC / "index.html").read_text()
+    for gone in ("rollGreyLineToggle", "rollGreyChart", "rollGreyLines", "Test chart correction"):
+        assert gone not in html
+    assert '<g id="densitySources"' in html
 
 
 @needs_chrome
@@ -403,7 +392,7 @@ def test_the_end_of_an_analysis_run_refreshes_the_roll_film_base(page):
     end can change every Nikon render."""
     result = page.evaluate(
         "(async()=>{" + SETUP +
-        "let saved={available:true,state:'running',task:'collect',image_count:2,analyzed:false,frames:[],result:null,message:'',chart_greys:0,grey_line:null};"
+        "let saved={available:true,state:'running',task:'collect',image_count:2,analyzed:false,frames:[],result:null,message:'',chart_greys:0};"
         "let changed=0;const polls=[];"
         "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
         "elements:{neutralize,neutralizeHost:host,status,chart,lines,inputs},"

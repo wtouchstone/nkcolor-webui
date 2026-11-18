@@ -181,23 +181,6 @@ class NeutralizeRequest:
 
 
 @dataclass(frozen=True)
-class GreyLineRequest:
-    """Switch the roll's test chart grey line on or off (user direction, 2026-10-30)."""
-
-    on: bool
-
-    @classmethod
-    def from_mapping(cls, value: object) -> "GreyLineRequest":
-        data = require_mapping(value, "grey line request")
-        if not isinstance(data.get("on"), bool):
-            raise ValueError("grey line request needs on: true or false")
-        return cls(on=data["on"])
-
-    def to_mapping(self) -> dict:
-        return {"on": self.on}
-
-
-@dataclass(frozen=True)
 class TestChartMarksRequest:
     """One frame's test chart: 4 corners, and the patches to keep.
 

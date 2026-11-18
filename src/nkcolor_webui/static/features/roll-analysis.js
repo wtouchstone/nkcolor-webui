@@ -8,20 +8,18 @@
   // tungsten frames, and its test chart greys. When a checked roll input
   // needs an analysis the roll has not had, the button analyzes it first and
   // says so. The analysis detects each frame's light; each frame card shows
-  // that light and lets the user override it. Without charts the result is
-  // the curve points of the shared pre-calibration density curves; with
-  // charts it is the test chart grey line. The chart shows, for each
-  // channel, the density to add at each green density so a grey is neutral.
-  // The methods are in nkcolor/roll_light.py and nkcolor/roll_grey.py. The
+  // that light and lets the user override it. Every checked input goes into
+  // one curve per channel, the shared pre-calibration density curves (user
+  // direction, 2026-11-18); the result replaces the user's curve edits. The
+  // result also says which stretch of each curve each input decides, so the
+  // density curve can show it. The methods are in nkcolor/roll_light.py and nkcolor/roll_grey.py. The
   // automatic chart detection is removed (user direction, 2026-11-03); test
   // charts are marked by hand.
   const STATES = ['idle', 'queued', 'running', 'failed'];
   const TASKS = ['', 'collect', 'neutralize'];
   const LIGHTS = ['daylight', 'tungsten'];
-  const SVG = 'http://www.w3.org/2000/svg';
   const CHANNELS = Object.freeze(['red', 'green', 'blue']);
-  const NAMES = Object.freeze({red: 'Red', green: 'Green', blue: 'Blue'});
-  const PLOT = Object.freeze({left: 40, right: 312, top: 10, bottom: 168, width: 320, height: 200});
+  const SOURCES = Object.freeze(['charts', 'roll']);
   const COPY = Object.freeze({
     identify: 'Identify test charts',
     identifyHover: 'Identify test chart',
@@ -37,8 +35,6 @@
     chooseInput: 'Check at least one input.',
     noFrames: light => `No ${light} frames on this roll.`,
     chartNeedsGreys: 'Mark at least 2 grey patches.',
-    greyLine: 'Test chart correction',
-    greyLineHelp: "Moves the film base and the test chart greys onto Nikon's grey line.",
   });
   const INPUTS = Object.freeze(['daylight', 'tungsten', 'charts']);
   const INPUT_STORAGE_KEY = 'nkcolor-neutralize-inputs';
@@ -68,26 +64,27 @@
     return Array.isArray(value) ? value.map(Number).filter(Number.isFinite) : [];
   }
 
+  /** Per channel, the stretches of the curve's input each input decides, 0 to 1. */
+  function normalizedSources(value) {
+    if (!value || typeof value !== 'object') return null;
+    return Object.fromEntries(CHANNELS.map(name => [name, (Array.isArray(value[name]) ? value[name] : [])
+      .filter(item => item && SOURCES.includes(item.source) && Array.isArray(item.range))
+      .map(item => ({source: item.source, range: item.range.slice(0, 2).map(Number)}))
+      .filter(item => item.range.length === 2 && item.range.every(Number.isFinite) && item.range[1] > item.range[0])]));
+  }
+
   function normalizedResult(value) {
     if (!value || typeof value !== 'object') return null;
-    const green = numbers(value.green);
-    const adjustments = value.adjustments || {};
-    const lines = value.lines || {};
     const curves = value.curves && typeof value.curves === 'object'
       ? Object.fromEntries(CHANNELS.filter(name => Array.isArray(value.curves[name]))
         .map(name => [name, value.curves[name].map(point => point.map(Number))]))
       : null;
-    const result = {
-      green,
+    return {
       curves,
-      adjustments: Object.fromEntries(CHANNELS.map(name => [name, numbers(adjustments[name])])),
-      lines: Object.fromEntries(['red', 'blue'].map(name => [name, numbers(lines[name])])),
+      sources: normalizedSources(value.sources),
       frameCount: Math.max(0, Number(value.frame_count) || 0),
       source: String(value.source || ''),
-      nikonLines: value.nikon_lines && typeof value.nikon_lines === 'object'
-        ? Object.fromEntries(['red', 'blue'].map(name => [name, Number(value.nikon_lines[name])])) : null,
     };
-    return CHANNELS.some(name => result.adjustments[name].length !== green.length) ? null : result;
   }
 
   function normalizedStatus(value = {}) {
@@ -110,12 +107,9 @@
     for (const chart of Array.isArray(value.test_charts) ? value.test_charts : []) {
       if (chart && chart.capture_id !== undefined) testCharts.set(String(chart.capture_id), chart);
     }
-    const greyLine = value.grey_line && typeof value.grey_line === 'object'
-      ? {on: Boolean(value.grey_line.on), summary: value.grey_line.summary || null} : null;
     return {
       available: Boolean(value.available),
       fromCharts: Boolean(value.from_charts),
-      greyLine,
       state,
       task,
       image_count: Math.max(0, Number(value.image_count) || 0),
@@ -140,61 +134,6 @@
     };
   }
 
-  function signed(value) {
-    return `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
-  }
-
-  function lineText(result) {
-    if (!result) return '';
-    return ['red', 'blue'].map(name => {
-      const [slope, offset, bend] = result.lines[name];
-      if (![slope, offset, bend].every(Number.isFinite)) return '';
-      const nikon = result.nikonLines?.[name];
-      if (Number.isFinite(nikon)) {
-        return `${NAMES[name]}: ${slope.toFixed(2)} x green ${signed(offset)}; Nikon expects ${nikon.toFixed(2)}.`;
-      }
-      return `${NAMES[name]}: ${slope.toFixed(2)} x green ${signed(offset)}, bends ${bend.toFixed(2)}.`;
-    }).filter(Boolean).join(' ');
-  }
-
-  function element(name, attributes = {}, text = '') {
-    const node = root.document.createElementNS(SVG, name);
-    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
-    if (text) node.textContent = text;
-    return node;
-  }
-
-  // Draw density to add (y) against green density above film base (x).
-  function drawChart(svg, result) {
-    svg.replaceChildren();
-    if (!result || !result.green.length) return false;
-    const xs = result.green;
-    const all = CHANNELS.flatMap(name => result.adjustments[name]);
-    const reach = Math.max(0.1, ...all.map(Math.abs)) * 1.1;
-    const xMax = Math.max(...xs) || 1;
-    const x = value => PLOT.left + (value / xMax) * (PLOT.right - PLOT.left);
-    const y = value => PLOT.top + (1 - (value + reach) / (2 * reach)) * (PLOT.bottom - PLOT.top);
-    svg.append(
-      element('rect', {class: 'grey-frame', x: PLOT.left, y: PLOT.top,
-        width: PLOT.right - PLOT.left, height: PLOT.bottom - PLOT.top}),
-      element('line', {class: 'grey-zero', x1: PLOT.left, x2: PLOT.right, y1: y(0), y2: y(0)}),
-      element('text', {class: 'grey-axis', x: PLOT.left - 4, y: y(reach) + 8, 'text-anchor': 'end'}, signed(reach)),
-      element('text', {class: 'grey-axis', x: PLOT.left - 4, y: y(0) + 3, 'text-anchor': 'end'}, '0'),
-      element('text', {class: 'grey-axis', x: PLOT.left - 4, y: y(-reach), 'text-anchor': 'end'}, signed(-reach)),
-      element('text', {class: 'grey-axis', x: PLOT.left, y: PLOT.bottom + 12}, '0'),
-      element('text', {class: 'grey-axis', x: PLOT.right, y: PLOT.bottom + 12, 'text-anchor': 'end'}, xMax.toFixed(2)),
-      element('text', {class: 'grey-axis', x: (PLOT.left + PLOT.right) / 2, y: PLOT.bottom + 26, 'text-anchor': 'middle'},
-        'Green density'),
-      element('text', {class: 'grey-axis', x: 10, y: (PLOT.top + PLOT.bottom) / 2, 'text-anchor': 'middle',
-        transform: `rotate(-90 10 ${(PLOT.top + PLOT.bottom) / 2})`}, 'Density to add'),
-    );
-    for (const name of CHANNELS) {
-      const points = xs.map((value, index) => `${x(value).toFixed(1)},${y(result.adjustments[name][index]).toFixed(1)}`);
-      svg.append(element('polyline', {class: `grey-line grey-line-${name}`, points: points.join(' ')}));
-    }
-    return true;
-  }
-
   function framesEqual(a, b) {
     if (a.size !== b.size) return false;
     for (const [key, value] of a) {
@@ -217,10 +156,6 @@
       // The hover text of a disabled button lives on its wrapper.
       this.neutralizeHost = elements.neutralizeHost || this.neutralizeButton;
       this.statusElement = requireElement(elements.status, 'status');
-      this.chartElement = requireElement(elements.chart, 'chart');
-      this.linesElement = requireElement(elements.lines, 'lines');
-      // Optional: the switch for the test chart grey line.
-      this.greyLineButtons = [].concat(elements.greyLine || []).filter(Boolean);
       // The inputs: a check box, its label, and its wrapper for hover text each.
       const inputs = elements.inputs || {};
       this.inputs = Object.fromEntries(INPUTS.map(name => {
@@ -233,13 +168,14 @@
         requestNeutralize: requireFunction(services.requestNeutralize, 'requestNeutralize'),
         requestLight: requireFunction(services.requestLight, 'requestLight'),
         requestTestChart: typeof services.requestTestChart === 'function' ? services.requestTestChart : null,
-        requestGreyLine: typeof services.requestGreyLine === 'function' ? services.requestGreyLine : null,
         storage: services.storage === undefined ? root.localStorage : services.storage,
         onRollConversionChanged: typeof services.onRollConversionChanged === 'function'
           ? services.onRollConversionChanged : noAction,
         onIdentifyChanged: typeof services.onIdentifyChanged === 'function' ? services.onIdentifyChanged : noAction,
         onTestChartsChanged: typeof services.onTestChartsChanged === 'function' ? services.onTestChartsChanged : noAction,
         applyCurves: requireFunction(services.applyCurves, 'applyCurves'),
+        // Which stretch of each density curve each input decides, or null
+        onSourcesChanged: typeof services.onSourcesChanged === 'function' ? services.onSourcesChanged : noAction,
         onFramesChanged: typeof services.onFramesChanged === 'function' ? services.onFramesChanged : noAction,
         onError: typeof services.onError === 'function' ? services.onError : noAction,
         schedule: typeof services.schedule === 'function'
@@ -262,10 +198,8 @@
       this._identifyClick = () => this.setIdentifying(!this.identifying);
       this.identifyButton?.addEventListener('click', this._identifyClick);
       this.neutralizeButton.addEventListener('click', this._neutralizeClick);
-      this._greyLineClick = () => this.setGreyLine(!this.greyLineOn());
-      for (const button of this.greyLineButtons) button.addEventListener('click', this._greyLineClick);
-      // The grey line as last seen; undefined until the first status.
-      this._greyLineKey = undefined;
+      // The curve sources as last sent; undefined until the first status.
+      this._sourcesKey = undefined;
       this._draw();
     }
 
@@ -289,30 +223,9 @@
       return Object.fromEntries(INPUTS.map(name => [name, Boolean(this.inputs[name].box.checked)]));
     }
 
-    /** True when the roll's test chart grey line is on. */
-    /** True when the roll has enough marked chart greys for the test chart correction. */
+    /** True when the roll has enough marked chart greys to neutralize from. */
     chartsUsable() {
       return this.value.chartGreys >= 2;
-    }
-
-    greyLineOn() {
-      return Boolean(this.value.greyLine?.on);
-    }
-
-    /** Switch the test chart grey line on or off. */
-    async setGreyLine(on) {
-      if (this.disposed || !this.services.requestGreyLine || !this.value.greyLine) return false;
-      const requestVersion = ++this.requestVersion;
-      for (const button of this.greyLineButtons) button.disabled = true;
-      try {
-        return this._apply(await this.services.requestGreyLine(Boolean(on)), requestVersion);
-      } catch (error) {
-        if (!this.disposed && requestVersion === this.requestVersion) {
-          this._draw();
-          this.services.onError(error);
-        }
-        return false;
-      }
     }
 
     _busy() {
@@ -366,19 +279,7 @@
         this.identifyButton.classList.toggle('active', this.identifying);
         this.identifyButton.setAttribute('aria-pressed', String(this.identifying));
       }
-      for (const button of this.greyLineButtons) {
-        const line = this.value.greyLine;
-        button.classList.toggle('hidden', !line);
-        button.disabled = !line || busy;
-        button.textContent = COPY.greyLine;
-        button.title = COPY.greyLineHelp;
-        button.classList.toggle('active', Boolean(line?.on));
-        button.setAttribute('aria-pressed', String(Boolean(line?.on)));
-      }
       this.statusElement.textContent = this.value.message;
-      const drawn = drawChart(this.chartElement, this.value.result);
-      this.chartElement.classList.toggle('hidden', !drawn);
-      this.linesElement.textContent = lineText(this.value.result);
     }
 
     _stopPolling() {
@@ -402,14 +303,15 @@
       }
       if (!framesEqual(before, this.value.frames)) this.services.onFramesChanged();
       this.services.onTestChartsChanged();
-      // A new or switched grey line changes every Nikon render.
-      const line = this.value.greyLine;
-      const key = line ? JSON.stringify([line.on, line.summary]) : '';
       // An analysis run measures the roll film base first (2026-11-04), so
-      // the end of a run can change every Nikon render too.
-      const lineChanged = this._greyLineKey !== undefined && key !== this._greyLineKey;
-      if (lineChanged || (wasBusy && !this._busy())) this.services.onRollConversionChanged();
-      this._greyLineKey = key;
+      // the end of a run can change every Nikon render.
+      if (wasBusy && !this._busy()) this.services.onRollConversionChanged();
+      const sources = this.value.result?.sources || null;
+      const key = JSON.stringify(sources);
+      if (key !== this._sourcesKey) {
+        this._sourcesKey = key;
+        this.services.onSourcesChanged(sources);
+      }
       return true;
     }
 
@@ -471,7 +373,7 @@
       const contextKey = `${project}\0${images.join('\0')}`;
       if (contextKey === this.contextKey) return false;
       this.contextKey = contextKey;
-      this._greyLineKey = undefined;
+      this._sourcesKey = undefined;
       this.refresh();
       return true;
     }
@@ -547,11 +449,10 @@
       for (const name of INPUTS) this.inputs[name].box.removeEventListener('change', this._inputChange);
       this.identifyButton?.removeEventListener('click', this._identifyClick);
       this.neutralizeButton.removeEventListener('click', this._neutralizeClick);
-      for (const button of this.greyLineButtons) button.removeEventListener('click', this._greyLineClick);
     }
   }
 
   root.NkcolorRollAnalysisFeature = Object.freeze({
-    RollAnalysisFeature, normalizedStatus, lightBadge, lineText, drawChart, COPY, LIGHT_TITLES, INPUT_STORAGE_KEY,
+    RollAnalysisFeature, normalizedStatus, lightBadge, COPY, LIGHT_TITLES, INPUT_STORAGE_KEY,
   });
 })(typeof globalThis === 'undefined' ? this : globalThis);

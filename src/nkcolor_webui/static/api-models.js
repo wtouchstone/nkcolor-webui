@@ -577,12 +577,6 @@
     return result;
   }
 
-  function serializeGreyLineRequest(value) {
-    const source = record(value, 'grey line request');
-    if (typeof source.on !== 'boolean') throw new TypeError('grey line request needs on: true or false');
-    return {on: source.on};
-  }
-
   function serializeTestChartMarksRequest(value) {
     const source = record(value, 'test chart request');
     const captureId = String(source.capture_id ?? '');
@@ -1088,7 +1082,6 @@
     serializeSavePrecalPresetRequest,
     serializeRollFilmRequest,
     serializeRollFrameLightRequest,
-    serializeGreyLineRequest,
     serializeNeutralizeRequest,
     serializeTestChartMarksRequest,
     adaptSaveScanPresetRequest,
