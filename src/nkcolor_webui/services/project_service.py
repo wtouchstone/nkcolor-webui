@@ -23,6 +23,8 @@ _API_FIELDS = (
     "nikon_available",
     # Marks an exact Nikon pipeline that is not validated (2026-11-13)
     "nikon_note",
+    # A black and white negative: the browser leaves it to the server (2026-11-17)
+    "monochrome",
     "infrared_available",
     "warning",
     "render_warning",
@@ -115,6 +117,7 @@ def _record_from_item(item: ProjectItem) -> Dict[str, object]:
             # A slide has Nikon's slide tables, not the negative pipeline
             "nikon_available": item.capture is not None and item.warning is None and item.slide is None,
             "slide": item.slide,
+            "monochrome": item.monochrome,
             "nikon_note": item.nikon_note,
             "infrared_available": item.infrared_available,
             "warning": item.warning,
@@ -315,6 +318,7 @@ class ProjectService:
                 source["active"] = item["id"] == selected_id
                 source["nikon_available"] = bool(item.get("nikon_available"))
                 source["infrared_available"] = bool(item.get("infrared_available"))
+                source["monochrome"] = bool(item.get("monochrome"))
                 source["preview"] = bool(item.get("preview"))
                 source["prepared"] = bool(item.get("prepared"))
                 source["cache_ready"] = bool(item.get("cache_ready"))

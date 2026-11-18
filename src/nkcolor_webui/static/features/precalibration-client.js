@@ -174,6 +174,9 @@
         && edit?.fringe_correction !== true
         // The browser has no shadow colour roll-off; it renders on the server.
         && edit?.shadow_rolloff !== true
+        // The browser has no Grayscale mix for a black and white negative;
+        // it renders on the server (2026-11-17).
+        && !item?.monochrome
         && !this._requiresServer(item)
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
@@ -196,6 +199,8 @@
         && edit?.fringe_correction !== true
         // The browser has no shadow colour roll-off; it renders on the server.
         && edit?.shadow_rolloff !== true
+        // The browser has no Grayscale mix for a black and white negative.
+        && !item?.monochrome
         && !this._requiresServer(item)
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)

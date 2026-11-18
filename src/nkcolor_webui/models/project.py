@@ -27,6 +27,7 @@ _FIELDS = (
     "nikon_note",
     "infrared_available",
     "super_fine",
+    "monochrome",
     "warning",
     "render_warning",
     "preview",
@@ -51,6 +52,8 @@ class ProjectItemApiRecord:
     nikon_note: Optional[str] = None
     infrared_available: bool = False
     super_fine: bool = False
+    #: A black and white negative that ends in the Grayscale mix (2026-11-17)
+    monochrome: bool = False
     warning: Optional[str] = None
     #: A problem the render worked around; the frame still renders (2026-11-07)
     render_warning: Optional[str] = None
@@ -98,6 +101,7 @@ class ProjectItemApiRecord:
                 "project item infrared availability",
             ),
             super_fine=boolean(data.get("super_fine", False), "project item Super Fine"),
+            monochrome=boolean(data.get("monochrome", False), "project item monochrome"),
             warning=optional_text(data.get("warning"), "project item warning"),
             render_warning=optional_text(
                 data.get("render_warning"), "project item render warning"
@@ -144,6 +148,9 @@ class ProjectItemApiRecord:
         # Sent only for a scan known to be Super Fine (2026-11-06)
         if self.super_fine:
             result["super_fine"] = True
+        # Sent only for a black and white negative (2026-11-17)
+        if self.monochrome:
+            result["monochrome"] = True
         # Sent only when set, so other items keep their earlier shape
         if self.nikon_note:
             result["nikon_note"] = self.nikon_note

@@ -96,6 +96,10 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
           edit.highlight_recovery=true;values.recovery=renderer.eligible(item,edit,true);edit.highlight_recovery=false;
           edit.geometry.rotation=.001;values.rotation=renderer.eligible(item,edit,true);edit.geometry.rotation=0;
           edit.shadow_rolloff=true;values.rolloff=renderer.eligible(item,edit,true);edit.shadow_rolloff=false;
+          item.monochrome=true;values.monochrome=renderer.eligible(item,edit,true);
+          renderer._serializeCapture=value=>value;
+          values.monochromeEditor=renderer.editorEligible(item,edit);
+          delete item.monochrome;values.colourEditor=renderer.editorEligible(item,edit);
           edit.output.brightness=.01;values.output=renderer.eligible(item,edit,true);
           const unsupported=makePrecalibrationClientFixture({workerSupported:false});
           values.worker=unsupported.renderer.eligible(unsupported.item,unsupported.edit,true);
@@ -113,6 +117,10 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         "rotation": False,
         # The browser has no shadow colour roll-off (2026-11-12)
         "rolloff": False,
+        # The browser has no Grayscale mix for a black and white negative (2026-11-17)
+        "monochrome": False,
+        "monochromeEditor": False,
+        "colourEditor": True,
         "output": False,
         "worker": False,
     }

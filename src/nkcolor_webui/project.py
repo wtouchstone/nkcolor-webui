@@ -18,7 +18,7 @@ from nkcolor.capture import CaptureBundle
 from nkcolor.packed_tiff import is_packed_tiff
 
 from nkcolor.nikon.slides import SlideCapture, capture_slide
-from nkcolor_webui.nikon_evidence import nikon_evidence, nikon_note, slide_note
+from nkcolor_webui.nikon_evidence import nikon_evidence, nikon_monochrome, nikon_note, slide_note
 
 TIFF_SUFFIXES = {".tif", ".tiff"}
 #: Record that names the pixels behind one image's derived files.
@@ -114,6 +114,8 @@ class ProjectItem:
     nikon_note: Optional[str] = None
     #: Nikon's slide tables for a slide scan (2026-11-13)
     slide: Optional[SlideCapture] = None
+    #: A black and white negative that ends in the Grayscale mix (2026-11-17)
+    monochrome: bool = False
 
 
 def scanned_command(bundle) -> Optional[list]:
@@ -290,6 +292,7 @@ class Project:
                     super_fine,
                     slide_note(slide) if slide is not None else nikon_note(manifest),
                     slide,
+                    slide is None and nikon_monochrome(manifest),
                 )
                 items.append(item)
             except Exception as error:

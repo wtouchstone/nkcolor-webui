@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Mapping, Optional, Tuple
 
 from nkcolor.nikon.pipeline import (
+    MONOCHROME_NEGATIVE,
     capture_pipeline,
     has_complete_nikon_evidence,
     supports_scanner_model,
@@ -64,6 +65,16 @@ def nikon_note(manifest: object) -> Optional[str]:
         f"The {pipeline.name} reconstruction follows Nikon's code. It has not "
         "been compared with Nikon Scan output."
     )
+
+
+def nikon_monochrome(manifest: object) -> bool:
+    """Whether the exact Nikon pipeline renders this capture as a black and
+    white negative, which ends in Nikon Scan's Grayscale mix (2026-11-17)."""
+    data = dict(manifest) if isinstance(manifest, Mapping) else {}
+    if not has_complete_nikon_evidence(data):
+        return False
+    pipeline = capture_pipeline(data)
+    return pipeline is not None and pipeline.film == MONOCHROME_NEGATIVE
 
 
 def slide_note(slide) -> str:

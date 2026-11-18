@@ -14,7 +14,7 @@ import pytest
 
 from browser_harness import CHROME, running_blank_browser
 
-from nkcolor_webui.nikon_evidence import GENERIC_METER_WARNING, nikon_evidence, nikon_note
+from nkcolor_webui.nikon_evidence import GENERIC_METER_WARNING, nikon_evidence, nikon_monochrome, nikon_note
 
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "nkcolor_webui" / "static"
@@ -56,6 +56,18 @@ def test_a_pipeline_without_nikon_scan_output_is_marked_not_validated():
     assert nikon_evidence(mono) == (True, None)
     assert "LS-50/LS-5000 black and white negative" in nikon_note(mono)
     assert "not been compared with Nikon Scan output" in nikon_note(mono)
+
+
+def test_only_an_exact_black_and_white_capture_is_monochrome():
+    """User report, 2026-11-17: "these should be monochrome". The flag tells
+    the browser to leave the frame to the server's Grayscale mix."""
+    mono = {"scanner": {"model": "LS-50 ED"}, "meter": {"method": "nikon-monochrome-negative"}}
+    colour = {"scanner": {"model": "LS-50 ED"}, "meter": {"method": "nikon-negative"}}
+    generic = {"scanner": {"model": "LS-50 ED"}, "meter": {"method": "average"}}
+    assert nikon_monochrome(mono) is True
+    assert nikon_monochrome(colour) is False
+    assert nikon_monochrome(generic) is False
+    assert nikon_monochrome(None) is False
 
 
 def test_the_browser_never_marks_a_complete_capture(browser):

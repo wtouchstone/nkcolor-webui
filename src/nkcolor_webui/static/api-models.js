@@ -222,7 +222,7 @@
     return adaptScanFrameRequest(value);
   }
 
-  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'nikon_note', 'infrared_available', 'super_fine', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
+  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'nikon_note', 'infrared_available', 'super_fine', 'monochrome', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
 
   function adaptProjectItem(value) {
     const source = record(value, 'project item');
@@ -255,6 +255,8 @@
       infrared_available: boolean(source.infrared_available, false, 'project item.infrared_available'),
       // Sent only for a scan known to be Super Fine, as by the server (2026-11-06)
       ...(boolean(source.super_fine, false, 'project item.super_fine') ? {super_fine: true} : {}),
+      // Sent only for a black and white negative, as by the server (2026-11-17)
+      ...(boolean(source.monochrome, false, 'project item.monochrome') ? {monochrome: true} : {}),
       warning: nullableString(source.warning, 'project item.warning'),
       // Sent only when the render worked around a problem (2026-11-07)
       ...(nullableString(source.render_warning, 'project item.render_warning')

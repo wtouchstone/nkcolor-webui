@@ -162,7 +162,7 @@ from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
 from .services.export_service import ExportService, write_export_image
 from .models.scan import DEFAULT_SCAN_QUARTER_TURNS
-from .nikon_evidence import nikon_note, slide_note
+from .nikon_evidence import nikon_monochrome, nikon_note, slide_note
 from nkcolor.nikon.slides import capture_slide
 from .services.project_service import ProjectService, StaleProjectError
 from .services.scan_service import (
@@ -1244,7 +1244,10 @@ class EditorPreviewCache:
             image = self.editor.apply_cms_stage(image, settings)
             metadata = dict(metadata)
             elapsed = (time.perf_counter() - started) * 1000.0
-            metadata["cms"] = settings.cms
+            # A capture without Nikon CMS renders with CMS off (2026-11-17)
+            metadata["cms"] = settings.cms and bool(
+                getattr(self.editor, "cms_supported", False)
+            )
             metadata["render_ms"] += elapsed
             result = (image, metadata)
             return _CachedStageValue(result, _stage_value_size(result))
@@ -2090,10 +2093,12 @@ class State:
             pass
         nikon_available, warning = nikon_evidence(manifest)
         note = nikon_note(manifest)
+        monochrome = nikon_monochrome(manifest)
         # A slide scan renders with Nikon's slide tables (2026-11-13)
         slide = capture_slide(manifest)
         if slide is not None:
             nikon_available, warning, note = False, None, slide_note(slide)
+            monochrome = False
         infrared_available = manifest.get("scan", {}).get("infrared_channel") == 3
         if frame is None and manifest:
             try:
@@ -2136,6 +2141,7 @@ class State:
                 "thumbnail": thumbnail,
                 "process": "positive" if slide is not None else "negative",
                 "slide": slide,
+                "monochrome": monochrome,
                 "nikon_available": nikon_available,
                 "nikon_note": note,
                 "infrared_available": infrared_available,
@@ -2546,6 +2552,7 @@ class State:
             # A slide has Nikon's slide tables, not the negative pipeline
             "nikon_available": item.capture is not None and item.warning is None and item.slide is None,
             "slide": item.slide,
+            "monochrome": item.monochrome,
             "nikon_note": item.nikon_note,
             "infrared_available": item.infrared_available,
             "super_fine": item.super_fine,
@@ -5223,8 +5230,7 @@ class State:
             editor.light_source(source, settings), model, cms=False
         )
         settings.enhancement.require_implemented()
-        if settings.cms:
-            rendered = editor.nikon_renderer.apply_cms(rendered)
+        rendered = editor.apply_cms_stage(rendered, settings)
         rgb = rgb16_to_rgb8(rendered)
         rgba = np.empty((*rgb.shape[:2], 4), dtype=np.uint8)
         rgba[..., :3] = rgb
