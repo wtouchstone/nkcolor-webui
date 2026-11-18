@@ -13,6 +13,7 @@ from nkcolor.nikon.pipeline import (
     MONOCHROME_NEGATIVE,
     capture_pipeline,
     has_complete_nikon_evidence,
+    meter_passes_complete,
     supports_scanner_model,
 )
 
@@ -20,6 +21,13 @@ from nkcolor.nikon.pipeline import (
 GENERIC_METER_WARNING = (
     "This capture used the generic meter. Exact Nikon reconstruction needs a "
     "Nikon negative meter or a captured Nikon builder record."
+)
+
+
+# The wording waits for the user's approval (2026-11-18).
+INCOMPLETE_METER_WARNING = (
+    "The meter scan of this frame ended early, so exact Nikon reconstruction "
+    "cannot run. This image uses pixels-only emulation. Scan the frame again."
 )
 
 
@@ -45,6 +53,8 @@ def nikon_evidence(manifest: object) -> Tuple[bool, Optional[str]]:
     if has_complete_nikon_evidence(data):
         return True, None
     if supports_scanner_model(scanner_model):
+        if not meter_passes_complete(data):
+            return False, INCOMPLETE_METER_WARNING
         return False, GENERIC_METER_WARNING
     return False, exact_nikon_warning(scanner_model)
 

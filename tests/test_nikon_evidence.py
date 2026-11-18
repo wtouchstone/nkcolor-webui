@@ -14,7 +14,13 @@ import pytest
 
 from browser_harness import CHROME, running_blank_browser
 
-from nkcolor_webui.nikon_evidence import GENERIC_METER_WARNING, nikon_evidence, nikon_monochrome, nikon_note
+from nkcolor_webui.nikon_evidence import (
+    GENERIC_METER_WARNING,
+    INCOMPLETE_METER_WARNING,
+    nikon_evidence,
+    nikon_monochrome,
+    nikon_note,
+)
 
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "nkcolor_webui" / "static"
@@ -56,6 +62,21 @@ def test_a_pipeline_without_nikon_scan_output_is_marked_not_validated():
     assert nikon_evidence(mono) == (True, None)
     assert "LS-50/LS-5000 black and white negative" in nikon_note(mono)
     assert "not been compared with Nikon Scan output" in nikon_note(mono)
+
+
+def test_a_capture_with_a_short_meter_pass_has_no_exact_nikon_path():
+    """User report, 2026-11-18: a meter pass cut to 140 of 558 lines made
+    the frame fail with "native meter percentiles failed with status 2"."""
+    def manifest(complete):
+        return {
+            "scanner": {"model": "LS-8000 ED"},
+            "meter": {"method": "nikon-negative", "passes": [
+                {"number": 1, "complete": True}, {"number": 2, "complete": complete},
+            ]},
+        }
+
+    assert nikon_evidence(manifest(True)) == (True, None)
+    assert nikon_evidence(manifest(False)) == (False, INCOMPLETE_METER_WARNING)
 
 
 def test_only_an_exact_black_and_white_capture_is_monochrome():

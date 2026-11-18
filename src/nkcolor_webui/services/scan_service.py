@@ -65,6 +65,11 @@ from nkcolor_webui.work_queue import PriorityWorkQueue, WorkContext, WorkPriorit
 #: How long the film status poll reuses one scanner list.
 DEVICE_LIST_SECONDS = 3.0
 _ACTIVE_JOB_STATES = frozenset(("queued", "starting", "scanning", "processing", "cancelling"))
+# Shown when a page asks for the unit's capabilities during a scan before any
+# were read. The wording waits for the user's approval (2026-11-18).
+SCANNER_BUSY_MESSAGE = (
+    "The scanner is busy with a scan. Its settings load when the scan ends."
+)
 DEFAULT_SCAN_QUARTER_TURNS = 3
 FRAME_PLACEMENT_FILE = "nkcolor-frame-placement.json"
 #: nkscan writes its first line before it opens the scanner. A process that
@@ -354,6 +359,8 @@ class ScanService:
         self._preview_roots: Set[Path] = set()
         self._preview_ids: Dict[int, str] = {}
         self._scan_ids: Dict[int, str] = {}
+        # The capabilities each device reported, read while the unit was free
+        self._capabilities: Dict[str, Dict[str, object]] = {}
         self._ephemera_generation = 0
 
         self._strip_lock = threading.Lock()
@@ -438,7 +445,28 @@ class ScanService:
         return self._cli.version()
 
     def capabilities(self, location: str = "") -> Dict[str, object]:
-        return copy.deepcopy(self._direct.capabilities(str(location)))
+        """The unit's capabilities, read once and kept for each device.
+
+        While a scan runs, nkscan holds the unit. A second session sends
+        commands into nkscan's sequence and cuts its pass short (user report,
+        2026-11-18: a browser that opened during a scan cut a meter pass to
+        140 of 558 lines). So a busy unit answers from the kept copy.
+        """
+        device = str(location)
+        with self._state_lock:
+            busy = self._operation_count > 0
+            known = self._capabilities.get(device)
+        if busy or str(self.job_status(include_log=False).get("state", "idle")) in _ACTIVE_JOB_STATES:
+            if known is not None:
+                return copy.deepcopy(known)
+            raise RuntimeError(SCANNER_BUSY_MESSAGE)
+        caps = self._direct.capabilities(device)
+        with self._state_lock:
+            self._capabilities[device] = copy.deepcopy(caps)
+            model = str(caps.get("product") or caps.get("model") or "")
+            if model:
+                self._scanner_models[device] = model
+        return copy.deepcopy(caps)
 
     def scanner_options(self, value: Mapping[str, object]) -> Dict[str, object]:
         options = copy.deepcopy(dict(value))
@@ -456,7 +484,7 @@ class ScanService:
             # sequence. The unit cannot change while the job runs.
             options["scanner_model"] = known
             return options
-        caps = self._direct.capabilities(device)
+        caps = self.capabilities(device)
         model = str(caps.get("product") or caps.get("model") or "")
         with self._state_lock:
             self._scanner_models[device] = model

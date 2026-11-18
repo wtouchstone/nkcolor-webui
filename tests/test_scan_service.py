@@ -1289,3 +1289,35 @@ def test_forget_capture_drops_frame_links_and_tells_the_job():
     assert service.preview_capture_id(1) is None
     assert service.scan_capture_id(2) == "kept"
     assert forgotten == [("gone", "frame.tiff")]
+
+
+def test_capabilities_never_open_the_unit_while_a_scan_runs():
+    """User report, 2026-11-18: a browser that opened during a scan asked for
+    the capabilities; the second session cut nkscan's meter pass short."""
+    from nkcolor_webui.services.scan_service import SCANNER_BUSY_MESSAGE
+
+    class _CountingDirect(_Direct):
+        def __init__(self):
+            super().__init__()
+            self.capability_calls = 0
+
+        def capabilities(self, location):
+            self.capability_calls += 1
+            return {"product": "LS-8000 ED", "location": location}
+
+    direct = _CountingDirect()
+    job = _Job()
+    service = _service(job=job, direct=direct)
+    assert service.capabilities("usb:1")["product"] == "LS-8000 ED"
+    assert direct.capability_calls == 1
+
+    job.value = {"state": "scanning", "log": [], "items": []}
+    assert service.capabilities("usb:1")["product"] == "LS-8000 ED"
+    assert direct.capability_calls == 1
+    with pytest.raises(RuntimeError, match=SCANNER_BUSY_MESSAGE):
+        service.capabilities("usb:2")
+    assert direct.capability_calls == 1
+
+    job.value = {"state": "complete", "log": [], "items": []}
+    service.capabilities("usb:1")
+    assert direct.capability_calls == 2
