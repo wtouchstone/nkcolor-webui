@@ -4,8 +4,10 @@
   // The Pre-calibration roll analysis (user direction, 2026-10-29) and Auto
   // neutralize, in one place (user direction, 2026-11-03: "everything auto
   // neutralization in one spot ... check boxes for what goes into the
-  // algo"). The check boxes pick the inputs: the roll's daylight frames, its
-  // tungsten frames, and its test chart greys. When a checked roll input
+  // algo"). The check boxes pick the inputs: the roll's frames by light
+  // (daylight, tungsten, flash, overcast; 2026-11-18) and its test chart
+  // greys. A frame set to "exclude" never goes in. A frame with test chart
+  // marks shows a flag on its card. When a checked roll input
   // needs an analysis the roll has not had, the button analyzes it first and
   // says so. The analysis detects each frame's light; each frame card shows
   // that light and lets the user override it. Every checked input goes into
@@ -17,7 +19,9 @@
   // charts are marked by hand.
   const STATES = ['idle', 'queued', 'running', 'failed'];
   const TASKS = ['', 'collect', 'neutralize'];
-  const LIGHTS = ['daylight', 'tungsten'];
+  // Each card cycles through these (user direction, 2026-11-18)
+  const LIGHTS = ['daylight', 'tungsten', 'flash', 'overcast', 'exclude'];
+  const FRAME_INPUTS = Object.freeze(['daylight', 'tungsten', 'flash', 'overcast']);
   const CHANNELS = Object.freeze(['red', 'green', 'blue']);
   const SOURCES = Object.freeze(['charts', 'roll']);
   const COPY = Object.freeze({
@@ -30,20 +34,32 @@
     neutralizing: 'Neutralizing…',
     daylight: 'Daylight frames',
     tungsten: 'Tungsten frames',
+    flash: 'Flash frames',
+    overcast: 'Overcast frames',
     charts: 'Test chart greys',
+    chartFlag: 'Test chart',
     counted: (label, count) => `${label} (${count})`,
     chooseInput: 'Check at least one input.',
     noFrames: light => `No ${light} frames on this roll.`,
     chartNeedsGreys: 'Mark at least 2 grey patches.',
   });
-  const INPUTS = Object.freeze(['daylight', 'tungsten', 'charts']);
+  const INPUTS = Object.freeze([...FRAME_INPUTS, 'charts']);
   const INPUT_STORAGE_KEY = 'nkcolor-neutralize-inputs';
-  const LIGHT_TITLES = Object.freeze({
-    'tungsten:detected': 'Detected tungsten light. Click to mark as daylight.',
-    'daylight:detected': 'Detected daylight. Click to mark as tungsten.',
-    'tungsten:marked': 'Marked as tungsten light. Click to mark as daylight.',
-    'daylight:marked': 'Marked as daylight. Click to mark as tungsten.',
+  const LIGHT_NAMES = Object.freeze({
+    daylight: 'daylight', tungsten: 'tungsten light', flash: 'flash', overcast: 'overcast',
+    exclude: 'excluded from Neutralize',
   });
+  const LIGHT_GLYPHS = Object.freeze({
+    daylight: 'daylight', tungsten: 'tungstenLight', flash: 'flash', overcast: 'overcast', exclude: 'removeCircle',
+  });
+  const nextLight = light => LIGHTS[(LIGHTS.indexOf(light) + 1) % LIGHTS.length];
+  /** The hover text of a light badge: the light, and what a click picks. */
+  function lightTitle(light, marked) {
+    const next = nextLight(light);
+    const now = light === 'exclude' ? 'Excluded from Neutralize'
+      : `${marked ? 'Marked as' : 'Detected'} ${LIGHT_NAMES[light]}`;
+    return `${now}. Click to ${next === 'exclude' ? 'exclude from Neutralize' : `mark as ${LIGHT_NAMES[next]}`}.`;
+  }
   const noAction = () => {};
 
   function requireElement(value, name) {
@@ -122,15 +138,20 @@
     };
   }
 
-  /** The card badge for one frame's light: glyph name, state, and hover text. */
-  function lightBadge(frame) {
-    if (!frame) return null;
+  /** The card badges for one frame: its light (glyph name, state, hover
+   * text), or null before an analysis, and ``chart`` when it has test
+   * chart marks. Null when there is neither. */
+  function lightBadge(frame, chart = false) {
+    if (!frame && !chart) return null;
+    if (!frame) return {light: '', glyph: '', marked: false, title: '', chart: true, chartTitle: COPY.chartFlag};
     const marked = frame.light !== frame.detected;
     return {
       light: frame.light,
-      glyph: frame.light === 'tungsten' ? 'tungstenLight' : 'daylight',
+      glyph: LIGHT_GLYPHS[frame.light],
       marked,
-      title: LIGHT_TITLES[`${frame.light}:${marked ? 'marked' : 'detected'}`],
+      title: lightTitle(frame.light, marked),
+      chart: Boolean(chart),
+      chartTitle: COPY.chartFlag,
     };
   }
 
@@ -172,7 +193,6 @@
         onRollConversionChanged: typeof services.onRollConversionChanged === 'function'
           ? services.onRollConversionChanged : noAction,
         onIdentifyChanged: typeof services.onIdentifyChanged === 'function' ? services.onIdentifyChanged : noAction,
-        onTestChartsChanged: typeof services.onTestChartsChanged === 'function' ? services.onTestChartsChanged : noAction,
         applyCurves: requireFunction(services.applyCurves, 'applyCurves'),
         // Which stretch of each density curve each input decides, or null
         onSourcesChanged: typeof services.onSourcesChanged === 'function' ? services.onSourcesChanged : noAction,
@@ -233,7 +253,7 @@
     }
 
     _counts() {
-      const counts = {daylight: 0, tungsten: 0};
+      const counts = Object.fromEntries(LIGHTS.map(light => [light, 0]));
       for (const frame of this.value.frames.values()) counts[frame.light] += 1;
       return counts;
     }
@@ -242,7 +262,7 @@
     _inputStates() {
       const counts = this._counts();
       const states = {};
-      for (const name of ['daylight', 'tungsten']) {
+      for (const name of FRAME_INPUTS) {
         const none = this.value.analyzed && counts[name] === 0;
         states[name] = {usable: !none, why: none ? COPY.noFrames(name) : '',
           label: this.value.analyzed ? COPY.counted(COPY[name], counts[name]) : COPY[name]};
@@ -264,7 +284,7 @@
         host.title = states[name].why;
       }
       const chosen = INPUTS.filter(name => checked[name] && states[name].usable);
-      const rollChosen = chosen.includes('daylight') || chosen.includes('tungsten');
+      const rollChosen = chosen.some(name => FRAME_INPUTS.includes(name));
       const analyzeFirst = rollChosen && !this.value.analyzed;
       this.neutralizeButton.disabled = !this.value.available || this.value.image_count < 1 || busy || !chosen.length;
       this.neutralizeButton.textContent = busy
@@ -290,6 +310,7 @@
     _apply(value, requestVersion = this.requestVersion) {
       if (this.disposed || requestVersion !== this.requestVersion) return false;
       const before = this.value.frames;
+      const beforeCharts = [...this.value.testCharts.keys()].sort().join('\0');
       const wasBusy = this._busy();
       this.value = normalizedStatus(value);
       this._draw();
@@ -301,8 +322,8 @@
           this.services.applyCurves(this.value.result.curves);
         }
       }
-      if (!framesEqual(before, this.value.frames)) this.services.onFramesChanged();
-      this.services.onTestChartsChanged();
+      const charts = [...this.value.testCharts.keys()].sort().join('\0');
+      if (!framesEqual(before, this.value.frames) || charts !== beforeCharts) this.services.onFramesChanged();
       // An analysis run measures the roll film base first (2026-11-04), so
       // the end of a run can change every Nikon render.
       if (wasBusy && !this._busy()) this.services.onRollConversionChanged();
@@ -403,16 +424,17 @@
       return this._run(this.neutralizeButton, () => this.services.requestNeutralize(inputs), true);
     }
 
-    /** The light badge for one image, or null when it has no analysis. */
+    /** The card badges for one image, or null when it has neither an analysis nor a chart. */
     frameLight(captureId) {
-      return lightBadge(this.value.frames.get(String(captureId)));
+      const key = String(captureId);
+      return lightBadge(this.value.frames.get(key), this.value.testCharts.has(key));
     }
 
-    /** Switch one image between daylight and tungsten. */
+    /** Move one image to the next light: daylight, tungsten, flash, overcast, exclude. */
     toggleFrameLight(captureId) {
       // The frame's light decides its light shift (2026-11-05), so the roll
       // conversion may change: the roll status says when.
-      return this._toggle(captureId, frame => ({light: frame.light === 'tungsten' ? 'daylight' : 'tungsten'}),
+      return this._toggle(captureId, frame => ({light: nextLight(frame.light)}),
         async (key, change) => {
           const value = await this.services.requestLight(key, change.light);
           this.services.onRollConversionChanged();
@@ -453,6 +475,6 @@
   }
 
   root.NkcolorRollAnalysisFeature = Object.freeze({
-    RollAnalysisFeature, normalizedStatus, lightBadge, COPY, LIGHT_TITLES, INPUT_STORAGE_KEY,
+    RollAnalysisFeature, normalizedStatus, lightBadge, lightTitle, COPY, LIGHTS, INPUT_STORAGE_KEY,
   });
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -607,7 +607,7 @@ bandingFeature=new BandingFeature({
   },
 });
 rollNegativeFeature=new RollNegativeFeature({
-  elements:{status:$('rollNegativeStatus'),filmType:$('rollFilmType'),ecn2Development:$('rollEcn2Development'),ecn2DevelopmentHost:$('rollEcn2DevelopmentHost'),filmBalance:$('rollFilmBalance'),chartLight:$('rollChartLight'),chartLightHost:$('rollChartLightHost')},
+  elements:{status:$('rollNegativeStatus'),filmType:$('rollFilmType'),ecn2Development:$('rollEcn2Development'),ecn2DevelopmentHost:$('rollEcn2DevelopmentHost'),filmBalance:$('rollFilmBalance')},
   services:{
     requestStatus:()=>api('/api/precalibration/roll-negative'),
     requestFilm:film=>api('/api/precalibration/roll-film',apiModels.serializeRollFilmRequest(film)),
@@ -624,7 +624,7 @@ rollNegativeFeature=new RollNegativeFeature({
   },
 });
 rollAnalysisFeature=new RollAnalysisFeature({
-  elements:{identify:$('identifyTestCharts'),neutralize:$('autoNeutralize'),neutralizeHost:$('autoNeutralizeHost'),inputs:{daylight:{box:$('neutralizeDaylight'),label:$('neutralizeDaylightLabel'),host:$('neutralizeDaylightHost')},tungsten:{box:$('neutralizeTungsten'),label:$('neutralizeTungstenLabel'),host:$('neutralizeTungstenHost')},charts:{box:$('neutralizeCharts'),label:$('neutralizeChartsLabel'),host:$('neutralizeChartsHost')}},status:$('rollAnalysisStatus')},
+  elements:{identify:$('identifyTestCharts'),neutralize:$('autoNeutralize'),neutralizeHost:$('autoNeutralizeHost'),inputs:{daylight:{box:$('neutralizeDaylight'),label:$('neutralizeDaylightLabel'),host:$('neutralizeDaylightHost')},tungsten:{box:$('neutralizeTungsten'),label:$('neutralizeTungstenLabel'),host:$('neutralizeTungstenHost')},flash:{box:$('neutralizeFlash'),label:$('neutralizeFlashLabel'),host:$('neutralizeFlashHost')},overcast:{box:$('neutralizeOvercast'),label:$('neutralizeOvercastLabel'),host:$('neutralizeOvercastHost')},charts:{box:$('neutralizeCharts'),label:$('neutralizeChartsLabel'),host:$('neutralizeChartsHost')}},status:$('rollAnalysisStatus')},
   services:{
     requestStatus:()=>api('/api/precalibration/roll-analysis'),
     requestNeutralize:inputs=>api('/api/precalibration/roll-analysis/neutralize',apiModels.serializeNeutralizeRequest(inputs)),
@@ -635,7 +635,6 @@ rollAnalysisFeature=new RollAnalysisFeature({
     applyCurves:curves=>precalibrationFeature.applyDensityCurves(curves),
     onSourcesChanged:sources=>precalibrationFeature.setDensitySources(sources),
     onFramesChanged:()=>{frameLists?.render({sections:['precalibration','edit'],force:true})},
-    onTestChartsChanged:()=>{rollNegativeFeature?.setChartsUsable(rollAnalysisFeature?.chartsUsable(),globalThis.NkcolorRollAnalysisFeature.COPY.chartNeedsGreys)},
     onError:error=>{setRenderStatus(error.message)},
   },
 });

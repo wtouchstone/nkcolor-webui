@@ -70,11 +70,12 @@
           <label>Film type<select id="rollFilmType"><option value="c41">Color negative (C-41)</option><option value="ecn2">ECN-2 film</option></select></label>
           <label id="rollEcn2DevelopmentHost" class="toggle"><input id="rollEcn2Development" type="checkbox"><span>Developed in ECN-2</span></label>
           <label>Film balanced for<select id="rollFilmBalance"><option value="daylight">Daylight</option><option value="tungsten">Tungsten</option></select></label>
-          <label id="rollChartLightHost">Test charts shot in<select id="rollChartLight" disabled><option value="tungsten">Tungsten</option><option value="sunlight">Sunlight</option><option value="flash">Flash</option><option value="overcast">Overcast</option></select></label>
           <p id="rollNegativeStatus" class="field-help">Open a roll to measure its film base.</p>
           <fieldset id="neutralizeInputs" class="neutralize-inputs"><legend>Neutralize from</legend>
             <label id="neutralizeDaylightHost" class="toggle"><input id="neutralizeDaylight" type="checkbox" checked><span id="neutralizeDaylightLabel">Daylight frames</span></label>
             <label id="neutralizeTungstenHost" class="toggle"><input id="neutralizeTungsten" type="checkbox"><span id="neutralizeTungstenLabel">Tungsten frames</span></label>
+            <label id="neutralizeFlashHost" class="toggle"><input id="neutralizeFlash" type="checkbox" checked><span id="neutralizeFlashLabel">Flash frames</span></label>
+            <label id="neutralizeOvercastHost" class="toggle"><input id="neutralizeOvercast" type="checkbox" checked><span id="neutralizeOvercastLabel">Overcast frames</span></label>
             <label id="neutralizeChartsHost" class="toggle"><input id="neutralizeCharts" type="checkbox" checked><span id="neutralizeChartsLabel">Test chart greys</span></label>
           </fieldset>
           <div class="row"><span id="autoNeutralizeHost" class="disabled-help"><button id="autoNeutralize" type="button" disabled>Neutralize</button></span><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>

@@ -493,7 +493,7 @@ def test_identify_mode_and_marked_greys_reach_the_neutralize_inputs(page):
         "(async()=>{" + json.loads(setup) +
         "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:false,frames:[],result:null,message:'Not analyzed.',"
         "test_charts:[],chart_greys:0};const modes=[];"
-        "inputs.daylight.box.checked=false;"
+        "inputs.daylight.box.checked=false;inputs.flash.box.checked=false;inputs.overcast.box.checked=false;"
         "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({elements:{identify,neutralize,neutralizeHost:host,status,chart,lines,inputs},"
         "services:{requestStatus:async()=>saved,requestNeutralize:async()=>saved,storage,"
         "requestLight:async()=>saved,applyCurves:()=>{},"
@@ -560,14 +560,16 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
         return {"curves": {}}
 
     monkeypatch.setattr(analysis, "neutralize", neutralize)
+    # The chart is on frame 0: only a list holding frame 0 has its greys
+    has_chart = lambda eligible: str(paths[0]) in {str(p) for p in eligible}
     charts = SimpleNamespace(
-        grey_count=lambda eligible: 6,
-        status=lambda eligible: [{"path": str(paths[0]), "patches": [{"kind": "grey"}] * 6}],
-        grey_densities=lambda eligible, **kw: calls.append(("measure", kw["open_editor"].__name__)) or {"densities": []},
+        grey_count=lambda eligible: 6 if has_chart(eligible) else 0,
+        status=lambda eligible: [{"path": str(paths[0]), "patches": [{"kind": "grey"}] * 6}] if has_chart(eligible) else [],
+        grey_densities=lambda eligible, **kw: calls.append(
+            ("measure", kw["open_editor"].__name__, [str(p) for p in eligible])) or {"densities": []},
     )
     negative = SimpleNamespace(base=lambda: np.zeros(3), status=lambda **kw: {"state": "ready"},
-                               film=lambda: {"type": "c41", "ecn2_development": True,
-                                             "balance": "daylight", "chart_light": "flash"})
+                               film=lambda: {"type": "c41", "ecn2_development": True, "balance": "daylight"})
     state = object.__new__(State)
     state.__dict__.update(
         chart_mark_service=charts, roll_analysis_service=analysis, roll_negative_service=negative,
@@ -580,13 +582,13 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
     monkeypatch.setattr(state, "_roll_analysis_capture_ids",
                         lambda: {str(p): f"id{i}" for i, p in enumerate(paths)}, raising=False)
     monkeypatch.setattr(state, "_roll_analysis_editor", lambda path: None, raising=False)
-    monkeypatch.setattr(state, "_converted_roll_editor", lambda path: None, raising=False)
+    def _converted_roll_editor(path):
+        return None
+
+    monkeypatch.setattr(state, "_converted_roll_editor", _converted_roll_editor, raising=False)
     state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
     monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: calls.append("rebuild"), raising=False)
     return state, calls
-
-
-FLASH = (-0.026, 0.0, 0.045)
 
 
 def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path, monkeypatch):
@@ -596,9 +598,9 @@ def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path
     status = state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     # One task: the analysis runs, then the fit, with the state running throughout
     assert calls[0] == ("collect", "running")
-    assert ("fit", "neutralize", True, 2, True, FLASH) in calls
-    # The chart greys are read without the chart frame's own light (2026-11-18)
-    assert ("measure", "_chart_roll_editor") in calls
+    # The chart greys are read in their frame's own light, aimed at the plain line (2026-11-18)
+    assert ("fit", "neutralize", True, 2, True, None) in calls
+    assert ("measure", "_converted_roll_editor", [str(p) for p in state._roll_analysis_paths()]) in calls
     assert state.work_queue.labels == ["Analyze roll, then neutralize"]
     assert status["analyzed"] is True and status["state"] == "idle" and status["from_charts"] is False
     assert status["result"]["source"] == "test charts and roll frames"
@@ -606,34 +608,27 @@ def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path
     assert "rebuild" not in calls
 
 
-def test_chart_greys_are_read_without_the_frames_light(tmp_path, monkeypatch):
-    """Gold 200 Lakehouse roll (2026-11-18): the chart frame was detected as
-    tungsten, so its greys got the tungsten change on top of the charts'
-    flash light, and the one curve turned the daylight frames very yellow.
-    The chart editor keeps the film process correction and drops the
-    frame's light."""
-    from types import SimpleNamespace
-    from nkcolor_webui.app import State
-
-    seen = []
-    editor = SimpleNamespace(set_roll_conversion=lambda conversion: seen.append(("set", conversion)))
-    state = object.__new__(State)
-    state.__dict__.update(
-        roll_negative_service=SimpleNamespace(
-            conversion=lambda light, slopes: seen.append(("conversion", light, slopes)) or "conv"),
-        roll_analysis_service=SimpleNamespace(
-            slope_factors=lambda: (1.0, 1.0, 1.4), frame_light=lambda path: "tungsten"),
-    )
-    monkeypatch.setattr(state, "_roll_analysis_editor", lambda path: editor, raising=False)
-    assert State._chart_roll_editor(state, tmp_path / "chart.tiff") is editor
-    assert seen == [("conversion", None, (1.0, 1.0, 1.4)), ("set", "conv")]
+def test_chart_greys_are_read_in_their_frames_light_and_an_excluded_chart_is_skipped(tmp_path, monkeypatch):
+    """User direction (2026-11-18): each chart frame's own card light, no
+    "Test charts shot in". The greys are read with the frame's conversion,
+    which undoes its light, so their goal is the plain grey line (no
+    light). A chart frame set to "exclude" stays out of Neutralize."""
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
+    paths = state._roll_analysis_paths()
+    state.queue_roll_neutralize(daylight=False, tungsten=False, charts=True)
+    assert ("measure", "_converted_roll_editor", [str(p) for p in paths]) in calls
+    assert ("fit", "neutralize", True, 0, True, None) in calls
+    assert state.roll_analysis_service.set_light(paths[0], "exclude")
+    with pytest.raises(ValueError, match="at least two grey patches"):
+        state.queue_roll_neutralize(daylight=False, tungsten=False, charts=True)
+    assert state.roll_analysis_status()["chart_greys"] == 0
 
 
 def test_the_chain_skips_a_current_analysis(tmp_path, monkeypatch):
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
     state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
-    assert ("fit", "neutralize", True, 2, True, FLASH) in calls
+    assert ("fit", "neutralize", True, 2, True, None) in calls
     assert state.work_queue.labels == ["Auto neutralize roll"]
 
 
@@ -644,9 +639,10 @@ def test_charts_alone_need_no_analysis_and_meet_the_film_base(tmp_path, monkeypa
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
     status = state.queue_roll_neutralize(daylight=False, tungsten=False, charts=True)
     assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
-    assert ("fit", "neutralize", False, 0, True, FLASH) in calls
+    assert ("fit", "neutralize", False, 0, True, None) in calls
     assert state.work_queue.labels == ["Auto neutralize roll"]
-    assert status["result"]["inputs"] == {"daylight": False, "tungsten": False, "charts": True}
+    assert status["result"]["inputs"] == {"daylight": False, "tungsten": False, "flash": False, "overcast": False,
+                                          "charts": True}
     assert status["result"]["source"] == "test charts"
 
 
@@ -663,7 +659,8 @@ def test_roll_frames_alone_analyze_first_then_fit_the_curves(tmp_path, monkeypat
     status = state.queue_roll_neutralize(daylight=True, tungsten=False, charts=False)
     assert calls[0] == ("collect", "running") and seen == [(2, "neutralize")]
     assert state.work_queue.labels == ["Analyze roll, then neutralize"]
-    assert status["result"]["inputs"] == {"daylight": True, "tungsten": False, "charts": False}
+    assert status["result"]["inputs"] == {"daylight": True, "tungsten": False, "flash": False, "overcast": False,
+                                          "charts": False}
     with pytest.raises(ValueError, match="No tungsten images"):
         state.queue_roll_neutralize(daylight=False, tungsten=True, charts=False)
     with pytest.raises(ValueError, match="select what to neutralize from"):

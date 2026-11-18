@@ -148,15 +148,19 @@
     }
 
     /**
-     * The roll analysis badge in the caption bar: the frame's detected or
-     * chosen light. It is a toggle.
+     * The roll analysis badges in the caption bar: a flag when the frame has
+     * test chart marks, and the frame's detected or chosen light, a toggle
+     * through the five lights (user direction, 2026-11-18).
      */
     _createLightToggle() {
       this._badges = document.createElement('div');
       this._badges.className = 'frame-badges';
       this._badges.hidden = true;
+      this._chart = document.createElement('span');
+      this._chart.className = 'frame-badge frame-chart';
+      this._chart.hidden = true;
       this._light = this._badgeButton('frame-light', 'toggle-light', 'light');
-      this._badges.append(this._light);
+      this._badges.append(this._chart, this._light);
       this.element.append(this._badges);
     }
 
@@ -187,7 +191,8 @@
       const {light} = item;
       this._badges.hidden = !light;
       this.element.classList.toggle('has-light', Boolean(light));
-      this._updateBadge(this._light, light, {light: light?.light});
+      this._updateBadge(this._light, light?.glyph ? light : null, {light: light?.light});
+      this._updateBadge(this._chart, light?.chart ? {glyph: 'testChart', title: light.chartTitle} : null, {});
     }
 
     _createEditSelector() {

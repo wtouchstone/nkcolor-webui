@@ -41,6 +41,11 @@ input.slider-value:focus{outline:0;border-color:var(--gold);background:#252525}.
 
 .frame-light[data-light=tungsten]{color:#f29a2e}
 .frame-light[data-light=daylight]{color:#e2e2e2}
+.frame-light[data-light=flash]{color:#f4e36a}
+.frame-light[data-light=overcast]{color:#9fb7d6}
+.frame-light[data-light=exclude]{color:#ed6666}
+.frame-chart{color:#67d391;cursor:default}
+.frame-chart:hover{background:transparent}
 .disabled-help{display:inline-block}
 .disabled-help button:disabled{pointer-events:none}
 .frame-badges{position:absolute;right:5px;bottom:4px;display:flex;gap:2px}

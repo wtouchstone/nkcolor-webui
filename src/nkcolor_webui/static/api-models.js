@@ -548,7 +548,9 @@
   function serializeRollFrameLightRequest(value) {
     const source = record(value, 'roll frame light request');
     const light = String(source.light || '');
-    if (!['daylight', 'tungsten'].includes(light)) throw new RangeError('roll frame light must be daylight or tungsten');
+    if (!['daylight', 'tungsten', 'flash', 'overcast', 'exclude'].includes(light)) {
+      throw new RangeError('roll frame light must be daylight, tungsten, flash, overcast or exclude');
+    }
     const captureId = String(source.capture_id ?? '');
     if (!captureId) throw new RangeError('roll frame light request needs capture_id');
     return {capture_id: captureId, light};
@@ -560,17 +562,13 @@
     if (!['c41', 'ecn2'].includes(type)) throw new RangeError('film type must be c41 or ecn2');
     const balance = String(source.balance || '');
     if (!['daylight', 'tungsten'].includes(balance)) throw new RangeError('film balance must be daylight or tungsten');
-    const chartLight = String(source.chart_light || (balance === 'tungsten' ? 'tungsten' : 'sunlight'));
-    if (!['tungsten', 'sunlight', 'flash', 'overcast'].includes(chartLight)) {
-      throw new RangeError('test chart light must be tungsten, sunlight, flash or overcast');
-    }
-    return {type, ecn2_development: type === 'c41' && Boolean(source.ecn2_development), balance, chart_light: chartLight};
+    return {type, ecn2_development: type === 'c41' && Boolean(source.ecn2_development), balance};
   }
 
   function serializeNeutralizeRequest(value) {
     const source = record(value, 'neutralize request');
     const result = {};
-    for (const name of ['daylight', 'tungsten', 'charts']) {
+    for (const name of ['daylight', 'tungsten', 'flash', 'overcast', 'charts']) {
       if (typeof source[name] !== 'boolean') throw new TypeError(`neutralize request needs ${name}: true or false`);
       result[name] = source[name];
     }

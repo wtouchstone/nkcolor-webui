@@ -198,7 +198,7 @@ def post(
     if request.path == "/api/precalibration/roll-analysis/neutralize":
         model = NeutralizeRequest.from_mapping(data)
         value = RollAnalysisStatusResponse.from_mapping(
-            state.queue_roll_neutralize(model.daylight, model.tungsten, model.charts)
+            state.queue_roll_neutralize(model.daylight, model.tungsten, model.charts, model.flash, model.overcast)
         ).to_mapping()
         return HttpResponse.json_response(value, status=202)
 

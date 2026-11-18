@@ -122,15 +122,12 @@ def test_film_settings_are_saved_and_give_each_frame_its_correction(tmp_path):
 
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
-    assert service.film() == {"type": "c41", "ecn2_development": False, "balance": "daylight",
-                              "chart_light": "sunlight"}
+    assert service.film() == {"type": "c41", "ecn2_development": False, "balance": "daylight"}
     # Plain C-41 with no measurement renders as plain Nikon
     assert service.conversion("daylight") is None and not service.needs_base()
     assert service.set_film({"type": "ecn2", "ecn2_development": True, "balance": "tungsten"})
     # ECN-2 film is not "C-41 developed in ECN-2"
-    # The charts keep the film's own light until the user picks one
-    assert service.film() == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten",
-                              "chart_light": "tungsten"}
+    assert service.film() == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten"}
     assert not service.set_film(service.film())
     # Choosing ECN-2 asks for the film base; before it, each frame uses its own
     assert service.needs_base()
@@ -183,30 +180,21 @@ def test_the_roll_conversion_carries_only_the_base_and_the_process_correction(tm
     assert service.conversion().process is not None and service.conversion().process.active
 
 
-def test_the_test_chart_light_is_saved_and_changes_no_render(tmp_path):
-    """User direction (2026-11-09): "test charts shot in" tungsten,
-    sunlight, flash or overcast. It is saved with the film settings and acts
-    in the next Neutralize (2026-11-18), so the roll conversion stays."""
+def test_a_saved_test_chart_light_is_dropped(tmp_path):
+    """User direction (2026-11-18): each chart frame's own light replaces
+    "Test charts shot in". A roll saved with it reads without it."""
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
     service.commit_measurement(service.begin_measurement(3), calibration())
     own = service.conversion().fingerprint()
-    assert service.set_film({**service.film(), "chart_light": "tungsten"})
+    assert not service.set_film({**service.film(), "chart_light": "tungsten"})
+    assert "chart_light" not in service.film()
     assert service.conversion().fingerprint() == own
-    again = RollNegativeService()
-    again.bind(tmp_path / "roll")
-    assert again.film()["chart_light"] == "tungsten"
-    assert RollNegativeStatusResponse.from_mapping(again.status()).to_mapping()["film"] == again.film()
-    with pytest.raises(ValueError):
-        service.set_film({**service.film(), "chart_light": "moonlight"})
-    # The request carries it; an older client without it gets the film's own light
+    assert RollNegativeStatusResponse.from_mapping(service.status()).to_mapping()["film"] == service.film()
     from nkcolor_webui.models.operations import RollFilmRequest
 
     request = {"type": "c41", "ecn2_development": False, "balance": "tungsten"}
-    assert RollFilmRequest.from_mapping(request).chart_light == "tungsten"
-    assert RollFilmRequest.from_mapping({**request, "chart_light": "flash"}).to_mapping()["chart_light"] == "flash"
-    with pytest.raises(ValueError):
-        RollFilmRequest.from_mapping({**request, "chart_light": "moonlight"})
+    assert RollFilmRequest.from_mapping({**request, "chart_light": "flash"}).to_mapping() == request
 
 
 def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):

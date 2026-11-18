@@ -42,7 +42,7 @@ FORMAT_V1 = "nkcolor-roll-negative-v1"
 BASE_STEP = 2
 #: Shown before the film base is measured (copy waits for approval, 2026-11-04).
 IDLE_MESSAGE = "The film base is measured when you analyze or neutralize the roll."
-DEFAULT_FILM = {"type": "c41", "ecn2_development": False, "balance": "daylight", "chart_light": "sunlight"}
+DEFAULT_FILM = {"type": "c41", "ecn2_development": False, "balance": "daylight"}
 
 
 def normalize_film(value) -> dict:
@@ -60,11 +60,8 @@ def normalize_film(value) -> dict:
         raise ValueError("the film type must be c41 or ecn2")
     if film["balance"] not in process_correction.LIGHTS:
         raise ValueError("the film balance must be daylight or tungsten")
-    # The light the roll's test charts were shot in (user direction,
-    # 2026-11-09). A roll saved before it has the film's own light.
-    film["chart_light"] = str(value.get("chart_light", process_correction.BALANCE_LIGHT[film["balance"]]))
-    if film["chart_light"] not in process_correction.CHART_LIGHTS:
-        raise ValueError("the test chart light must be tungsten, sunlight, flash or overcast")
+    # A roll saved with "Test charts shot in" drops it: each chart frame's
+    # own light replaced it (user direction, 2026-11-18)
     if film["type"] == "ecn2":
         film["ecn2_development"] = False
     return film

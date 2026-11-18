@@ -63,19 +63,21 @@ EXPECTED_STYLE_HASHES = {
     # and its "Density to add" chart left the panel, and the density curve
     # gained its source background. Every later element moves, so every
     # mode's hash changes. Then the density curve gained its colour key.
+    # Then the five frame lights: "Test charts shot in" left the film
+    # settings and Neutralize gained Flash frames and Overcast frames.
     (1280, 900): {
-        "scan": "312128cb9006258ec3f70bf0266d6099d12188111c277c174518d2284a9bda49",
-        "precalibration": "5fc39ef3ff2d2632a23ee443c62ef4e1f289e3f9f5bdc98f3c8bd192c4bf5be7",
-        "edit": "6af019c8dbe49fbc681d88d61635834173d17acc4b9a305db443fd7ed97bfcad",
-        "export": "fd7a7fba193394b51b26aea583ce483d7edfc1facb8f9c27960768c3c50fa857",
-        "viewer": "53f0135a83ac710436a1e4f6a3dee0bd1ef2191e635530e0cb4f97ff9f768b7a",
+        "scan": "98167a4381647bb4581f2bb97726ee48822964ff60fd7bde96d204207bd4e013",
+        "precalibration": "97416302807e5f9d260228151ad3bf166b3ccf249dc2579aca254db508c102b6",
+        "edit": "5c147be14f0f6f1b6159d1361806449eee8441ba562b5b274fb0e4a903837d93",
+        "export": "7879532c5385e0d5a1368f12ac7b7f815163f69c5ed85b24c163b3af9331e549",
+        "viewer": "8c37138bb9263b0d9bdeec1a532d0a94a9e4fe5bd21fa308667b1dba5865cd97",
     },
     (780, 700): {
-        "scan": "2732ef38eba4dbe75a556521fb7279b848a4f492c7d33fe6f1778f2f0c47ccf1",
-        "precalibration": "cdf5795d2a38ca51a3104e4b3538779b6b856acdc5609e3531c206a9cb7a546f",
-        "edit": "a21cb61ea51946d6bd64898b6b782d8d05f2971cea706943ea951d969e6e8144",
-        "export": "472bdbd062bfabdb637caa93dd2af3d96987262aa583f469121b74fc11099566",
-        "viewer": "d9e63fd3dd77a87bc8d6fea8ed2dd71c8ca16fa38ea29672eeacee04e4156127",
+        "scan": "393d4fe3e96e77ce0fa7c4b922a1eb68bc021eb4c20ae8fa395a2e820af96973",
+        "precalibration": "15ad73aa4f0faacab5058f7a49850c5c92634c06c34666af46df9efd65313127",
+        "edit": "f6c0eb5b782944879bcce89d9c2be3b5e23dae5dd0298ebe53f09a6045e33b8d",
+        "export": "98c15905d1ec9c7148682ab7329731e6f7a34a58bf2cf7e105b0011ef4631fe8",
+        "viewer": "fa4aeba8d1613ab33dadb4730d236c2348eb7fe6d12d50401fd3b6533d83c6a0",
     },
 }
 
@@ -131,7 +133,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_628_unique_rules():
+def test_split_contains_633_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -169,10 +171,12 @@ def test_split_contains_628_unique_rules():
     # 2026-11-18: -4: one pre-calibration curve. The "Density to add" chart's
     # 8 rules left; the density curve's source background added 4 (622).
     # Then +6: the key under the density curve names each colour (628).
+    # Then +5: the flash, overcast and exclude light badge colours and the
+    # test chart flag on a card (633).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 628
-    assert len(proposed) == 628
+    assert sum(proposed.values()) == 633
+    assert len(proposed) == 633
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

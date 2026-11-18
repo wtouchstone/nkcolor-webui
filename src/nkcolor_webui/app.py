@@ -38,7 +38,7 @@ from nkcolor.nikon import (
     NikonEditSession,
     NikonFrameContext,
 )
-from nkcolor.nikon import ls5000_black, process_correction
+from nkcolor.nikon import ls5000_black
 from nkcolor.nikon.edit import full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
@@ -3125,7 +3125,8 @@ class State:
             {"capture_id": ids[chart.pop("path")], **chart}
             for chart in self.chart_mark_service.status(paths) if chart["path"] in ids
         ]
-        status["chart_greys"] = self.chart_mark_service.grey_count(paths)
+        # An excluded chart frame's greys do not count toward Neutralize
+        status["chart_greys"] = self.chart_mark_service.grey_count(self.roll_analysis_service.without_excluded(paths))
         return status
 
     def _roll_analysis_editor(self, path: Path):
@@ -3240,6 +3241,7 @@ class State:
 
     def queue_roll_neutralize(
         self, daylight: bool = True, tungsten: bool = False, charts: bool = True,
+        flash: bool = False, overcast: bool = False,
     ) -> Dict[str, object]:
         """Auto neutralize from the inputs the user checks (user direction,
         2026-11-03: "everything auto neutralization in one spot ... check
@@ -3251,38 +3253,44 @@ class State:
         checked frames outside it, and the rest is extended. The result
         replaces the user's curve edits. A checked roll input analyzes the
         roll first when its analysis is missing or out of date.
+
+        Each frame's light (user direction, 2026-11-18) picks whether its
+        frame goes in, and its film process correction undoes that light.
+        A chart frame's greys are read in its own light, so they aim at the
+        plain grey line. A frame set to "exclude" never goes in, chart or not.
         """
         self.require_precalibration()
         eligible = self._roll_analysis_paths()
-        lights = [light for light, on in (("daylight", daylight), ("tungsten", tungsten)) if on]
+        checked = (("daylight", daylight), ("tungsten", tungsten), ("flash", flash), ("overcast", overcast))
+        lights = [light for light, on in checked if on]
         if not lights and not charts:
             raise ValueError("select what to neutralize from")
-        if charts and self.chart_mark_service.grey_count(eligible) < 2:
+        chart_frames = self.roll_analysis_service.without_excluded(eligible)
+        if charts and self.chart_mark_service.grey_count(chart_frames) < 2:
             raise ValueError("mark at least two grey patches")
         collect = bool(lights) and not self.roll_analysis_service.status(eligible)["analyzed"]
-        chart_marks = self.chart_mark_service.status(eligible) if charts else []
+        chart_marks = self.chart_mark_service.status(chart_frames) if charts else []
 
         def work(token: int, generation: int) -> None:
             if collect and not self._collect_for_neutralize(token, generation, eligible):
                 return
             shared = self.shared_state_service.snapshot().state or {}
             frames = self.roll_analysis_service.frames_with_light(eligible, lights) if lights else []
-            measured, light = None, None
+            measured = None
             if charts:
+                # Read again: a light set during the analysis may exclude a chart
                 measured = self.chart_mark_service.grey_densities(
-                    eligible, open_editor=self._chart_roll_editor
+                    self.roll_analysis_service.without_excluded(eligible),
+                    open_editor=self._converted_roll_editor,
                 )
-                film = self.roll_negative_service.film()
-                light = process_correction.chart_light_change(film["chart_light"], film["balance"])
             result = self.roll_analysis_service.neutralize(
                 frames,
                 self.project_density_bounds(),
                 open_editor=self._converted_roll_editor,
                 precalibration=shared.get("pre_calibration", {}),
                 charts=measured,
-                light=light,
             )
-            result["inputs"] = {"daylight": bool(daylight), "tungsten": bool(tungsten), "charts": bool(charts)}
+            result["inputs"] = {**{light: bool(on) for light, on in checked}, "charts": bool(charts)}
             result["frame_count"] = len(frames) + sum(
                 any(p["kind"] == "grey" for p in c["patches"]) for c in chart_marks
             )
@@ -3367,19 +3375,6 @@ class State:
         after it."""
         editor = self._roll_analysis_editor(path)
         editor.set_roll_conversion(self._frame_conversion(Path(path)))
-        return editor
-
-    def _chart_roll_editor(self, path: Path):
-        """A chart frame's editor with the roll's film process correction but
-        no frame light: the charts' own light is "Test charts shot in", which
-        Neutralize applies to their goal. With the frame's detected light too,
-        a chart frame detected as tungsten moved its greys by the tungsten
-        change, red -0.21 and blue +0.29 log exposure (Gold 200 Lakehouse roll,
-        2026-11-18: very yellow daylight frames)."""
-        editor = self._roll_analysis_editor(path)
-        editor.set_roll_conversion(self.roll_negative_service.conversion(
-            None, self.roll_analysis_service.slope_factors()
-        ))
         return editor
 
     def _roll_analysis_capture_path(self, capture_id: str) -> Path:
@@ -3531,16 +3526,9 @@ class State:
         """
         self.require_precalibration()
         generation = self.project_generation
-        before = self.roll_negative_service.film()
         if self.roll_negative_service.set_film(dict(film)):
             after = self.roll_negative_service.film()
             log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **after)
-            # The charts' light acts only in the next Neutralize, through the
-            # density curves (2026-11-18), so it changes no render
-            if {k: v for k, v in before.items() if k != "chart_light"} == {
-                k: v for k, v in after.items() if k != "chart_light"
-            }:
-                return self.roll_negative_status()
             if self.roll_negative_service.needs_base():
                 # Queued here, so the status shows it at once
                 paths = self._roll_analysis_paths()

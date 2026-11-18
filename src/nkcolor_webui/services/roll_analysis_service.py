@@ -45,7 +45,9 @@ from ..state_store import preserve_unreadable, write_durable
 FORMAT = "nkcolor-roll-analysis-v4"
 READABLE_FORMATS = (FORMAT, "nkcolor-roll-analysis-v3")
 IDENTITY = {name: [[0.0, 0.0], [1.0, 1.0]] for name in ("red", "green", "blue")}
-LIGHTS = ("daylight", "tungsten")
+#: A frame's light (user direction, 2026-11-18): the four lights, or
+#: "exclude", which keeps the frame out of Neutralize.
+LIGHTS = process_correction.FRAME_LIGHTS + (process_correction.EXCLUDE,)
 #: Keep every this-many-th picture pixel. The analyses use histograms and
 #: medians, so a quarter of the display pixels gives the same result.
 STRIDE = 4
@@ -226,7 +228,7 @@ class RollAnalysisService:
     def set_light(self, path: Path, light: str) -> bool:
         """Override the detected light of one frame. Returns True on change."""
         if light not in LIGHTS:
-            raise ValueError("light must be daylight or tungsten")
+            raise ValueError("light must be daylight, tungsten, flash, overcast or exclude")
         with self._lock:
             frame = self._frame(path)
             overrides = dict(self._record.get("overrides", {}))
@@ -262,8 +264,12 @@ class RollAnalysisService:
         if not complete:
             return "The roll changed since the analysis. Analyze it again."
         overrides = self._record.get("overrides", {})
-        tungsten = sum(self._light(frame, overrides) == "tungsten" for frame in frames)
-        return f"Analyzed {len(frames)} images: {len(frames) - tungsten} daylight, {tungsten} tungsten."
+        lights = [self._light(frame, overrides) for frame in frames]
+        counts = [f"{lights.count('daylight')} daylight", f"{lights.count('tungsten')} tungsten"]
+        counts += [f"{lights.count(name)} {name}" for name in ("flash", "overcast") if name in lights]
+        if process_correction.EXCLUDE in lights:
+            counts.append(f"{lights.count(process_correction.EXCLUDE)} excluded")
+        return f"Analyzed {len(frames)} images: {', '.join(counts)}."
 
     def status(self, eligible: Iterable[Path] = ()) -> dict:
         eligible = list(eligible)
@@ -372,17 +378,6 @@ class RollAnalysisService:
         """The saved data of each daylight frame: path, reference, pixel sample."""
         return self.frames_with_light(eligible, "daylight")
 
-    def chart_light(self, eligible: Iterable[Path], chart_paths: Iterable[Path]) -> str:
-        """The light of most test chart frames, from the analysis."""
-        chart_paths = {str(Path(path)) for path in chart_paths}
-        with self._lock:
-            frames, complete = self._current_frames(list(eligible))
-            if not complete:
-                raise RuntimeError("analyze the roll before neutralizing it")
-            overrides = self._record.get("overrides", {})
-            lights = [self._light(frame, overrides) for frame in frames if str(frame["path"]) in chart_paths]
-        return "tungsten" if lights.count("tungsten") > lights.count("daylight") else "daylight"
-
     def frames_with_light(self, eligible: Iterable[Path], light) -> List[Tuple[Path, np.ndarray, np.ndarray]]:
         """The saved data of each frame in this light, or in any of these
         lights: path, reference, pixel sample."""
@@ -408,6 +403,11 @@ class RollAnalysisService:
                      np.asarray(saved[f"frame{index}"]))
                     for index in indexes
                 ]
+
+    def without_excluded(self, paths: Iterable[Path]) -> List[Path]:
+        """The paths whose frame light is not "exclude" (user direction,
+        2026-11-18: a hard block for solid colour and other odd frames)."""
+        return [Path(path) for path in paths if self.frame_light(Path(path)) != process_correction.EXCLUDE]
 
     # Work ------------------------------------------------------------------
 
@@ -487,9 +487,10 @@ class RollAnalysisService:
         new Neutralize replaces the user's edits. ``frames`` holds (path,
         reference, pixel sample) per checked frame; it may be empty when
         only test chart greys are checked. ``charts`` is the chart grey
-        measurement (``ChartMarkService.grey_densities``) or None, and
-        ``light`` the charts' light change (``process_correction
-        .chart_light_change``). ``precalibration`` holds the shared
+        measurement (``ChartMarkService.grey_densities``) or None, read in
+        each chart frame's own light, so ``light`` is None; a light change
+        (``process_correction.chart_light_change``) moves the charts' goal
+        when the greys were read without one. ``precalibration`` holds the shared
         crosstalk matrix. ``open_editor`` gives each frame's editor with its
         roll conversion (film process correction), so the grey pixels are
         read after it, where the curves act. The roll's grey pixels are the

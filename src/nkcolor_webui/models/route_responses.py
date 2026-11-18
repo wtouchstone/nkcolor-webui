@@ -17,7 +17,7 @@ from ._values import (
     text,
     thaw_json,
 )
-from .operations import CHART_LIGHTS, EXPORT_BIT_DEPTHS, EXPORT_FORMAT_ERROR, EXPORT_FORMATS, default_chart_light
+from .operations import EXPORT_BIT_DEPTHS, EXPORT_FORMAT_ERROR, EXPORT_FORMATS, FRAME_LIGHTS
 from .project import ProjectItemApiRecord
 from .requests import EditInput
 from .shared_state import SharedStateEnvelope
@@ -312,7 +312,7 @@ class RollNegativeStatusResponse:
     base_frames: Tuple[int, int, int]
     revision: int
     message: str
-    film: Tuple[str, bool, str, str] = ("c41", False, "daylight", "sunlight")
+    film: Tuple[str, bool, str] = ("c41", False, "daylight")
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollNegativeStatusResponse":
@@ -351,21 +351,17 @@ class RollNegativeStatusResponse:
             "base_frames": list(self.base_frames),
             "revision": self.revision,
             "message": self.message,
-            "film": {"type": self.film[0], "ecn2_development": self.film[1], "balance": self.film[2],
-                     "chart_light": self.film[3]},
+            "film": {"type": self.film[0], "ecn2_development": self.film[1], "balance": self.film[2]},
         }
 
 
-def _film(value: object) -> Tuple[str, bool, str, str]:
+def _film(value: object) -> Tuple[str, bool, str]:
     data = require_mapping(value, "roll film settings")
     film_type = text(data.get("type"), "film type")
     balance = text(data.get("balance"), "film balance")
     if film_type not in ("c41", "ecn2") or balance not in ("daylight", "tungsten"):
         raise ValueError("roll film settings are invalid")
-    chart_light = text(data.get("chart_light", default_chart_light(balance)), "test chart light")
-    if chart_light not in CHART_LIGHTS:
-        raise ValueError("roll film settings are invalid")
-    return film_type, boolean(data.get("ecn2_development"), "developed in ECN-2"), balance, chart_light
+    return film_type, boolean(data.get("ecn2_development"), "developed in ECN-2"), balance
 
 
 @dataclass(frozen=True)
@@ -403,7 +399,7 @@ class RollAnalysisStatusResponse:
         for frame in data["frames"]:
             source = require_mapping(frame, "roll analysis frame")
             for name in ("light", "detected"):
-                if source.get(name) not in ("daylight", "tungsten"):
+                if source.get(name) not in FRAME_LIGHTS:
                     raise ValueError(f"roll analysis frame {name} is invalid")
             frames.append(freeze_mapping({
                 "capture_id": text(source.get("capture_id"), "roll analysis frame capture id"),

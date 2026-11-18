@@ -74,14 +74,18 @@ def test_the_models_check_states_lights_and_results():
              "chart_greys": 1, "from_charts": False}
     assert RollAnalysisStatusResponse.from_mapping(value).to_mapping() == value
     for bad in ({"state": "ready"}, {"task": "grey"}, {"result": {**RESULT, "red": "x"}},
-                {"frames": [{**frames[0], "light": "flash"}]},
+                {"frames": [{**frames[0], "light": "moonlight"}]},
                 {"test_charts": [{"capture_id": "a", "patches": [{"kind": "cyan"}]}]},
                 {"from_charts": "yes"}):
         with pytest.raises((ValueError, TypeError)):
             RollAnalysisStatusResponse.from_mapping({**value, **bad})
-    assert RollFrameLightRequest.from_mapping({"capture_id": "a", "light": "daylight"}).light == "daylight"
+    # Five lights on each frame (user direction, 2026-11-18)
+    for light in ("daylight", "tungsten", "flash", "overcast", "exclude"):
+        assert RollFrameLightRequest.from_mapping({"capture_id": "a", "light": light}).light == light
+        assert RollAnalysisStatusResponse.from_mapping(
+            {**value, "frames": [{**frames[0], "light": light}]}).frames[0]["light"] == light
     with pytest.raises(ValueError):
-        RollFrameLightRequest.from_mapping({"capture_id": "a", "light": "flash"})
+        RollFrameLightRequest.from_mapping({"capture_id": "a", "light": "moonlight"})
 
 
 def _frames(tmp_path, count=3):
@@ -136,6 +140,17 @@ def test_the_collection_is_saved_and_the_lights_can_be_overridden(tmp_path):
     assert again.status(paths)["frames"][0]["light"] == "tungsten"
     assert again.set_light(paths[0], "daylight") is True
     assert json.loads((cache / "roll-analysis.json").read_text())["overrides"] == {}
+
+    # Flash, overcast and exclude (user direction, 2026-11-18). An excluded
+    # frame is counted on its own and kept out of the frame lists.
+    assert again.set_light(paths[1], "flash") and again.set_light(paths[2], "exclude")
+    assert again.status(paths)["message"] == "Analyzed 3 images: 1 daylight, 0 tungsten, 1 flash, 1 excluded."
+    assert again.without_excluded(paths) == [paths[0], paths[1]]
+    assert [str(p) for p, _r, _s in again.frames_with_light(paths, ("daylight", "flash"))] == [
+        str(paths[0]), str(paths[1])]
+    with pytest.raises(ValueError):
+        again.set_light(paths[0], "moonlight")
+    assert again.set_light(paths[1], "daylight") and again.set_light(paths[2], "tungsten")
 
     # Auto neutralize reads the daylight frames from the saved data only.
     daylight = again.daylight_frames(paths)
@@ -201,7 +216,7 @@ def test_a_roll_with_no_daylight_frames_cannot_be_neutralized(tmp_path):
     with pytest.raises(ValueError, match="No daylight images"):
         service.daylight_frames(paths)
     with pytest.raises(ValueError):
-        service.set_light(paths[0], "flash")
+        service.set_light(paths[0], "moonlight")
 
 
 def _open_editor(cache):
@@ -275,7 +290,7 @@ def page():
         yield browser_page
 
 
-SETUP = "\nconst make=(tag)=>document.createElement(tag);\nconst box=(checked)=>{const b=make('input');b.type='checkbox';b.checked=checked;return b};\nconst inputs={daylight:{box:box(true),label:make('span'),host:make('label')},tungsten:{box:box(false),label:make('span'),host:make('label')},charts:{box:box(true),label:make('span'),host:make('label')}};\nconst neutralize=make('button'),host=make('span'),status=make('p'),lines=make('p'),identify=make('button'),greyLine=make('button'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');\nhost.append(neutralize);document.body.append(host,status,chart,lines);\nconst store=new Map();const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v)};\nconst look=()=>({button:neutralize.textContent,disabled:neutralize.disabled,help:host.title,\n  labels:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.label.textContent])),\n  usable:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,!v.box.disabled])),\n  why:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.host.title]))});\n"
+SETUP = "\nconst make=(tag)=>document.createElement(tag);\nconst box=(checked)=>{const b=make('input');b.type='checkbox';b.checked=checked;return b};\nconst inputs={daylight:{box:box(true),label:make('span'),host:make('label')},tungsten:{box:box(false),label:make('span'),host:make('label')},flash:{box:box(true),label:make('span'),host:make('label')},overcast:{box:box(true),label:make('span'),host:make('label')},charts:{box:box(true),label:make('span'),host:make('label')}};\nconst neutralize=make('button'),host=make('span'),status=make('p'),lines=make('p'),identify=make('button'),greyLine=make('button'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');\nhost.append(neutralize);document.body.append(host,status,chart,lines);\nconst store=new Map();const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v)};\nconst look=()=>({button:neutralize.textContent,disabled:neutralize.disabled,help:host.title,\n  labels:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.label.textContent])),\n  usable:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,!v.box.disabled])),\n  why:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.host.title]))});\n"
 
 
 @needs_chrome
@@ -296,7 +311,7 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
         "applyCurves:curves=>applied.push(curves),onFramesChanged:()=>framesChanged++,onSourcesChanged:s=>sources.push(s),"
         "schedule:callback=>{scheduled.push(callback);return scheduled.length},cancel:()=>{}}});"
         "await feature.refresh();const fresh=look();"
-        "inputs.daylight.box.checked=false;inputs.daylight.box.dispatchEvent(new Event('change'));const nothing=look();"
+        "for(const name of ['daylight','flash','overcast']){inputs[name].box.checked=false;inputs[name].box.dispatchEvent(new Event('change'))}const nothing=look();"
         "const kept=store.get(NkcolorRollAnalysisFeature.INPUT_STORAGE_KEY);"
         "saved={...saved,chart_greys:6};await feature.refresh();const chartsOnly=look();"
         "inputs.daylight.box.checked=true;inputs.daylight.box.dispatchEvent(new Event('change'));const both=look();"
@@ -317,17 +332,20 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
     # No analysis, no charts: the daylight frames need the analysis first
     assert result["fresh"]["button"] == copy["analyzeAndNeutralize"] and result["fresh"]["disabled"] is False
     assert result["fresh"]["labels"] == {"daylight": "Daylight frames", "tungsten": "Tungsten frames",
+                                         "flash": "Flash frames", "overcast": "Overcast frames",
                                          "charts": "Test chart greys"}
     assert result["fresh"]["usable"]["charts"] is False and result["fresh"]["why"]["charts"] == copy["chartNeedsGreys"]
     # Nothing usable checked: the button waits and says why
     assert result["nothing"]["disabled"] is True and result["nothing"]["help"] == copy["chooseInput"]
-    assert json.loads(result["kept"]) == {"daylight": False, "tungsten": False, "charts": True}
+    assert json.loads(result["kept"]) == {"daylight": False, "tungsten": False, "flash": False, "overcast": False,
+                                          "charts": True}
     # Charts alone need no analysis
     assert result["chartsOnly"]["button"] == copy["neutralize"] and result["chartsOnly"]["disabled"] is False
     assert result["chartsOnly"]["labels"]["charts"] == "Test chart greys (6)"
     assert result["both"]["button"] == copy["analyzeAndNeutralize"]
     assert result["analyzing"]["button"] == copy["analyzing"] and result["analyzing"]["disabled"] is True
-    assert result["calls"][0] == json.dumps({"daylight": True, "tungsten": False, "charts": True}).replace(" ", "")
+    assert result["calls"][0] == json.dumps({"daylight": True, "tungsten": False, "flash": False, "overcast": False,
+                                             "charts": True}).replace(" ", "")
     # Done: the curves apply once; the counts show
     assert result["done"]["applied"] == 1 and result["done"]["curves"] == RESULT["curves"]
     assert result["done"]["button"] == copy["neutralize"]
@@ -335,13 +353,17 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
     assert result["done"]["sources"] == [None, RESULT["sources"]]
     assert result["resent"] == 2
     assert result["done"]["labels"] == {"daylight": "Daylight frames (1)", "tungsten": "Tungsten frames (1)",
+                                        "flash": "Flash frames (0)", "overcast": "Overcast frames (0)",
                                         "charts": "Test chart greys (6)"}
+    # A light with no frames on the roll cannot be checked
+    assert result["done"]["usable"]["flash"] is False and result["done"]["usable"]["overcast"] is False
     assert result["done"]["a"]["glyph"] == "daylight" and result["done"]["b"]["glyph"] == "tungstenLight"
-    assert result["toggled"]["b"]["marked"] is True
-    assert result["toggled"]["labels"]["daylight"] == "Daylight frames (2)"
+    # A click moves to the next light: tungsten to flash (user direction, 2026-11-18)
+    assert result["toggled"]["b"]["marked"] is True and result["toggled"]["b"]["glyph"] == "flash"
+    assert result["toggled"]["labels"]["flash"] == "Flash frames (1)"
     # A result read again with the roll does not change the curves
     assert result["reloaded"] == 1
-    assert result["calls"][1] == "light:b:daylight"
+    assert result["calls"][1] == "light:b:flash"
 
 
 @needs_chrome
@@ -365,11 +387,50 @@ def test_the_frame_card_shows_the_light_as_a_toggle(page):
     )
 
     assert result["shown"] == {"hidden": False, "glyph": "tungstenLight", "light": "tungsten",
-                               "title": "Detected tungsten light. Click to mark as daylight.",
-                               "svg": True, "hasLight": True, "order": ["toggle-light"]}
+                               "title": "Detected tungsten light. Click to mark as flash.",
+                               "svg": True, "hasLight": True, "order": [None, "toggle-light"]}
     # The click goes to the list as an action, not to the card's activate.
     assert result["actions"] == [["toggle-light", "k"]]
     assert result["hidden"] == {"hidden": True, "badges": True, "hasLight": False}
+
+
+@needs_chrome
+def test_the_card_cycles_five_lights_and_flags_a_test_chart(page):
+    """User direction (2026-11-18): daylight, tungsten, flash, overcast and
+    exclude on each card; a frame with test chart marks shows a flag."""
+    result = page.evaluate(
+        "(()=>{"
+        "const F=NkcolorRollAnalysisFeature;"
+        "const cycle=F.LIGHTS.map(light=>({light,glyph:F.lightBadge({light,detected:'daylight'}).glyph,"
+        "title:F.lightBadge({light,detected:'daylight'}).title}));"
+        "const adapter=NkcolorFrameCard.createPrecalModeAdapter({action:()=>{}});"
+        "const read=card=>{const flag=card.element.querySelector('.frame-chart'),"
+        "button=card.element.querySelector('[data-frame-action=toggle-light]');"
+        "return {flag:!flag.hidden,flagGlyph:flag.dataset.glyph||'',flagTitle:flag.title,light:!button.hidden,"
+        "badges:!card.element.querySelector('.frame-badges').hidden}};"
+        "const card=new NkcolorFrameCard.FrameCard(adapter,{key:'k',caption:'Frame 1',"
+        "light:F.lightBadge({light:'flash',detected:'daylight'},true),interactive:true});"
+        "document.body.append(card.element);const both=read(card);"
+        "card.update({key:'k',caption:'Frame 1',light:F.lightBadge(null,true),interactive:true});const chartOnly=read(card);"
+        "card.update({key:'k',caption:'Frame 1',light:F.lightBadge({light:'exclude',detected:'daylight'}),interactive:true});"
+        "const lightOnly=read(card);card.dispose();"
+        "return {cycle,both,chartOnly,lightOnly,none:F.lightBadge(null,false)};})()"
+    )
+    assert [item["light"] for item in result["cycle"]] == ["daylight", "tungsten", "flash", "overcast", "exclude"]
+    assert [item["glyph"] for item in result["cycle"]] == [
+        "daylight", "tungstenLight", "flash", "overcast", "removeCircle"]
+    assert [item["title"] for item in result["cycle"]] == [
+        "Detected daylight. Click to mark as tungsten light.",
+        "Marked as tungsten light. Click to mark as flash.",
+        "Marked as flash. Click to mark as overcast.",
+        "Marked as overcast. Click to exclude from Neutralize.",
+        "Excluded from Neutralize. Click to mark as daylight.",
+    ]
+    flag = {"flag": True, "flagGlyph": "testChart", "flagTitle": "Test chart"}
+    assert result["both"] == {**flag, "light": True, "badges": True}
+    assert result["chartOnly"] == {**flag, "light": False, "badges": True}
+    assert result["lightOnly"]["flag"] is False and result["lightOnly"]["light"] is True
+    assert result["none"] is None
 
 
 @needs_chrome

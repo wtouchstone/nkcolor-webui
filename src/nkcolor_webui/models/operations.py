@@ -51,24 +51,20 @@ SCAN_PRESET_SETTING_KEYS = (
 )
 
 
-#: The lights a roll's test charts can be shot in (user direction, 2026-11-09).
-CHART_LIGHTS = ("tungsten", "sunlight", "flash", "overcast")
-
-
-def default_chart_light(balance: str) -> str:
-    """The film's own light: the charts' light until the user picks one."""
-    return "tungsten" if balance == "tungsten" else "sunlight"
+#: A frame's light (user direction, 2026-11-18): four lights, or exclude
+#: from Neutralize.
+FRAME_LIGHTS = ("daylight", "tungsten", "flash", "overcast", "exclude")
+#: The lights Neutralize can take frames from.
+NEUTRALIZE_INPUTS = ("daylight", "tungsten", "flash", "overcast", "charts")
 
 
 @dataclass(frozen=True)
 class RollFilmRequest:
-    """The roll's film settings (user direction, 2026-11-05), and the light
-    its test charts were shot in (2026-11-09)."""
+    """The roll's film settings (user direction, 2026-11-05)."""
 
     type: str
     ecn2_development: bool
     balance: str
-    chart_light: str = "sunlight"
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollFilmRequest":
@@ -81,20 +77,17 @@ class RollFilmRequest:
         balance = text(data["balance"], "film balance")
         if balance not in ("daylight", "tungsten"):
             raise ValueError("film balance must be daylight or tungsten")
-        chart_light = text(data.get("chart_light", default_chart_light(balance)), "test chart light")
-        if chart_light not in CHART_LIGHTS:
-            raise ValueError("test chart light must be tungsten, sunlight, flash or overcast")
         return cls(type=film_type, ecn2_development=boolean(data["ecn2_development"], "developed in ECN-2"),
-                   balance=balance, chart_light=chart_light)
+                   balance=balance)
 
     def to_mapping(self) -> dict:
-        return {"type": self.type, "ecn2_development": self.ecn2_development, "balance": self.balance,
-                "chart_light": self.chart_light}
+        return {"type": self.type, "ecn2_development": self.ecn2_development, "balance": self.balance}
 
 
 @dataclass(frozen=True)
 class RollFrameLightRequest:
-    """The user's light for one analyzed frame (user request, 2026-10-29)."""
+    """The user's light for one analyzed frame (user request, 2026-10-29;
+    five lights, 2026-11-18)."""
 
     capture_id: str
     light: str
@@ -105,8 +98,8 @@ class RollFrameLightRequest:
         if "capture_id" not in data or "light" not in data:
             raise ValueError("roll frame light request needs capture_id and light")
         light = text(data["light"], "roll frame light")
-        if light not in ("daylight", "tungsten"):
-            raise ValueError("roll frame light must be daylight or tungsten")
+        if light not in FRAME_LIGHTS:
+            raise ValueError("roll frame light must be daylight, tungsten, flash, overcast or exclude")
         return cls(capture_id=text(data["capture_id"], "roll frame capture id"), light=light)
 
     def to_mapping(self) -> dict:
@@ -156,28 +149,31 @@ class BandingCorrectionResponse:
 @dataclass(frozen=True)
 class NeutralizeRequest:
     """What goes into Auto neutralize (user direction, 2026-11-03): the roll's
-    daylight frames, its tungsten frames, and its test chart greys."""
+    frames by light (daylight, tungsten, flash, overcast; 2026-11-18), and
+    its test chart greys."""
 
     daylight: bool = True
     tungsten: bool = False
     charts: bool = True
+    flash: bool = False
+    overcast: bool = False
 
     @classmethod
     def from_mapping(cls, value: object) -> "NeutralizeRequest":
         data = require_mapping(value, "neutralize request")
         values = {}
-        for name in ("daylight", "tungsten", "charts"):
+        for name in NEUTRALIZE_INPUTS:
             if name in data:
                 if not isinstance(data[name], bool):
                     raise ValueError(f"neutralize {name} must be true or false")
                 values[name] = data[name]
-        unknown = set(data) - {"daylight", "tungsten", "charts"}
+        unknown = set(data) - set(NEUTRALIZE_INPUTS)
         if unknown:
             raise ValueError(f"unknown neutralize fields: {', '.join(sorted(unknown))}")
         return cls(**values)
 
     def to_mapping(self) -> dict:
-        return {"daylight": self.daylight, "tungsten": self.tungsten, "charts": self.charts}
+        return {name: getattr(self, name) for name in NEUTRALIZE_INPUTS}
 
 
 @dataclass(frozen=True)

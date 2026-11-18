@@ -44,6 +44,10 @@
       path: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22'
         + 'M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8',
     },
+    // Frame lights and the test chart flag (user direction, 2026-11-18)
+    flash: {path: 'M13.5 2.5 5 13.5h6.5L10.5 21.5 19 10.5h-6.5l1-8Z'},
+    overcast: {path: 'M7 18.5h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6 1.7A3.4 3.4 0 0 0 7 18.5Z'},
+    testChart: {path: 'M5.5 21.5V3M5.5 3.5h12l-2.6 4.25 2.6 4.25h-12'},
   }).map(([name, value]) => [name, Object.freeze(value)])));
 
   function definition(name) {
