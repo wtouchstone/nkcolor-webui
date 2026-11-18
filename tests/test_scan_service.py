@@ -1270,3 +1270,22 @@ def test_a_failed_scanner_operation_stops_showing_progress(tmp_path):
     assert item["error"] == "the scanner stopped answering"
     assert item["progress"] is None
     assert item["eta_seconds"] is None
+
+
+def test_forget_capture_drops_frame_links_and_tells_the_job():
+    """User report, 2026-11-18: a deleted image stayed linked to its frame."""
+    forgotten = []
+
+    class _ForgettingJob(_Job):
+        def forget_capture(self, capture_id, capture=None):
+            forgotten.append((capture_id, capture))
+
+    service = _service(job=_ForgettingJob())
+    service.associate_scan(1, "gone")
+    service.associate_scan(2, "kept")
+    service.associate_preview(1, "gone")
+    service.forget_capture("gone", "frame.tiff")
+    assert service.scan_capture_id(1) is None
+    assert service.preview_capture_id(1) is None
+    assert service.scan_capture_id(2) == "kept"
+    assert forgotten == [("gone", "frame.tiff")]

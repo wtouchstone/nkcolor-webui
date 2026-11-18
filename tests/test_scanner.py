@@ -980,6 +980,55 @@ def test_delete_moves_a_completed_scan_to_project_trash(tmp_path):
     assert state.captures == {}
 
 
+def test_delete_removes_the_image_from_the_scan_job(tmp_path):
+    """User report, 2026-11-18: after a delete, the Scan tab frame showed
+    black. The finished job still named the deleted image, and each status
+    poll linked the frame back to it."""
+    project = Project(tmp_path)
+    image = tmp_path / "frame (001).tiff"
+    image.write_bytes(b"scan")
+    other = tmp_path / "frame (000).tiff"
+    job = ScanJob(NkscanCli("missing-nkscan"), tmp_path / "app-data")
+    job.state.update({
+        "state": "complete",
+        "items": [
+            {"slot": 1, "frame": 1, "kind": "scan", "state": "complete",
+             "capture": str(other), "capture_id": "kept"},
+            {"slot": 2, "frame": 2, "kind": "scan", "state": "complete",
+             "capture": str(image), "capture_id": "gone"},
+        ],
+        "captures": [str(other), str(image)],
+    })
+
+    class _Service:
+        def __init__(self):
+            self.calls = []
+
+        def forget_capture(self, capture_id, capture=None):
+            self.calls.append(capture_id)
+            job.forget_capture(capture_id, capture)
+
+    state = object.__new__(State)
+    state.capture_lock = threading.RLock()
+    state.library = tmp_path / "app-data"
+    state.project_service = ProjectService(state.library)
+    state.project = project
+    state.scan_service = _Service()
+    state.captures = {
+        "gone": {"id": "gone", "path": project.capture_for(image), "image": image,
+                 "metadata": project.metadata_for(image), "name": image.name, "preview": False},
+    }
+    state.active_capture_id = None
+
+    state.delete_capture("gone")
+
+    assert state.scan_service.calls == ["gone"]
+    items = job.status(include_log=False)["items"]
+    assert items[0]["capture_id"] == "kept"
+    assert items[1]["capture_id"] is None and "capture" not in items[1]
+    assert job.state["captures"] == [str(other)]
+
+
 def test_finished_scan_uses_simple_roll_layout_without_a_scan_copy(tmp_path, monkeypatch):
     staging = tmp_path / "staging"
     roll = tmp_path / "roll"

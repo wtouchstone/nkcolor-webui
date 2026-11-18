@@ -3891,6 +3891,8 @@ class State:
                 shutil.move(str(metadata), str(trash / "metadata"))
             self.captures.pop(capture_id, None)
             self._forget_capture_state(capture_id)
+            if hasattr(self, "scan_service"):
+                self.scan_service.forget_capture(capture_id, image)
             if hasattr(self, "editor_service"):
                 self.editor_service.invalidate_density_bounds()
             if self.active_capture_id == capture_id:

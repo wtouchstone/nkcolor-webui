@@ -1116,6 +1116,21 @@ class ScanService:
         with self._state_lock:
             return self._scan_ids.get(int(frame_index)) == str(capture_id)
 
+    def forget_capture(self, capture_id: str, capture: Optional[Path] = None) -> None:
+        """Forget a deleted image in the frame links and the scan job.
+
+        The browser links each scanner frame to the image the job reports for
+        it. A job that still names a deleted image links the frame back to it,
+        and the frame shows black (user report, 2026-11-18: "after deleting,
+        going to the scan tab, it was trying to use the deleted image").
+        """
+        value = str(capture_id)
+        with self._state_lock:
+            for links in (self._preview_ids, self._scan_ids):
+                for frame in [frame for frame, linked in links.items() if linked == value]:
+                    links.pop(frame, None)
+        self._job.forget_capture(value, capture)
+
     def clear_associations(self) -> None:
         """Forget preview and completed-scan ownership for a replaced project."""
         with self._state_lock:
@@ -1673,6 +1688,23 @@ class ScanJob:
             log = list(self.state.get("log", []))
             log.append(line)
             self.state["log"] = log[-1000:]
+
+    def forget_capture(self, capture_id: str, capture: Optional[Path] = None) -> None:
+        """Remove a deleted image from the job's frames and capture list."""
+        value = str(capture_id)
+        path = None if capture is None else Path(capture).resolve()
+
+        def same_file(entry: object) -> bool:
+            return path is not None and bool(entry) and Path(str(entry)).resolve() == path
+
+        with self.lock:
+            for item in self.state.get("items", []):
+                if item.get("capture_id") == value or same_file(item.get("capture")):
+                    item["capture_id"] = None
+                    item.pop("capture", None)
+            self.state["captures"] = [
+                entry for entry in self.state.get("captures", []) if not same_file(entry)
+            ]
 
     def _update_item(self, slot: int, **changes) -> None:
         with self.lock:
