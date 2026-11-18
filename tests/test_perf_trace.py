@@ -197,8 +197,11 @@ def test_the_time_limit_turns_the_trace_off(switchable, tmp_path):
 
 
 def test_the_full_level_needs_a_start_with_the_trace_on(switchable, tmp_path, monkeypatch):
-    with pytest.raises(ValueError, match="--trace"):
-        perf_trace.switch(True, level=perf_trace.FULL, log_folder=tmp_path)
+    # Without the wrappers the switch asks the next start for the full level
+    asked = perf_trace.switch(True, level=perf_trace.FULL, log_folder=tmp_path)
+    assert asked["level"] == perf_trace.LIGHT and asked["full_next_start"] is True
+    assert (tmp_path / perf_trace.NEXT_START_FILE).is_file()
+    perf_trace.switch(False)
     assert not perf_trace.enabled()
 
     # A server started with --trace has its wrappers: the full level switches
@@ -239,3 +242,31 @@ def test_work_failures_and_nkscan_output_reach_the_light_trace(switchable, tmp_p
     text = path.read_text()
     assert "END    work edit-preview" in text and "RuntimeError: the preview source is missing" in text
     assert '"line":"NKSCAN_PROGRESS phase=scan bytes=10 total=20"' in text
+
+
+def test_the_colour_library_writes_its_steps_and_lock_waits(switchable, tmp_path):
+    """User request (2026-11-18): more advanced tracing. The colour library's
+    hooks (nkcolor.trace_hooks) write while the trace is on, and are no-ops
+    when it is off."""
+    import threading
+    from nkcolor import trace_hooks
+
+    path = Path(perf_trace.switch(True, level=perf_trace.LIGHT, log_folder=tmp_path)["path"])
+    assert trace_hooks.active()
+    with trace_hooks.span("headroom.grid", step=6) as traced:
+        traced["pixels"] = 10
+    lock = trace_hooks.TracedLock("scan-disk-reads")
+    lock.acquire()
+    waiter = threading.Thread(target=lambda: (lock.acquire(), lock.release()))
+    waiter.start()
+    time.sleep(0.05)
+    lock.release()
+    waiter.join()
+    perf_trace.switch(False)
+    assert not trace_hooks.active()
+    with trace_hooks.span("after.off"):
+        pass
+    text = path.read_text()
+    assert "START  headroom.grid" in text and '"pixels":10' in text
+    assert "lock.wait" in text and "scan-disk-reads" in text
+    assert "after.off" not in text

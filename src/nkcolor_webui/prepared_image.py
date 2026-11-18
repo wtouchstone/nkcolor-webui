@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import hashlib
 import os
@@ -34,6 +34,8 @@ from .render.dependencies import (
 
 FORMAT = "nkcolor-prepared-image-v2"
 QUALITIES = ("draft", "display", "editor")
+#: The optional highlight headroom grid's array name.
+HEADROOM = "headroom"
 _BUILD: Optional[str] = None
 
 
@@ -153,6 +155,9 @@ class PreparedImage:
     layout: Optional[BitLayout]
     #: What the density bounds were measured from (``save``); None if unknown
     density_bounds_key: Optional[str] = None
+    #: The highlight headroom's grid of full scan pixels
+    #: (``NikonEditSession.headroom_grid``), or None (2026-11-18)
+    headroom: Optional[np.ndarray] = None
 
 
 # The app makes a new store for each call, so the locks and the metadata
@@ -256,6 +261,44 @@ class PreparedImageStore:
         )
 
     def load(self, key: str, source: Path) -> Optional[PreparedImage]:
+        image = self._load(key, source)
+        if image is None:
+            return None
+        with self._lock(key):
+            metadata = self._metadata(key, source)
+            record = None if metadata is None else (metadata.get("arrays") or {}).get(HEADROOM)
+            if isinstance(record, dict):
+                try:
+                    grid = np.load(self._folder(key) / f"{HEADROOM}.npy", mmap_mode="r", allow_pickle=False)
+                    if grid.dtype == np.uint16 and list(grid.shape) == list(record.get("shape", ())):
+                        image = replace(image, headroom=grid)
+                except (OSError, ValueError):
+                    pass
+        return image
+
+    def update_headroom(self, key: str, source: Path, grid: np.ndarray) -> None:
+        """Save the highlight headroom grid beside the prepared previews."""
+        with self._lock(key):
+            metadata = self._metadata(key, source)
+            if metadata is None:
+                return
+            folder = self._folder(key)
+            target = folder / f"{HEADROOM}.npy"
+            temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+            array = np.ascontiguousarray(grid, dtype=np.uint16)
+            try:
+                with temporary.open("wb") as stream:
+                    np.save(stream, array, allow_pickle=False)
+                os.replace(temporary, target)
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            metadata.setdefault("arrays", {})[HEADROOM] = _array_record(array)
+            self._write_metadata(key, metadata)
+
+    def _load(self, key: str, source: Path) -> Optional[PreparedImage]:
         with self._lock(key):
             folder = self._folder(key)
             try:

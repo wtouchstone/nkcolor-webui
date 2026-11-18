@@ -539,6 +539,8 @@ class TraceStatusResponse:
     level: str = ""
     ends_at: Optional[float] = None
     full_available: bool = False
+    #: The next server start turns the full level on (2026-11-18)
+    full_next_start: bool = False
 
     @classmethod
     def from_mapping(cls, value: object) -> "TraceStatusResponse":
@@ -555,6 +557,7 @@ class TraceStatusResponse:
             level,
             None if ends_at is None else finite_float(ends_at, "trace end time"),
             boolean(data.get("full_available", False), "trace full level availability"),
+            boolean(data.get("full_next_start", False), "trace full level at the next start"),
         )
 
     def to_mapping(self) -> dict:
@@ -564,6 +567,7 @@ class TraceStatusResponse:
             "level": self.level,
             "ends_at": self.ends_at,
             "full_available": self.full_available,
+            "full_next_start": self.full_next_start,
         }
 
 

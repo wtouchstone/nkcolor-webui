@@ -410,8 +410,25 @@ def _memory_text() -> str:
             psapi.GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD)
             psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
             process = kernel32.GetCurrentProcess()
+            text = ""
             if psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
-                return f" working-set {counters.WorkingSetSize / 1048576:.0f}MB page-faults {counters.PageFaultCount}"
+                text = f" working-set {counters.WorkingSetSize / 1048576:.0f}MB page-faults {counters.PageFaultCount}"
+
+            class IoCounters(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                    "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+            io = IoCounters()
+            kernel32.GetProcessIoCounters.argtypes = (wintypes.HANDLE, ctypes.POINTER(IoCounters))
+            kernel32.GetProcessIoCounters.restype = wintypes.BOOL
+            if kernel32.GetProcessIoCounters(process, ctypes.byref(io)):
+                # Totals since the process started; file reads through a
+                # mapping show as page faults, not here
+                text += (f" io-read {io.ReadTransferCount / 1048576:.0f}MB/{io.ReadOperationCount}"
+                         f" io-write {io.WriteTransferCount / 1048576:.0f}MB")
+            if text:
+                return text
         except Exception:
             pass
     try:
@@ -646,6 +663,7 @@ def start(log_folder: Path, *, level: str = FULL, minutes: Optional[float] = Non
         _TRACER = tracer
         _LAST_PATH = tracer.path
         _attach_log_handler()
+        _install_library_hooks()
         if minutes:
             _TIMER = threading.Timer(float(minutes) * 60.0, _time_limit, (tracer,))
             _TIMER.name = "nkcolor-trace-time-limit"
@@ -669,11 +687,59 @@ def stop(reason: str = "request") -> Optional[Path]:
         tracer.write("EVENT", "trace.stop", {"reason": reason})
         _TRACER = None
         _detach_log_handler()
+        _remove_library_hooks()
         if _TIMER is not None:
             _TIMER.cancel()
             _TIMER = None
         tracer.close()
         return tracer.path
+
+
+def _install_library_hooks() -> None:
+    """Let the colour library write its own steps (``nkcolor.trace_hooks``):
+    disk reads, lock waits, the headroom grid (2026-11-18)."""
+    try:
+        from nkcolor import trace_hooks
+    except Exception:
+        return
+    trace_hooks.install(span, event)
+
+
+def _remove_library_hooks() -> None:
+    try:
+        from nkcolor import trace_hooks
+    except Exception:
+        return
+    trace_hooks.install(None, None)
+
+
+#: A marker file beside the server log: the next server start turns the
+#: full trace on (user request, 2026-11-18: "add more advanced tracing").
+NEXT_START_FILE = "trace-full-next-start.json"
+
+
+def request_full_next_start(log_folder: Path) -> Path:
+    """Ask the next server start for the full trace level."""
+    path = Path(log_folder) / NEXT_START_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"level": FULL, "asked": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
+    return path
+
+
+def full_next_start(log_folder: Optional[Path]) -> bool:
+    return log_folder is not None and (Path(log_folder) / NEXT_START_FILE).is_file()
+
+
+def take_full_next_start(log_folder: Path) -> bool:
+    """True once when a full trace was asked for this start; the marker goes."""
+    path = Path(log_folder) / NEXT_START_FILE
+    if not path.is_file():
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return True
 
 
 @atexit.register
@@ -700,11 +766,6 @@ def switch(on: bool, *, level: str = LIGHT, minutes: Optional[float] = DEFAULT_M
             return status()
         if level not in LEVELS:
             raise ValueError(f"The trace level must be one of {', '.join(LEVELS)}.")
-        if level == FULL and not _INSTRUMENTED:
-            raise ValueError(
-                "The full trace level is only available when the server starts with --trace "
-                "or NKCOLOR_TRACE=1. Use the light level."
-            )
         if log_folder is None:
             if _LAST_PATH is not None:
                 log_folder = _LAST_PATH.parent
@@ -712,9 +773,14 @@ def switch(on: bool, *, level: str = LIGHT, minutes: Optional[float] = DEFAULT_M
                 from .runtime_logging import default_log_path
 
                 log_folder = default_log_path().parent
+        if level == FULL and not _INSTRUMENTED:
+            # The full level times every function, which only a server start
+            # can set up: ask the next start for it, and run the light level now
+            request_full_next_start(log_folder)
+            level = LIGHT
         stop("restart")
         start(log_folder, level=level, minutes=minutes)
-        return status()
+        return {**status(), "full_next_start": full_next_start(log_folder)}
 
 
 def _describe(level: str, minutes: Optional[float]) -> None:

@@ -51,7 +51,8 @@ def test_the_switch_turns_the_trace_on_and_off_and_the_status_follows(state):
     assert _json(_get(state, "/api/trace")) == on
 
     off = _json(_post(state, "/api/trace/switch", {"on": False}))
-    assert off == {"on": False, "path": "", "level": "", "ends_at": None, "full_available": False}
+    assert off == {"on": False, "path": "", "level": "", "ends_at": None, "full_available": False,
+                   "full_next_start": False}
     assert _json(_get(state, "/api/trace")) == off
     # The closed trace stays readable
     text = _get(state, "/api/trace.txt?lines=5000").body.decode()
@@ -72,9 +73,17 @@ def test_the_switch_takes_a_time_limit_and_refuses_bad_requests(state):
     ):
         with pytest.raises((TypeError, ValueError)):
             _post(state, "/api/trace/switch", body)
-    # The full level times every function, so it needs a start with --trace
-    with pytest.raises(ValueError, match="--trace"):
-        _post(state, "/api/trace/switch", {"on": True, "level": "full"})
+    # The full level times every function, so only a server start can set it
+    # up: the switch asks the next start for it and runs the light level now
+    # (2026-11-18), and the next start takes the request once
+    asked = _json(_post(state, "/api/trace/switch", {"on": True, "level": "full"}))
+    assert asked["on"] is True and asked["level"] == "light" and asked["full_next_start"] is True
+    assert _json(_get(state, "/api/trace"))["full_next_start"] is True
+    from nkcolor_webui import perf_trace as trace_module
+
+    assert trace_module.take_full_next_start(state.crash_log_path.parent) is True
+    assert trace_module.take_full_next_start(state.crash_log_path.parent) is False
+    _post(state, "/api/trace/switch", {"on": False})
 
 
 def test_the_server_log_tail_follows_a_growing_file(state):

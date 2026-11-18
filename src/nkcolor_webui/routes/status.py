@@ -246,7 +246,11 @@ def get(
 
     if request.path == "/api/trace":
         EmptyRequest.from_mapping(request.query)
-        return _json(TraceStatusResponse.from_mapping(perf_trace.status()))
+        server_log = getattr(state, "crash_log_path", None)
+        folder = None if server_log is None else Path(server_log).parent
+        return _json(TraceStatusResponse.from_mapping(
+            {**perf_trace.status(), "full_next_start": perf_trace.full_next_start(folder)}
+        ))
 
     if request.path == "/api/trace.txt":
         # The current trace, or the last one of this server run when it is off

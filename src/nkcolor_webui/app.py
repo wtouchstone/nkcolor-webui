@@ -4448,70 +4448,88 @@ class State:
                     operation_id=operation_id, capture_id=capture_id, cache_layer="memory",
                 )
             return cached
-        with self._prepare_lock(capture_id):
-            cached = self.editor_service.get_context(cache_key)
-            if cached is not None:
-                if operation_id:
-                    log_status(
-                        LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
-                        operation_id=operation_id, capture_id=capture_id,
-                        cache_layer="memory-after-wait",
-                    )
-                return cached
-            started = time.perf_counter()
-            with self.capture_lock:
-                if generation != self.project_generation:
-                    raise StaleProjectError("the project changed before image preparation")
-                source_item = self.captures.get(capture_id)
-                if source_item is None or source_item.get("hidden"):
-                    raise ValueError("unknown scan")
-                if source_item.get("process") == "unreadable":
-                    raise ValueError(str(source_item.get("warning") or "the TIFF cannot be read"))
-                item = dict(source_item)
-                active_id = self.active_capture_id
-                project = self.project
-                prepared_store, prepared_key = self._prepared_store_for(item)
-            image = Path(item["image"])
-            capture = Path(item["path"])
+        with perf_trace.span("open.prepare-lock-wait", capture_id=capture_id):
+            lock = self._prepare_lock(capture_id)
+            lock.acquire()
+        try:
+            return self._prepare_capture_context_locked(
+                capture_id, generation, cache_key, wants_banding,
+                prepared_editor=prepared_editor, operation_id=operation_id,
+            )
+        finally:
+            lock.release()
+
+    def _prepare_capture_context_locked(
+        self, capture_id, generation, cache_key, wants_banding, *, prepared_editor, operation_id,
+    ) -> Dict[str, object]:
+        cached = self.editor_service.get_context(cache_key)
+        if cached is not None:
             if operation_id:
                 log_status(
-                    LOGGER, "NKCOLOR_IMAGE_OPEN", "prepare-start",
+                    LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
                     operation_id=operation_id, capture_id=capture_id,
-                    image=image.name, nikon=bool(item.get("nikon_available")),
+                    cache_layer="memory-after-wait",
                 )
-            transform = None
-            if wants_banding and item.get("nikon_available"):
-                transform = self._banding_transform(item, capture)
-            if transform is not None:
-                # The prepared previews and the scan-publication session hold
-                # the stored pixels; a corrected session builds its own and
-                # never writes them to the shared prepared store.
-                prepared = None
-                prepared_editor = None
-            else:
-                prepared = prepared_store.load(prepared_key, image)
-            cache_layer = (
-                "scan-publication"
-                if prepared_editor is not None
-                else "disk" if prepared is not None else "source"
+            return cached
+        started = time.perf_counter()
+        with self.capture_lock:
+            if generation != self.project_generation:
+                raise StaleProjectError("the project changed before image preparation")
+            source_item = self.captures.get(capture_id)
+            if source_item is None or source_item.get("hidden"):
+                raise ValueError("unknown scan")
+            if source_item.get("process") == "unreadable":
+                raise ValueError(str(source_item.get("warning") or "the TIFF cannot be read"))
+            item = dict(source_item)
+            active_id = self.active_capture_id
+            project = self.project
+            prepared_store, prepared_key = self._prepared_store_for(item)
+        image = Path(item["image"])
+        capture = Path(item["path"])
+        if operation_id:
+            log_status(
+                LOGGER, "NKCOLOR_IMAGE_OPEN", "prepare-start",
+                operation_id=operation_id, capture_id=capture_id,
+                image=image.name, nikon=bool(item.get("nikon_available")),
             )
-            if prepared_editor is not None:
-                editor = prepared_editor
-                if isinstance(editor, NikonEditSession):
-                    editor.set_roll_conversion(self._roll_conversion_for_item(item))
-                scan_hash = str(item.get("scan_hash") or file_sha256(image))
-                layout = getattr(editor, "layout", None)
-                prepared = None
-            elif item.get("nikon_available"):
-                bundle = CaptureBundle.load(
-                    capture,
-                    verify=False,
-                    cache_root=self._packed_cache_root(capture),
-                )
-                frame_context = self.editor_service.get_or_create_nikon_context(
-                    capture_id,
-                    lambda: NikonFrameContext.from_capture(bundle, key=capture_id),
-                )
+        transform = None
+        if wants_banding and item.get("nikon_available"):
+            with perf_trace.span("open.banding-transform", capture_id=capture_id):
+                transform = self._banding_transform(item, capture)
+        if transform is not None:
+            # The prepared previews and the scan-publication session hold
+            # the stored pixels; a corrected session builds its own and
+            # never writes them to the shared prepared store.
+            prepared = None
+            prepared_editor = None
+        else:
+            with perf_trace.span("open.prepared-load", capture_id=capture_id) as traced:
+                prepared = prepared_store.load(prepared_key, image)
+                if traced is not None:
+                    traced["found"] = prepared is not None
+        cache_layer = (
+            "scan-publication"
+            if prepared_editor is not None
+            else "disk" if prepared is not None else "source"
+        )
+        if prepared_editor is not None:
+            editor = prepared_editor
+            if isinstance(editor, NikonEditSession):
+                editor.set_roll_conversion(self._roll_conversion_for_item(item))
+            scan_hash = str(item.get("scan_hash") or file_sha256(image))
+            layout = getattr(editor, "layout", None)
+            prepared = None
+        elif item.get("nikon_available"):
+            bundle = CaptureBundle.load(
+                capture,
+                verify=False,
+                cache_root=self._packed_cache_root(capture),
+            )
+            frame_context = self.editor_service.get_or_create_nikon_context(
+                capture_id,
+                lambda: NikonFrameContext.from_capture(bundle, key=capture_id),
+            )
+            with perf_trace.span("open.editor", capture_id=capture_id, prepared=prepared is not None):
                 editor = NikonEditSession(
                     capture,
                     preview_sources=None if prepared is None else prepared.sources,
@@ -4526,55 +4544,59 @@ class State:
                     roll_conversion=self._roll_conversion_for_item(item),
                     raw_transform=transform,
                     source_revision=BANDING_REVISION if transform is not None else "raw",
+                    headroom_source=None if prepared is None else prepared.headroom,
                 )
-                scan = editor.bundle.manifest["scan"]
-                scan_hash = str(editor.bundle.manifest["sha256"][scan["file"]])
-                layout = None
-            else:
-                editor = FileEditSession(
-                    image,
-                    str(item["process"]),
-                    slide=item.get("slide"),
-                    preview_sources=None if prepared is None else prepared.sources,
-                    layout=None if prepared is None else prepared.layout,
-                    density_bounds=None if prepared is None else prepared.density_bounds,
-                )
-                scan_hash = str(item.get("scan_hash") or file_sha256(image))
-                layout = editor.layout
-            crop_root = Path(item["metadata"]) / "nkcolor"
-            crop_record = CropRecord(crop_root)
+            scan = editor.bundle.manifest["scan"]
+            scan_hash = str(editor.bundle.manifest["sha256"][scan["file"]])
+            layout = None
+        else:
+            editor = FileEditSession(
+                image,
+                str(item["process"]),
+                slide=item.get("slide"),
+                preview_sources=None if prepared is None else prepared.sources,
+                layout=None if prepared is None else prepared.layout,
+                density_bounds=None if prepared is None else prepared.density_bounds,
+            )
+            scan_hash = str(item.get("scan_hash") or file_sha256(image))
+            layout = editor.layout
+        crop_root = Path(item["metadata"]) / "nkcolor"
+        crop_record = CropRecord(crop_root)
+        with perf_trace.span("open.autocrop", capture_id=capture_id):
             autocrop = crop_record.load(image, scan_hash)
             if autocrop is None:
                 autocrop = crop_record.load_or_detect(image, scan_hash, editor.full_source)
-            density_crop = recovery_raw_bounds(
-                self._saved_geometry(capture_id),
-                autocrop.bounds,
-                editor.full_source_shape,
-            )
-            density_key = None
-            if self.precalibration_enabled():
-                density_key = _density_bounds_key(editor, density_crop, str(item["process"]))
-                if (
-                    prepared is not None
-                    and prepared.density_bounds is not None
-                    and prepared.density_bounds_key == density_key
-                ):
-                    # Same pixels, crop, roll conversion and code: measured
-                    # before. Measuring again was 39 % of each folder open's
-                    # prepare time on the Windows server (2026-11-12).
-                    density_bounds = np.asarray(prepared.density_bounds, dtype=np.float32)
-                else:
-                    density_bounds = editor.density_bounds_for_crop(density_crop)
-                    if prepared is not None:
-                        prepared_store.update_density_bounds(
-                            prepared_key, image, density_bounds, density_key
-                        )
-                density_method = None
+        density_crop = recovery_raw_bounds(
+            self._saved_geometry(capture_id),
+            autocrop.bounds,
+            editor.full_source_shape,
+        )
+        density_key = None
+        if self.precalibration_enabled():
+            density_key = _density_bounds_key(editor, density_crop, str(item["process"]))
+            if (
+                prepared is not None
+                and prepared.density_bounds is not None
+                and prepared.density_bounds_key == density_key
+            ):
+                # Same pixels, crop, roll conversion and code: measured
+                # before. Measuring again was 39 % of each folder open's
+                # prepare time on the Windows server (2026-11-12).
+                density_bounds = np.asarray(prepared.density_bounds, dtype=np.float32)
             else:
-                # No pre-calibration code runs: the frame gets the unused axis
-                density_bounds = np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)
-                density_method = NIKON_ONLY_DENSITY_METHOD
-            if prepared is None and transform is None:
+                with perf_trace.span("open.density-bounds", capture_id=capture_id):
+                    density_bounds = editor.density_bounds_for_crop(density_crop)
+                if prepared is not None:
+                    prepared_store.update_density_bounds(
+                        prepared_key, image, density_bounds, density_key
+                    )
+            density_method = None
+        else:
+            # No pre-calibration code runs: the frame gets the unused axis
+            density_bounds = np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)
+            density_method = NIKON_ONLY_DENSITY_METHOD
+        if prepared is None and transform is None:
+            with perf_trace.span("open.prepared-save", capture_id=capture_id):
                 prepared = prepared_store.save(
                     prepared_key,
                     image,
@@ -4586,57 +4608,84 @@ class State:
                     density_bounds_method=density_method,
                     density_bounds_key=density_key,
                 )
-            if prepared_editor is not None:
-                editor.sources = dict(prepared.sources)
-                editor.infrared_sources = dict(prepared.infrared_sources)
-            editor.release_full_source()
-            context = {
-                "banding": transform is not None,
-                "editor": editor,
-                "autocrop": autocrop,
-                "render_cache": RenderCache(editor, autocrop.bounds),
-                "editor_preview_cache": EditorPreviewCache(editor, autocrop.bounds),
-                "full_base_cache": FullBaseCache(
-                    editor,
-                    autocrop.bounds,
-                    progress=self.update_render_activity,
-                ),
-                "histogram_cache": {"lock": threading.Lock(), "values": {}},
-            }
-            context["crop_preview_cache"] = CropPreviewCache(
-                editor, context["full_base_cache"]
+        if prepared_editor is not None:
+            editor.sources = dict(prepared.sources)
+            editor.infrared_sources = dict(prepared.infrared_sources)
+        self._keep_headroom_grid(editor, prepared, prepared_store, prepared_key, image, transform, capture_id)
+        editor.release_full_source()
+        context = {
+            "banding": transform is not None,
+            "editor": editor,
+            "autocrop": autocrop,
+            "render_cache": RenderCache(editor, autocrop.bounds),
+            "editor_preview_cache": EditorPreviewCache(editor, autocrop.bounds),
+            "full_base_cache": FullBaseCache(
+                editor,
+                autocrop.bounds,
+                progress=self.update_render_activity,
+            ),
+            "histogram_cache": {"lock": threading.Lock(), "values": {}},
+        }
+        context["crop_preview_cache"] = CropPreviewCache(
+            editor, context["full_base_cache"]
+        )
+        context["raw_preview_cache"] = RawPreviewCache(editor, image)
+        # A problem the roll conversion worked around shows on the frame
+        # and the frame still renders (user direction, 2026-11-07)
+        conversion_warning = getattr(editor, "conversion_warning", None)
+        render_warning = None if conversion_warning is None else conversion_warning()
+        with self.capture_lock:
+            if generation != self.project_generation:
+                raise StaleProjectError("the project changed during image preparation")
+            current = self.captures.get(capture_id)
+            if current is None or current.get("hidden"):
+                raise ValueError("the scan is no longer available")
+            if Path(current["image"]) != Path(item["image"]):
+                raise StaleProjectError("the scan changed during image preparation")
+            current["render_warning"] = render_warning
+            current["prepared"] = True
+            current["cache_ready"] = True
+            current["density_bounds"] = density_bounds.tolist()
+            current["scan_hash"] = scan_hash
+        self._prepared_density_bounds()
+        self._restore_prepared_renders(item, context)
+        self.editor_service.put_context(cache_key, context)
+        if operation_id:
+            log_status(
+                LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
+                operation_id=operation_id,
+                capture_id=capture_id,
+                cache_layer=cache_layer,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                full_pixels_retained=editor._full_source is not None,
             )
-            context["raw_preview_cache"] = RawPreviewCache(editor, image)
-            # A problem the roll conversion worked around shows on the frame
-            # and the frame still renders (user direction, 2026-11-07)
-            conversion_warning = getattr(editor, "conversion_warning", None)
-            render_warning = None if conversion_warning is None else conversion_warning()
-            with self.capture_lock:
-                if generation != self.project_generation:
-                    raise StaleProjectError("the project changed during image preparation")
-                current = self.captures.get(capture_id)
-                if current is None or current.get("hidden"):
-                    raise ValueError("the scan is no longer available")
-                if Path(current["image"]) != Path(item["image"]):
-                    raise StaleProjectError("the scan changed during image preparation")
-                current["render_warning"] = render_warning
-                current["prepared"] = True
-                current["cache_ready"] = True
-                current["density_bounds"] = density_bounds.tolist()
-                current["scan_hash"] = scan_hash
-            self._prepared_density_bounds()
-            self._restore_prepared_renders(item, context)
-            self.editor_service.put_context(cache_key, context)
-            if operation_id:
-                log_status(
-                    LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",
-                    operation_id=operation_id,
-                    capture_id=capture_id,
-                    cache_layer=cache_layer,
-                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
-                    full_pixels_retained=editor._full_source is not None,
-                )
-            return context
+        return context
+
+    def _keep_headroom_grid(self, editor, prepared, prepared_store, prepared_key, image, transform, capture_id) -> None:
+        """Save the highlight headroom grid with the prepared previews.
+
+        Every render with highlight recovery reads it (2026-11-18: each
+        Windows thumbnail page-faulted through the 360 MB scan for its own
+        sample). With the full scan in memory the grid costs nothing; a
+        frame prepared by an older build reads the grid's rows once, in the
+        background, and keeps them.
+        """
+        if transform is not None or not isinstance(editor, NikonEditSession) or prepared is None:
+            return
+        if prepared.headroom is not None:
+            return
+        if editor._full_source is not None:
+            prepared_store.update_headroom(prepared_key, image, editor.headroom_grid())
+            return
+
+        def build(_context) -> None:
+            prepared_store.update_headroom(prepared_key, image, editor.headroom_grid())
+
+        self.work_queue.submit(
+            f"Save highlight samples {self.capture_label(capture_id)}",
+            WorkPriority.THUMBNAIL, build, category="thumbnail",
+            key=f"headroom-grid:{capture_id}:{prepared_key}", group="background",
+        )
 
     def _warm_prepared_capture(
         self, capture_id: str, generation: Optional[int] = None

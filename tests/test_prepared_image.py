@@ -201,3 +201,22 @@ def test_old_metadata_gets_array_records_and_the_cache_follows_the_file(tmp_path
     # metadata file is seen at once
     metadata_path.unlink()
     assert PreparedImageStore(tmp_path / "prepared").load("item", source) is None
+
+
+def test_the_headroom_grid_is_kept_with_the_prepared_previews(tmp_path):
+    """2026-11-18: each Windows thumbnail read its own highlight headroom
+    sample from the 360 MB scan. The grid is saved once beside the previews
+    and comes back with them; a source change drops it with the rest."""
+    source = tmp_path / "scan.tiff"
+    source.write_bytes(b"scan")
+    store = PreparedImageStore(tmp_path / "prepared")
+    sources = {name: np.full((2, 3, 3), 100, np.uint16) for name in ("draft", "display", "editor")}
+    store.save("item", source, sources, np.zeros((3, 2)), (2, 3, 3))
+    assert store.load("item", source).headroom is None
+    grid = np.arange(4 * 5 * 3, dtype=np.uint16).reshape(4, 5, 3)
+    store.update_headroom("item", source, grid)
+    loaded = store.load("item", source)
+    assert np.array_equal(loaded.headroom, grid)
+    assert np.array_equal(loaded.sources["editor"], sources["editor"])
+    source.write_bytes(b"changed scan")
+    assert store.load("item", source) is None

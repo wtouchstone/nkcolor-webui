@@ -343,7 +343,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     LOGGER.info("server log: %s", log_path)
     LOGGER.debug("nkscan executable: %s", nkscan)
     print(f"Server log: {log_path}", flush=True)
-    if args.trace or perf_trace.requested():
+    # A full trace asked for from Preferences starts here, once (2026-11-18)
+    if perf_trace.take_full_next_start(log_path.parent) or args.trace or perf_trace.requested():
         trace = perf_trace.start(log_path.parent)
         LOGGER.info("performance trace: %s", trace)
         print(f"Performance trace: {trace}", flush=True)
