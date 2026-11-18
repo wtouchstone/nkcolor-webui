@@ -16,10 +16,11 @@
   // 2026-11-18: "you can see where the info is coming from and what the
   // potential issue is"): test chart greys, the roll's frames, or nothing
   // (the curve is extended there).
-  const DENSITY_SOURCE_TITLES = Object.freeze({
-    charts: 'From the test chart greys',
-    roll: 'From the roll frames',
-    none: 'No data: the curve is extended here',
+  // The key under the curve names each colour (user request, 2026-11-18).
+  const DENSITY_SOURCE_LABELS = Object.freeze({
+    charts: 'Test chart greys',
+    roll: 'Roll frames',
+    none: 'No data (extended)',
   });
   const densityX = value => 18 + 268 * value;
   const densityY = value => 202 - 184 * value;
@@ -185,8 +186,9 @@
         for (const [name, element] of Object.entries(densityElements)) {
           requireElement(element, `density ${name}`);
         }
-        // Optional: the background that shows each curve stretch's source
+        // Optional: the background that shows each curve stretch's source, and its key
         densityElements.sources = elements.densitySources || null;
+        densityElements.sourceKey = elements.densitySourceKey || null;
         for (const name of [
           'CurveEditor',
           'evaluateCurve',
@@ -1000,6 +1002,7 @@
       const target = this._densityElements.sources;
       if (!target) return;
       const stretches = this._densitySources?.[channel];
+      this._drawDensitySourceKey(Array.isArray(stretches));
       if (!Array.isArray(stretches)) {
         target.replaceChildren();
         return;
@@ -1014,18 +1017,29 @@
         at = Math.max(at, end);
       }
       if (at < 1) parts.push({source: 'none', start: at, end: 1});
-      target.replaceChildren(...parts.map(part => {
-        const rect = this.services.createSvgNode('rect', {
-          x: densityX(part.start),
-          y: densityY(1),
-          width: Math.max(0, densityX(part.end) - densityX(part.start)),
-          height: densityY(0) - densityY(1),
-          class: `density-source density-source-${part.source}`,
-        });
-        const title = this.services.createSvgNode('title', {});
-        title.textContent = DENSITY_SOURCE_TITLES[part.source];
-        rect.append(title);
-        return rect;
+      target.replaceChildren(...parts.map(part => this.services.createSvgNode('rect', {
+        x: densityX(part.start),
+        y: densityY(1),
+        width: Math.max(0, densityX(part.end) - densityX(part.start)),
+        height: densityY(0) - densityY(1),
+        class: `density-source density-source-${part.source}`,
+      })));
+    }
+
+    _drawDensitySourceKey(shown) {
+      const key = this._densityElements.sourceKey;
+      if (!key) return;
+      key.hidden = !shown;
+      if (!shown || key.childElementCount) return;
+      const doc = key.ownerDocument;
+      key.replaceChildren(...Object.entries(DENSITY_SOURCE_LABELS).map(([source, label]) => {
+        const item = doc.createElement('span');
+        item.className = 'density-source-key-item';
+        item.dataset.source = source;
+        const swatch = doc.createElement('span');
+        swatch.className = `density-source-swatch density-source-${source}`;
+        item.append(swatch, label);
+        return item;
       }));
     }
 

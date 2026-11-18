@@ -49,6 +49,12 @@ body.density-popup-body{height:100vh;min-height:0;padding:16px;overflow:hidden;b
 .density-curve-plot .density-source-charts{fill:var(--green)}
 .density-curve-plot .density-source-roll{fill:var(--gold)}
 .density-curve-plot .density-source-none{fill:var(--red)}
+.density-source-key{display:flex;flex-wrap:wrap;gap:4px 12px;margin:4px 0 2px;color:var(--muted);font-size:11px}
+.density-source-key-item{display:inline-flex;align-items:center;gap:5px}
+.density-source-swatch{width:10px;height:10px;border-radius:2px;opacity:.6}
+.density-source-swatch.density-source-charts{background:var(--green)}
+.density-source-swatch.density-source-roll{background:var(--gold)}
+.density-source-swatch.density-source-none{background:var(--red)}
 .precalibration-card.has-light>span[data-frame-role=caption]{padding-right:44px}
 .precalibration-card>.frame-badges{right:7px;bottom:5px}
 .precalibration-grid.identify-charts .precalibration-card{cursor:crosshair}

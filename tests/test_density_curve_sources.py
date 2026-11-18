@@ -4,6 +4,7 @@ User direction, 2026-11-18: fill the background of each stretch of a
 pre-calibration curve by where its data comes from: green for test chart
 greys, yellow for the roll's frames, red where no data supports it (the
 curve is extended there). Neutralize sends the stretches with its result.
+A key under the curve names each colour (user request, 2026-11-18).
 """
 
 from __future__ import annotations
@@ -38,18 +39,21 @@ def test_the_density_curve_fills_each_stretch_by_its_source():
                 source:rect.getAttribute('class').replace('density-source density-source-',''),
                 start:Math.round((Number(rect.getAttribute('x'))-18)/268*1000)/1000,
                 end:Math.round((Number(rect.getAttribute('x'))+Number(rect.getAttribute('width'))-18)/268*1000)/1000,
-                title:rect.querySelector('title')?.textContent||'',
                 fill:getComputedStyle(rect).fill}));
-              const before=read();
+              const keyBox=document.getElementById('densitySourceKey');
+              const key=()=>({hidden:keyBox.hidden,items:[...keyBox.children].map(item=>({
+                source:item.dataset.source,label:item.textContent,
+                swatch:getComputedStyle(item.querySelector('.density-source-swatch')).backgroundColor}))});
+              const before=read();const keyBefore=key();
               precalibrationFeature.setDensitySources(%s);
-              channel.value='red';precalibrationFeature.drawDensity();const red=read();
+              channel.value='red';precalibrationFeature.drawDensity();const red=read();const keyShown=key();
               channel.value='green';precalibrationFeature.drawDensity();const green=read();
               channel.value='blue';precalibrationFeature.drawDensity();const blue=read();
               // Behind the histogram and the curve
               const plot=document.getElementById('curvePlot');
               const order=[...plot.children].map(node=>node.id).filter(Boolean);
-              precalibrationFeature.setDensitySources(null);const cleared=read();
-              return {before,red,green,blue,order,cleared};
+              precalibrationFeature.setDensitySources(null);const cleared=read();const keyCleared=key();
+              return {before,red,green,blue,order,cleared,keyBefore,keyShown,keyCleared};
             })()
             """ % __import__("json").dumps(SOURCES)
         )
@@ -58,9 +62,13 @@ def test_the_density_curve_fills_each_stretch_by_its_source():
     parts = [(item["source"], item["start"], item["end"]) for item in result["red"]]
     assert parts == [("none", 0.0, 0.05), ("roll", 0.05, 0.2), ("charts", 0.2, 0.45),
                      ("roll", 0.45, 0.7), ("none", 0.7, 1.0)]
-    titles = {item["source"]: item["title"] for item in result["red"]}
-    assert titles == {"none": "No data: the curve is extended here", "roll": "From the roll frames",
-                      "charts": "From the test chart greys"}
+    # The key names each colour, in the same colours, only while there are sources
+    assert result["keyBefore"]["hidden"] is True and result["keyCleared"]["hidden"] is True
+    assert result["keyShown"]["hidden"] is False
+    assert [(item["source"], item["label"]) for item in result["keyShown"]["items"]] == [
+        ("charts", "Test chart greys"), ("roll", "Roll frames"), ("none", "No data (extended)")]
+    assert [item["swatch"] for item in result["keyShown"]["items"]] == [
+        "rgb(103, 211, 145)", "rgb(233, 174, 72)", "rgb(237, 102, 102)"]
     fills = {item["source"]: item["fill"] for item in result["red"]}
     assert fills == {"charts": "rgb(103, 211, 145)", "roll": "rgb(233, 174, 72)", "none": "rgb(237, 102, 102)"}
     assert [(item["source"], item["start"], item["end"]) for item in result["green"]] == [

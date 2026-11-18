@@ -62,20 +62,20 @@ EXPECTED_STYLE_HASHES = {
     # 2026-11-18: one pre-calibration curve: the test chart correction switch
     # and its "Density to add" chart left the panel, and the density curve
     # gained its source background. Every later element moves, so every
-    # mode's hash changes.
+    # mode's hash changes. Then the density curve gained its colour key.
     (1280, 900): {
-        "scan": "2d172cf7128968ace657cc0f927748c5f520dc632a9b0691be39b1df00f39ad9",
-        "precalibration": "6a3f25337636a6321f0f0cae76d58e8814fe7075c10b8413b18136d5587c7bb6",
-        "edit": "d49759a71e693618982fb0b485bf0023f2ef45c63b3756148c2007b2e1de3e3a",
-        "export": "f2cc8aebe6a00aacefdbeab0b9c79c7e437302bfd8e8889732cada67db1d1b58",
-        "viewer": "0d295022384e9d99d1d81e05222b96a7c922234572a6ac8afd2492b2be927fad",
+        "scan": "312128cb9006258ec3f70bf0266d6099d12188111c277c174518d2284a9bda49",
+        "precalibration": "5fc39ef3ff2d2632a23ee443c62ef4e1f289e3f9f5bdc98f3c8bd192c4bf5be7",
+        "edit": "6af019c8dbe49fbc681d88d61635834173d17acc4b9a305db443fd7ed97bfcad",
+        "export": "fd7a7fba193394b51b26aea583ce483d7edfc1facb8f9c27960768c3c50fa857",
+        "viewer": "53f0135a83ac710436a1e4f6a3dee0bd1ef2191e635530e0cb4f97ff9f768b7a",
     },
     (780, 700): {
-        "scan": "4112817a1e8d8fea00144e6dca3a52ab9522f8d7aa58be96de572fd988b79c76",
-        "precalibration": "ec17b650760e282334d6d9225335f9a54f4049886f2c6d3d900fa91ffab2fe06",
-        "edit": "ad95c640f5df86c5d07e217f6656c4cca6d9a578652154c2575dd6e5ae1fdce3",
-        "export": "b5447510d87dc1926d0bcd92c82138ee360755db3820f59d1339320ca93bf4f1",
-        "viewer": "78a1681340f439c4305e81b32412ec46fe5b80a3435f9f4d9eb91859a1a43517",
+        "scan": "2732ef38eba4dbe75a556521fb7279b848a4f492c7d33fe6f1778f2f0c47ccf1",
+        "precalibration": "cdf5795d2a38ca51a3104e4b3538779b6b856acdc5609e3531c206a9cb7a546f",
+        "edit": "a21cb61ea51946d6bd64898b6b782d8d05f2971cea706943ea951d969e6e8144",
+        "export": "472bdbd062bfabdb637caa93dd2af3d96987262aa583f469121b74fc11099566",
+        "viewer": "d9e63fd3dd77a87bc8d6fea8ed2dd71c8ca16fa38ea29672eeacee04e4156127",
     },
 }
 
@@ -131,7 +131,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_622_unique_rules():
+def test_split_contains_628_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -168,10 +168,11 @@ def test_split_contains_622_unique_rules():
     # Edit status of a pipeline that is not validated (626).
     # 2026-11-18: -4: one pre-calibration curve. The "Density to add" chart's
     # 8 rules left; the density curve's source background added 4 (622).
+    # Then +6: the key under the density curve names each colour (628).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 622
-    assert len(proposed) == 622
+    assert sum(proposed.values()) == 628
+    assert len(proposed) == 628
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 
