@@ -736,3 +736,73 @@ def test_open_folder_keeps_the_dialog_and_shows_why_when_the_server_does_not_ans
         },
         "recovered": {"dialog": {"open": True, "closeCount": 0}, "folders": ["one"]},
     }
+
+
+def test_export_folder_follows_the_open_project_folder(browser):
+    # Each row: the Export folder field, the previous project folder, the new
+    # project folder, and the field that the user must see afterwards.
+    cases = [
+        # The field holds the previous folder or a folder inside it: it moves.
+        ["/scans/old", "/scans/old", "/scans/new", "/scans/new"],
+        ["/scans/old/exports", "/scans/old", "/scans/new", "/scans/new/exports"],
+        ["/scans/old/exports/web", "/scans/old", "/scans/new", "/scans/new/exports/web"],
+        ["/scans/old/exports/", "/scans/old/", "/scans/new/", "/scans/new/exports"],
+        # An empty field gets the default folder under the new project folder.
+        ["", "/scans/old", "/scans/new", "/scans/new/exports"],
+        ["", "", "/scans/new", "/scans/new/exports"],
+        # A folder outside the previous project folder belongs to the user.
+        ["/pictures", "/scans/old", "/scans/new", "/pictures"],
+        ["/Users/x/Pictures", "/scans/old", "/scans/new", "/Users/x/Pictures"],
+        ["/scans", "/scans/old", "/scans/new", "/scans"],
+        # A sibling that only shares the name prefix is not inside the folder.
+        ["/scans/old2/exports", "/scans/old", "/scans/new", "/scans/old2/exports"],
+        ["/scans/old-exports", "/scans/old", "/scans/new", "/scans/old-exports"],
+        # The first folder of a session leaves a typed folder alone.
+        ["/pictures", "", "/scans/new", "/pictures"],
+        # Windows paths: backslashes, a trailing backslash, and letter case.
+        ["C:\\scans\\old\\exports", "C:\\scans\\old", "C:\\scans\\new",
+         "C:\\scans\\new\\exports"],
+        ["c:\\SCANS\\Old\\exports\\", "C:\\scans\\old\\", "D:\\film\\new\\",
+         "D:\\film\\new\\exports"],
+        ["C:/scans/old/exports", "C:\\scans\\old", "C:\\scans\\new", "C:\\scans\\new\\exports"],
+        ["C:\\scans\\old2\\exports", "C:\\scans\\old", "C:\\scans\\new", "C:\\scans\\old2\\exports"],
+        ["C:\\Pictures", "C:\\scans\\old", "C:\\scans\\new", "C:\\Pictures"],
+        ["", "C:\\scans\\old", "C:\\scans\\new", "C:\\scans\\new\\exports"],
+        # A path on another case-sensitive tree does not fold letter case.
+        ["/scans/OLD/exports", "/scans/old", "/scans/new", "/scans/OLD/exports"],
+    ]
+    result = browser.evaluate(
+        f"""
+        (async () => {{
+          const {{ProjectFeature, exportFolderAfterProjectChange}} = globalThis.NkcolorProjectFeature;
+          const cases = {json.dumps(cases)};
+          const pure = cases.map(([field, previous, next]) =>
+            exportFolderAfterProjectChange(field, previous, next));
+          // The same rule runs when the feature takes a new project folder.
+          const viaFeature = cases.map(([field, previous, next]) => {{
+            const elements = makeProjectElements();
+            const feature = new ProjectFeature({{
+              elements, request: async () => ({{}}), readStartPath: () => '',
+            }});
+            feature.setProject(previous, []);
+            elements.exportFolder.value = field;
+            feature.setProject(next, []);
+            return elements.exportFolder.value;
+          }});
+          // Taking the same folder again must not touch an empty field.
+          const elements = makeProjectElements();
+          const feature = new ProjectFeature({{
+            elements, request: async () => ({{}}), readStartPath: () => '',
+          }});
+          feature.setProject('/scans/new', []);
+          elements.exportFolder.value = '';
+          feature.setProject('/scans/new', [{{id: 'one'}}]);
+          return {{pure, viaFeature, unchangedFolder: elements.exportFolder.value}};
+        }})()
+        """
+    )
+
+    expected = [case[3] for case in cases]
+    assert result["pure"] == expected
+    assert result["viaFeature"] == expected
+    assert result["unchangedFolder"] == ""

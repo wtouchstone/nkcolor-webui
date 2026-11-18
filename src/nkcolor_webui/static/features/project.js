@@ -35,6 +35,46 @@
     return lines.join('\n\n');
   }
 
+  /** Split a path into its parts, and say whether it is a Windows-style path. */
+  function pathParts(path) {
+    const text = String(path || '').trim();
+    const windows = /^[A-Za-z]:/.test(text) || text.startsWith('\\\\') || text.includes('\\');
+    const slashed = text.replace(/\\/g, '/');
+    const root = /^\/\/[^/]/.test(slashed) ? '//' : (slashed.startsWith('/') ? '/' : '');
+    const parts = slashed.split('/').filter(Boolean);
+    return {windows, root, parts};
+  }
+
+  /**
+   * Choose the Export folder after the open project folder changes.
+   *
+   * A field that is empty gets `<new project>/exports`. A field that holds the
+   * previous project folder, or a folder inside it, moves to the same place
+   * under the new project folder. Any other value belongs to the user and is
+   * returned unchanged. Both separator styles match, trailing separators are
+   * ignored, and a Windows-style path compares without regard to case. A
+   * sibling such as `<previous>2` is not inside `<previous>`.
+   */
+  function exportFolderAfterProjectChange(current, previousProject, nextProject) {
+    const field = String(current || '');
+    const next = pathParts(nextProject);
+    if (!next.parts.length && !next.root) return field;
+    const separator = next.windows && !String(nextProject).includes('/') ? '\\' : '/';
+    const under = (...tail) => next.root.replace(/\//g, separator)
+      + [...next.parts, ...tail].join(separator);
+    if (!field.trim()) return under('exports');
+    const previous = pathParts(previousProject);
+    const old = pathParts(field);
+    if (!previous.parts.length && !previous.root) return field;
+    if (old.root !== previous.root || old.parts.length < previous.parts.length) return field;
+    const fold = previous.windows || old.windows;
+    const same = (a, b) => (fold ? a.toLowerCase() === b.toLowerCase() : a === b);
+    for (let index = 0; index < previous.parts.length; index += 1) {
+      if (!same(old.parts[index], previous.parts[index])) return field;
+    }
+    return under(...old.parts.slice(previous.parts.length));
+  }
+
   class ProjectFeature {
     constructor(options = {}) {
       const elements = options.elements || {};
@@ -161,7 +201,15 @@
     }
 
     setProject(path, library) {
+      const previousPath = this._projectPath;
       this._projectPath = String(path || '');
+      // Every change of the open folder passes through here, whether the user
+      // opened it or the server reported it. The Export folder follows it.
+      if (this._projectPath && this._projectPath !== previousPath) {
+        this._elements.exportFolder.value = exportFolderAfterProjectChange(
+          this._elements.exportFolder.value, previousPath, this._projectPath,
+        );
+      }
       this._library = Array.isArray(library) ? library.slice() : [];
       if (!this._elements.dialog.open) this._browserPath = this._projectPath;
       if (this._elements.projectName) {
@@ -422,5 +470,7 @@
     }
   }
 
-  root.NkcolorProjectFeature = Object.freeze({MODES, ProjectFeature, scannerHoldMessage});
+  root.NkcolorProjectFeature = Object.freeze({
+    MODES, ProjectFeature, scannerHoldMessage, exportFolderAfterProjectChange,
+  });
 })(globalThis);
