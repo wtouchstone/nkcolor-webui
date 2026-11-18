@@ -395,7 +395,53 @@ def test_selection_and_context_actions_stay_separate_from_open_image(browser):
     assert result["count"] == "3 selected"
     assert result["enabled"] == [True, True, True]
     assert ["activate", "a"] in result["events"]
-    assert ["remove", 1] in result["events"]
+    # Delete removes the scanned image of the frame, not the scanner frame
+    assert ["remove", "a"] in result["events"]
+
+
+def test_delete_removes_the_image_the_card_shows(browser):
+    """User report, 2026-11-18: "i deleted one and nothing happened". The
+    menu sent the scanner frame with the card's frame number. A frame with no
+    scan made Delete do nothing; a frame with another scan named that one."""
+    result = browser.evaluate(
+        """
+        (() => {
+          const {FrameCard, createEditModeAdapter} = NkcolorFrameCard;
+          const {KeyedList} = NkcolorBrowserState;
+          const panel = document.createElement('div');
+          panel.innerHTML = `<div id="list"></div><div id="menu" class="hidden">
+            <button data-frame-action="preview"></button><button data-frame-action="scan"></button>
+            <button data-frame-action="delete"></button></div>`;
+          document.body.append(panel);
+          const removed = [];
+          const feature = new NkcolorFrameLibraryFeature.FrameLibraryFeature({
+            elements: {editList: panel.querySelector('#list'), contextMenu: panel.querySelector('#menu')},
+            components: {FrameCard, KeyedList, createEditModeAdapter},
+            thumbnails: {load: () => {}, release: () => {}},
+            actions: {remove: item => removed.push(item.id || `frame ${item.frame}`)},
+          });
+          const old = {id: 'old', name: 'old', process: 'ready', cache_ready: true, frame: 1};
+          const lone = {id: 'lone', name: 'lone', process: 'ready', cache_ready: true, frame: 2};
+          const newer = {id: 'newer', name: 'newer', process: 'ready', cache_ready: true, frame: 1};
+          const frames = [
+            {index: 1, frame: 2, scan_capture_id: 'newer', hasThumbnail: true},
+            {index: 2, frame: 3, hasThumbnail: false},
+          ];
+          feature.update({scanFrames: frames, libraryItems: [old, lone, newer]});
+          const menu = panel.querySelector('#menu');
+          const deleteFrom = item => {
+            feature.openContextMenu({preventDefault() {}, clientX: 1, clientY: 1}, item);
+            menu.querySelector('[data-frame-action="delete"]').click();
+          };
+          deleteFrom(old);
+          deleteFrom(lone);
+          feature.dispose();panel.remove();
+          return removed;
+        })()
+        """
+    )
+
+    assert result == ["old", "lone"]
 
 
 def test_pending_and_unreadable_cards_block_open_and_selection(browser):

@@ -33,6 +33,16 @@ def _memory_limits(memory_limit_mb: int) -> Tuple[int, int]:
     return editor_capacity, frame_context_bytes
 
 
+def context_key(capture_id: str, banding: bool = False) -> str:
+    """The cache key of a capture's editing context.
+
+    A context with banding correction holds other pixels, so it has its own
+    key. ``EditorService.remove_context`` removes both keys.
+    """
+    key = str(capture_id)
+    return f"{key}#banding" if banding else key
+
+
 @dataclass(frozen=True)
 class ActiveEditor:
     """One atomic view of the selected capture and its prepared context."""
@@ -115,9 +125,17 @@ class EditorService:
         return self._nikon_frame_contexts.get_or_create(key, factory)
 
     def remove_context(self, capture_id: str) -> None:
+        """Forget every editing context of the capture.
+
+        A deleted or replaced image keeps its id when a new scan takes its
+        name. A context left under any key of that id would show the old
+        pixels (user report, 2026-11-18: "frame 2 is rendering the old,
+        deleted image").
+        """
         key = str(capture_id)
         with self._active_lock:
-            self._editor_contexts.remove(key)
+            self._editor_contexts.remove(context_key(key))
+            self._editor_contexts.remove(context_key(key, banding=True))
             self._nikon_frame_contexts.remove(key)
             if self._active is not None and self._active.capture_id == key:
                 self._active = None
@@ -250,4 +268,4 @@ class EditorService:
             return copy.deepcopy(self._render_activity)
 
 
-__all__ = ("ActiveEditor", "EditorService")
+__all__ = ("ActiveEditor", "EditorService", "context_key")

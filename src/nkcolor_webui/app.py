@@ -155,7 +155,7 @@ from .routes import (
     write_http_response,
 )
 from .scanner import DirectNkscan, NkscanCli, frame_table_base_density, log_running_nkscan
-from .services.editor_service import EditorService
+from .services.editor_service import EditorService, context_key
 from .services.banding_record_service import BandingRecordService
 from .services.chart_mark_service import ChartMarkService
 from .services.roll_analysis_service import RollAnalysisService
@@ -2114,8 +2114,7 @@ class State:
                 if frame_rotation is None:
                     frame_rotation = placement.quarter_turns
         capture_id = self._capture_id(image)
-        self.editor_service.remove_context(capture_id)
-        self.persisted_image_signatures.pop(capture_id, None)
+        self._forget_capture_state(capture_id)
         obsolete_preview = None
         preview_id = None
         with self.capture_lock:
@@ -3853,6 +3852,23 @@ class State:
         """Encode one bounded strip image for instant browser-side frame positioning."""
         return self.scan_service.strip_thumbnail()
 
+    def _forget_capture_state(self, capture_id: str) -> None:
+        """Forget everything held in memory for one image id.
+
+        The id comes from the file path. A new scan that takes a deleted or
+        replaced image's name has the same id, so nothing of the old pixels
+        may stay (user report, 2026-11-18). The saved edits stay with the
+        name.
+        """
+        if hasattr(self, "persisted_image_signatures"):
+            self.persisted_image_signatures.pop(capture_id, None)
+        if hasattr(self, "editor_service"):
+            self.editor_service.remove_context(capture_id)
+        applicable = getattr(self, "_banding_applicable", None)
+        if applicable is not None:
+            for key in [key for key in applicable if key[0] == capture_id]:
+                applicable.pop(key, None)
+
     def delete_capture(self, capture_id: str) -> Dict[str, object]:
         with self.capture_lock:
             item = self.captures.get(capture_id)
@@ -3874,10 +3890,8 @@ class State:
             if metadata.exists() and metadata.parent == self.project.sidecar.resolve():
                 shutil.move(str(metadata), str(trash / "metadata"))
             self.captures.pop(capture_id, None)
-            if hasattr(self, "persisted_image_signatures"):
-                self.persisted_image_signatures.pop(capture_id, None)
+            self._forget_capture_state(capture_id)
             if hasattr(self, "editor_service"):
-                self.editor_service.remove_context(capture_id)
                 self.editor_service.invalidate_density_bounds()
             if self.active_capture_id == capture_id:
                 self.active_capture_id = None
@@ -4048,7 +4062,7 @@ class State:
             if self.active_capture_id in replacement_ids | overwritten_ids:
                 self._clear_active_capture_locked(self.active_capture_id)
         for capture_id in replacement_ids | overwritten_ids:
-            self.editor_service.remove_context(capture_id)
+            self._forget_capture_state(capture_id)
         options["frame_items"] = frame_items
         options["scan_folder"] = str(destination)
         return self.scan_service.queue_scan(options)
@@ -4439,8 +4453,8 @@ class State:
         wants_banding = (
             self._banding_enabled(capture_id) if banding is None else bool(banding)
         ) and self._banding_applies(capture_id)
-        context_key = f"{capture_id}#banding" if wants_banding else capture_id
-        cached = self.editor_service.get_context(context_key)
+        cache_key = context_key(capture_id, banding=wants_banding)
+        cached = self.editor_service.get_context(cache_key)
         if cached is not None:
             if operation_id:
                 log_status(
@@ -4449,7 +4463,7 @@ class State:
                 )
             return cached
         with self._prepare_lock(capture_id):
-            cached = self.editor_service.get_context(context_key)
+            cached = self.editor_service.get_context(cache_key)
             if cached is not None:
                 if operation_id:
                     log_status(
@@ -4626,7 +4640,7 @@ class State:
                 current["scan_hash"] = scan_hash
             self._prepared_density_bounds()
             self._restore_prepared_renders(item, context)
-            self.editor_service.put_context(context_key, context)
+            self.editor_service.put_context(cache_key, context)
             if operation_id:
                 log_status(
                     LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",

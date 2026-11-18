@@ -267,6 +267,8 @@
       this._forceCanvasMedia = false;
       this._signature = '';
       this._contextTarget = null;
+      // The image that Delete removes: the one the card shows (2026-11-18)
+      this._contextCapture = null;
       this._disposed = false;
       this._bound = false;
 
@@ -332,11 +334,15 @@
           const button = event.target.closest('[data-frame-action]');
           if (!button || button.disabled || !this._contextTarget) return;
           const target = this._contextTarget;
+          const capture = this._contextCapture;
           const action = button.dataset.frameAction;
           this.closeContextMenu();
           if (action === 'preview') this._actions.preview?.(target);
           else if (action === 'scan') this._actions.scan?.(target);
-          else if (action === 'delete') this._actions.remove?.(target);
+          // Delete removes the image the card shows. The scanner frame with
+          // the same number can hold no scan or a different one (user report,
+          // 2026-11-18: "i deleted one and nothing happened").
+          else if (action === 'delete' && capture) this._actions.remove?.(capture);
         };
         this._onWindowPointer = event => {
           if (!event.target.closest?.('#' + this._elements.contextMenu.id)) this.closeContextMenu();
@@ -606,6 +612,7 @@
       const physical = this._physicalFrame(item);
       this._contextTarget = physical || item;
       const actual = item?.id && !item.preview ? item : this._scannedCapture(physical || item);
+      this._contextCapture = actual || null;
       for (const button of menu.querySelectorAll('button')) {
         const action = button.dataset.frameAction;
         button.disabled = action === 'delete' ? !actual : !physical;
@@ -622,6 +629,7 @@
       if (!this._elements.contextMenu) return;
       this._elements.contextMenu.classList.add('hidden');
       this._contextTarget = null;
+      this._contextCapture = null;
     }
 
     selectableCaptures() {

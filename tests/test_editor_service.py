@@ -125,6 +125,21 @@ def test_remove_and_clear_contexts_clear_matching_active_state():
     assert service.active_snapshot() is None
 
 
+def test_remove_context_forgets_the_banding_context_too():
+    """User report, 2026-11-18: after a delete and a rescan into the same
+    name, frame 2 showed the deleted image. Its banding context stayed."""
+    from nkcolor_webui.services.editor_service import context_key
+
+    service = EditorService()
+    service.put_context(context_key("frame"), "plain")
+    service.put_context(context_key("frame", banding=True), "banding")
+    service.put_context(context_key("other", banding=True), "kept")
+    service.remove_context("frame")
+    assert service.get_context(context_key("frame")) is None
+    assert service.get_context(context_key("frame", banding=True)) is None
+    assert service.get_context(context_key("other", banding=True)) == "kept"
+
+
 def test_density_bounds_are_isolated_copies_and_invalidation_clears_them():
     service = EditorService()
     source = np.arange(6, dtype=np.float64).reshape(3, 2)
