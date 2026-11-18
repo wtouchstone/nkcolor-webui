@@ -3270,7 +3270,7 @@ class State:
             measured, light = None, None
             if charts:
                 measured = self.chart_mark_service.grey_densities(
-                    eligible, open_editor=self._converted_roll_editor
+                    eligible, open_editor=self._chart_roll_editor
                 )
                 film = self.roll_negative_service.film()
                 light = process_correction.chart_light_change(film["chart_light"], film["balance"])
@@ -3367,6 +3367,19 @@ class State:
         after it."""
         editor = self._roll_analysis_editor(path)
         editor.set_roll_conversion(self._frame_conversion(Path(path)))
+        return editor
+
+    def _chart_roll_editor(self, path: Path):
+        """A chart frame's editor with the roll's film process correction but
+        no frame light: the charts' own light is "Test charts shot in", which
+        Neutralize applies to their goal. With the frame's detected light too,
+        a chart frame detected as tungsten moved its greys by the tungsten
+        change, red -0.21 and blue +0.29 log exposure (Gold 200 Lakehouse roll,
+        2026-11-18: very yellow daylight frames)."""
+        editor = self._roll_analysis_editor(path)
+        editor.set_roll_conversion(self.roll_negative_service.conversion(
+            None, self.roll_analysis_service.slope_factors()
+        ))
         return editor
 
     def _roll_analysis_capture_path(self, capture_id: str) -> Path:

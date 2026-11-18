@@ -234,11 +234,11 @@ class ChartMarkService:
         """Every grey patch as density above film base, where the density
         curves act.
 
-        ``open_editor`` gives each chart frame's editor with its roll
-        conversion, as Neutralize reads the roll's frames
-        (``RollAnalysisService.neutralize``): the patch codes go through the
-        frame's film process correction and are read from the reference of
-        the density axis. Returns the densities, each chart frame's film base
+        ``open_editor`` gives each chart frame's editor with the roll's film
+        process correction and no frame light (the charts' light is applied
+        to their goal), as Neutralize reads the roll's frames
+        (``RollAnalysisService.neutralize``): the patch codes go through that
+        correction and are read from the reference of the density axis. Returns the densities, each chart frame's film base
         in the builder's density scale (``builder_bases``), and the first
         frame's Nikon curves (``master``, ``templates``).
         """

@@ -563,7 +563,7 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
     charts = SimpleNamespace(
         grey_count=lambda eligible: 6,
         status=lambda eligible: [{"path": str(paths[0]), "patches": [{"kind": "grey"}] * 6}],
-        grey_densities=lambda eligible, **kw: calls.append("measure") or {"densities": []},
+        grey_densities=lambda eligible, **kw: calls.append(("measure", kw["open_editor"].__name__)) or {"densities": []},
     )
     negative = SimpleNamespace(base=lambda: np.zeros(3), status=lambda **kw: {"state": "ready"},
                                film=lambda: {"type": "c41", "ecn2_development": True,
@@ -596,12 +596,37 @@ def test_the_chain_analyzes_a_roll_without_an_analysis_then_neutralizes(tmp_path
     status = state.queue_roll_neutralize(daylight=True, tungsten=False, charts=True)
     # One task: the analysis runs, then the fit, with the state running throughout
     assert calls[0] == ("collect", "running")
-    assert ("fit", "neutralize", True, 2, True, FLASH) in calls and "measure" in calls
+    assert ("fit", "neutralize", True, 2, True, FLASH) in calls
+    # The chart greys are read without the chart frame's own light (2026-11-18)
+    assert ("measure", "_chart_roll_editor") in calls
     assert state.work_queue.labels == ["Analyze roll, then neutralize"]
     assert status["analyzed"] is True and status["state"] == "idle" and status["from_charts"] is False
     assert status["result"]["source"] == "test charts and roll frames"
     # No separate step moves the negative, so nothing is rebuilt
     assert "rebuild" not in calls
+
+
+def test_chart_greys_are_read_without_the_frames_light(tmp_path, monkeypatch):
+    """Gold 200 Lakehouse roll (2026-11-18): the chart frame was detected as
+    tungsten, so its greys got the tungsten change on top of the charts'
+    flash light, and the one curve turned the daylight frames very yellow.
+    The chart editor keeps the film process correction and drops the
+    frame's light."""
+    from types import SimpleNamespace
+    from nkcolor_webui.app import State
+
+    seen = []
+    editor = SimpleNamespace(set_roll_conversion=lambda conversion: seen.append(("set", conversion)))
+    state = object.__new__(State)
+    state.__dict__.update(
+        roll_negative_service=SimpleNamespace(
+            conversion=lambda light, slopes: seen.append(("conversion", light, slopes)) or "conv"),
+        roll_analysis_service=SimpleNamespace(
+            slope_factors=lambda: (1.0, 1.0, 1.4), frame_light=lambda path: "tungsten"),
+    )
+    monkeypatch.setattr(state, "_roll_analysis_editor", lambda path: editor, raising=False)
+    assert State._chart_roll_editor(state, tmp_path / "chart.tiff") is editor
+    assert seen == [("conversion", None, (1.0, 1.0, 1.4)), ("set", "conv")]
 
 
 def test_the_chain_skips_a_current_analysis(tmp_path, monkeypatch):
