@@ -45,20 +45,18 @@
   });
   const INPUTS = Object.freeze([...FRAME_INPUTS, 'charts']);
   const INPUT_STORAGE_KEY = 'nkcolor-neutralize-inputs';
+  // The light hover text is the light's name only (user direction, 2026-11-18)
   const LIGHT_NAMES = Object.freeze({
-    daylight: 'daylight', tungsten: 'tungsten light', flash: 'flash', overcast: 'overcast',
-    exclude: 'excluded from Neutralize',
+    daylight: 'Daylight', tungsten: 'Tungsten', flash: 'Flash', overcast: 'Overcast',
+    exclude: 'Excluded from Neutralize',
   });
   const LIGHT_GLYPHS = Object.freeze({
     daylight: 'daylight', tungsten: 'tungstenLight', flash: 'flash', overcast: 'overcast', exclude: 'removeCircle',
   });
   const nextLight = light => LIGHTS[(LIGHTS.indexOf(light) + 1) % LIGHTS.length];
-  /** The hover text of a light badge: the light, and what a click picks. */
-  function lightTitle(light, marked) {
-    const next = nextLight(light);
-    const now = light === 'exclude' ? 'Excluded from Neutralize'
-      : `${marked ? 'Marked as' : 'Detected'} ${LIGHT_NAMES[light]}`;
-    return `${now}. Click to ${next === 'exclude' ? 'exclude from Neutralize' : `mark as ${LIGHT_NAMES[next]}`}.`;
+  /** The hover text of a light badge: the light's name. */
+  function lightTitle(light) {
+    return LIGHT_NAMES[light];
   }
   const noAction = () => {};
 
@@ -149,7 +147,7 @@
       light: frame.light,
       glyph: LIGHT_GLYPHS[frame.light],
       marked,
-      title: lightTitle(frame.light, marked),
+      title: lightTitle(frame.light),
       chart: Boolean(chart),
       chartTitle: COPY.chartFlag,
     };

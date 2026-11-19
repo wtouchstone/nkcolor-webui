@@ -387,7 +387,7 @@ def test_the_frame_card_shows_the_light_as_a_toggle(page):
     )
 
     assert result["shown"] == {"hidden": False, "glyph": "tungstenLight", "light": "tungsten",
-                               "title": "Detected tungsten light. Click to mark as flash.",
+                               "title": "Tungsten",
                                "svg": True, "hasLight": True, "order": [None, "toggle-light"]}
     # The click goes to the list as an action, not to the card's activate.
     assert result["actions"] == [["toggle-light", "k"]]
@@ -419,13 +419,9 @@ def test_the_card_cycles_five_lights_and_flags_a_test_chart(page):
     assert [item["light"] for item in result["cycle"]] == ["daylight", "tungsten", "flash", "overcast", "exclude"]
     assert [item["glyph"] for item in result["cycle"]] == [
         "daylight", "tungstenLight", "flash", "overcast", "removeCircle"]
+    # The hover text is the light's name only (user direction, 2026-11-18)
     assert [item["title"] for item in result["cycle"]] == [
-        "Detected daylight. Click to mark as tungsten light.",
-        "Marked as tungsten light. Click to mark as flash.",
-        "Marked as flash. Click to mark as overcast.",
-        "Marked as overcast. Click to exclude from Neutralize.",
-        "Excluded from Neutralize. Click to mark as daylight.",
-    ]
+        "Daylight", "Tungsten", "Flash", "Overcast", "Excluded from Neutralize"]
     flag = {"flag": True, "flagGlyph": "testChart", "flagTitle": "Test chart"}
     assert result["both"] == {**flag, "light": True, "badges": True}
     assert result["chartOnly"] == {**flag, "light": False, "badges": True}
