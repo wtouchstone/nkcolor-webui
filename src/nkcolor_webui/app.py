@@ -3086,6 +3086,57 @@ class State:
             self.editor_service.activate(active_id, context)
         self._schedule_project_preparation(generation)
 
+    def _rebuild_frame_pixels(self, capture_id: str, generation: int) -> None:
+        """Discard one frame's derived pixels and prepare that frame again.
+
+        A frame's light changes only that frame's conversion. A light change
+        rebuilt every frame of the roll: each change took 70 to 91 s on the
+        Windows server and loaded all 14 thumbnails again (server log,
+        2026-11-18). The other frames keep their pixels and thumbnails. When
+        the frame's new density range changes the roll's shared range, the
+        other thumbnails get new versions once the frame is ready
+        (``_publish_project_density_ready``).
+        """
+        with self.capture_lock:
+            if generation != self.project_generation:
+                return
+            item = self.captures.get(str(capture_id))
+            if item is None or item.get("hidden"):
+                return
+            item["prepared"] = False
+            item["cache_ready"] = False
+            item["density_bounds"] = None
+            item["thumbnail_bytes"] = None
+            item["thumbnail_final"] = False
+            item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
+            name = str(item["name"])
+            version = item["thumbnail_version"]
+            active = self.active_capture_id == str(capture_id)
+        self.editor_service.remove_context(capture_id)
+        self.thumbnail_service.invalidate_capture(capture_id)
+        if active:
+            # The open image renders from its new context at once
+            context = self._prepare_capture_context(capture_id, generation)
+            self.editor_service.activate(capture_id, context)
+            self._publish_project_density_ready(generation)
+            return
+
+        def prepare(_context) -> None:
+            with self.capture_lock:
+                if generation != self.project_generation:
+                    return
+            self._prepare_capture_safely(capture_id, generation)
+            self._publish_project_density_ready(generation)
+
+        self.work_queue.submit(
+            f"Prepare {name}",
+            WorkPriority.BACKGROUND,
+            prepare,
+            category="image-cache",
+            key=f"prepare-frame:{generation}:{capture_id}:{version}",
+            group="background",
+        )
+
     def _roll_negative_paths(self) -> List[Path]:
         with self.capture_lock:
             return [
@@ -3523,7 +3574,7 @@ class State:
                 before is not None and before.fingerprint() != after.fingerprint()
             ):
                 self.roll_negative_service.touch()
-                self._rebuild_derived_pixels(generation)
+                self._rebuild_frame_pixels(capture_id, generation)
         return self.roll_analysis_status()
 
     def set_roll_film(self, film: Mapping[str, object]) -> Dict[str, object]:

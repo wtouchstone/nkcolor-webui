@@ -485,3 +485,64 @@ def test_the_analysis_keeps_the_measured_slope_factors(tmp_path):
     # A new analysis that measures nothing goes back to the constant factors
     again.commit_collection(again.begin("collect", 3), *_collected(paths))
     assert again.slope_factors() is None
+
+
+def test_a_frame_light_rebuilds_that_frame_only(tmp_path, monkeypatch):
+    """Server log, 2026-11-18: each light change took 70 to 91 s on the
+    Windows server. It discarded the pixels and thumbnails of every frame on
+    the roll and prepared the open frame before it answered. A frame's light
+    changes only that frame's conversion."""
+    import threading
+    from types import SimpleNamespace
+    from nkcolor_webui.app import State
+
+    lights = {}
+    queued, events = [], []
+    analysis = SimpleNamespace(
+        frame_light=lambda path: lights.get(str(path)),
+        slope_factors=lambda: None,
+        set_light=lambda path, light: lights.update({str(path): light}) or True,
+    )
+    negative = SimpleNamespace(
+        conversion=lambda light, slopes: None if light is None else SimpleNamespace(fingerprint=lambda: light),
+        touch=lambda: events.append("touch"),
+    )
+
+    class LaterQueue:
+        def submit(self, label, _priority, run, **options):
+            queued.append((label, options["key"], run))
+
+    state = object.__new__(State)
+    state.__dict__.update(
+        roll_analysis_service=analysis, roll_negative_service=negative, work_queue=LaterQueue(),
+        editor_service=SimpleNamespace(remove_context=lambda capture_id: events.append(("remove", capture_id))),
+        thumbnail_service=SimpleNamespace(
+            invalidate_capture=lambda capture_id: events.append(("thumbnail", capture_id)),
+            clear=lambda: events.append("clear all thumbnails"),
+        ),
+    )
+    state.capture_lock = threading.RLock()
+    state.project_generation = 1
+    state.active_capture_id = "b"
+    state.captures = {
+        key: {"name": f"{key}.tiff", "path": str(tmp_path / f"{key}.tiff"), "prepared": True,
+              "cache_ready": True, "density_bounds": [[0, 1]] * 3, "thumbnail_version": 3}
+        for key in ("a", "b")
+    }
+    monkeypatch.setattr(state, "require_precalibration", lambda: None, raising=False)
+    monkeypatch.setattr(state, "roll_analysis_status", lambda: {}, raising=False)
+    monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: pytest.fail("the roll was rebuilt"), raising=False)
+    monkeypatch.setattr(state, "_prepare_capture_context", lambda *a, **k: pytest.fail("prepared in the request"), raising=False)
+    prepared = []
+    monkeypatch.setattr(state, "_prepare_capture_safely", lambda capture_id, generation: prepared.append(capture_id), raising=False)
+    monkeypatch.setattr(state, "_publish_project_density_ready", lambda generation: events.append("publish"), raising=False)
+
+    state.set_roll_frame_light("a", "tungsten")
+
+    assert state.captures["a"]["prepared"] is False and state.captures["a"]["thumbnail_version"] == 4
+    assert state.captures["b"]["prepared"] is True and state.captures["b"]["thumbnail_version"] == 3
+    assert ("remove", "a") in events and ("thumbnail", "a") in events
+    assert "clear all thumbnails" not in events and ("remove", "b") not in events
+    assert [label for label, _key, _run in queued] == ["Prepare a.tiff"]
+    queued[0][2](None)
+    assert prepared == ["a"] and events[-1] == "publish"

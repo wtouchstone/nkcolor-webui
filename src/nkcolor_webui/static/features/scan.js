@@ -169,7 +169,7 @@
       const dustDrivers = status.dust_drivers || current.dustDrivers;
       this.runtime.write({scannerConnected, dustDrivers});
       this.services.renderActivity(status.job || {});
-      // The Scan tab shows its frames only while a scanner is attached
+      // The frame lists show Scan frames only while a scanner is connected
       let render = wasConnected !== scannerConnected;
       if (
         Array.isArray(status.library)

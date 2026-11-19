@@ -21,8 +21,22 @@
     return number;
   }
 
+  // JSON text with the keys of every object in sorted order. The server sends
+  // edits with sorted keys and the page writes them in its own order. With
+  // the key order in the hash, an unchanged edit got a new thumbnail address
+  // each time a frame was opened or the shared state came back, and every
+  // thumbnail loaded again (Windows drive, 2026-11-18).
+  function sortedJson(value) {
+    if (Array.isArray(value)) return `[${value.map(sortedJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+      const keys = Object.keys(value).filter(key => value[key] !== undefined).sort();
+      return `{${keys.map(key => `${JSON.stringify(key)}:${sortedJson(value[key])}`).join(',')}}`;
+    }
+    return value === undefined ? 'null' : JSON.stringify(value);
+  }
+
   function stableHash(value) {
-    const text = JSON.stringify(value);
+    const text = sortedJson(value);
     let hash = 2166136261;
     for (let index = 0; index < text.length; index += 1) {
       hash ^= text.charCodeAt(index);

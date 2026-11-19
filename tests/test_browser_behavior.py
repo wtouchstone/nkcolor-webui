@@ -471,6 +471,8 @@ def test_app_reuses_shared_frame_cards_across_all_three_workspaces(browser):
             state: 'queued', version: 1,
           }];
           activeCaptureId = 'shared-card-capture';
+          // Scan frames show only while a scanner is connected (2026-11-18)
+          scannerConnected = true;
           // Pre-calibration is an experimental preference, off by default
           workspaceState.setPreferences({...workspaceState.getPreferences(),experimental:{precalibration:true}});applyPrecalibrationPreference();
           document.querySelector('.tab[data-tab="edit"]').click();

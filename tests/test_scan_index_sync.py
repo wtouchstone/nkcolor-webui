@@ -25,6 +25,8 @@ HELPERS = r"""
     thumbnail: false, thumbnail_bounds: [0, 0, 6100 * count + 200, 3945], thumbnail_frames: null,
     default_offsets: Array(count).fill(0)});
   globalThis.discover = count => {
+    // Scan frames show only while a scanner is connected (2026-11-18)
+    writeApplicationRuntime({scannerConnected: true});
     scanWorkspace.applyJob({state: 'complete', kind: 'thumbnail', transient: true, items: [],
       result: testStrip(count)});
   };
@@ -91,6 +93,8 @@ def test_new_thumbnails_show_the_suggested_starting_index_on_every_card(browser)
               await new Promise(resolve => setTimeout(resolve, 50));
               return {starting_index: 42, example: '', matches: []};
             }
+            // A thumbnail job runs on a connected scanner
+            if (path === '/api/status') return {...await request(path, body), devices: [{name: 'Test scanner'}]};
             return request(path, body);
           };
           try {

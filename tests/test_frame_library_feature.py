@@ -568,3 +568,39 @@ def test_a_new_server_changes_every_thumbnail_url(browser):
 
     assert result["first"] == result["again"]
     assert result["restarted"] != result["first"]
+
+
+def test_the_same_edit_in_another_key_order_keeps_the_thumbnail_url(browser):
+    # Windows drive, 2026-11-18: the server sends a frame's edit with sorted
+    # keys and the page writes it in its own order. The thumbnail address
+    # hashed the JSON text, so each open of a frame and each return of the
+    # shared state gave unchanged frames new addresses, and every thumbnail
+    # loaded again.
+    result = browser.evaluate(
+        """
+        (() => {
+          const {FrameCard, createEditModeAdapter} = NkcolorFrameCard;
+          const {KeyedList} = NkcolorBrowserState;
+          const list = document.createElement('div');document.body.append(list);
+          let edit = {cms: true, output: {brightness: -0.31, contrast: 0.11}, geometry: {quarter_turns: 0}};
+          const feature = new NkcolorFrameLibraryFeature.FrameLibraryFeature({
+            elements: {editList: list},
+            components: {FrameCard, KeyedList, createEditModeAdapter},
+            thumbnails: {load: () => {}, release: () => {}},
+            readEdit: () => edit,
+            readServerId: () => 'server',
+          });
+          const item = {id: 'a', name: 'A', process: 'ready', cache_ready: true, thumbnail_version: 1};
+          const first = feature.thumbnailSource(item);
+          edit = {geometry: {quarter_turns: 0}, output: {contrast: 0.11, brightness: -0.31}, cms: true};
+          const reordered = feature.thumbnailSource(item);
+          edit = {geometry: {quarter_turns: 0}, output: {contrast: 0.12, brightness: -0.31}, cms: true};
+          const changed = feature.thumbnailSource(item);
+          feature.dispose();list.remove();
+          return {first, reordered, changed};
+        })()
+        """
+    )
+
+    assert result["reordered"] == result["first"]
+    assert result["changed"] != result["first"]
