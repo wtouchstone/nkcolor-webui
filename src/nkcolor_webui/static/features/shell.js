@@ -438,7 +438,14 @@
 
     async refreshDebugLog(options = {}) {
       if (this._disposed || this._debugRequestActive) return false;
-      if (!options.force && !this._elements.debugLogSection.open) return false;
+      // Only while the Debug log is open and on screen. It starts open in the
+      // Scan tab, so every page fetched the whole log (53 KB and growing)
+      // each second on every tab (Windows drive, 2026-11-18: 731 fetches,
+      // 38.7 MB in 8 minutes from one page).
+      const section = this._elements.debugLogSection;
+      const shown = section.open && (section.offsetParent !== null || section.getClientRects?.().length > 0);
+      if (!options.force && !shown) return false;
+      if (!options.force && this._document?.visibilityState === 'hidden') return false;
       const version = ++this._debugRequestVersion;
       this._debugRequestActive = true;
       try {

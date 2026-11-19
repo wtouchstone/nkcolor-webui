@@ -163,7 +163,7 @@
         curves: this.state.curves,
         ...(this.state.density_curves ? {density_curves: this.state.density_curves} : {}),
         matrix: this.state.matrix,
-        shadow_rolloff: this.state.shadow_rolloff,
+        shadow_rolloff: this.state.shadow_rolloff === true,
         analysis_rect: this.state.analysis_rect,
         output: this.state.output,
         grading_set: this.state.grading_set,
@@ -241,6 +241,10 @@
       });
       const source = this.complete(saved);
       for (const key of DOCUMENT_KEYS) this.state[key] = clone(source[key]);
+      // Always true or false: a page with it unset and a page with false
+      // never matched the saved state, so one of them saved again on every
+      // change (Windows trace, 2026-11-18: 577 identical saves in a minute)
+      this.state.shadow_rolloff = source.shadow_rolloff === true;
       this.state.cms = Boolean(source.cms);
       this.state.highlight_recovery = Boolean(source.highlight_recovery);
       if (this._activeKey) {

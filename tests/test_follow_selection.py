@@ -28,6 +28,8 @@ def test_the_page_follows_only_selections_newer_than_any_it_has_seen(browser):
     result = browser.evaluate(
         """
         (async () => {
+          // Following is off by default (2026-11-18); this page follows
+          followSession = true;
           const original = selectLibraryItem, opened = [];
           selectLibraryItem = (item, show) => { opened.push([item.id, show]); return Promise.resolve(true); };
           try {

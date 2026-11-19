@@ -34,7 +34,8 @@ body.density-popup-body{height:100vh;min-height:0;padding:16px;overflow:hidden;b
 .precalibration-card{position:relative;min-width:0;padding:7px;border:1px solid #3a3a3a;border-radius:4px;background:#191919;cursor:pointer}
 .precalibration-card:hover{border-color:#737373}
 .precalibration-card.active{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
-.precalibration-card img{display:block;width:100%;aspect-ratio:3/2;object-fit:contain;background:#090909}
+/* The thumbnail sets height:100% inline; in the grid it could resolve against the whole card and push the caption out (user report, 2026-11-18). The 3:2 box wins. */
+.precalibration-card img{display:block;width:100%;height:auto!important;aspect-ratio:3/2;object-fit:contain;background:#090909}
 .precalibration-placeholder{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:3/2;background:#090909;color:var(--muted);font-size:24px}
 .precalibration-placeholder.preparing{animation:pulse 1s ease-in-out infinite}
 .precalibration-placeholder.unreadable{color:#ed8a8a}

@@ -76,7 +76,7 @@ let testChartIdentifier=null;
 let frameLists=null,scanFrameListFeature=null,frameLibraryFeature=null,scannerAddressDpi=4000;
 let exportFormats={tiff:true,png:true,jxl:false};
 let dustDrivers={off:{available:true},nkscan:{available:true}};
-let currentProjectPath='',followSession=new URLSearchParams(location.search).get('follow')!=='0';
+let currentProjectPath='',followSession=new URLSearchParams(location.search).get('follow')==='1';// Each browser is independent unless it follows (user direction, 2026-11-18)
 let projectFeature=null;
 const workspaceState=new WorkspaceStateController({components:{AppStore},initial:{project:{path:currentProjectPath,library:libraryItems},scannerJob:null,exportFormats,preferences},normalizePreferences:value=>mergedDefaults(preferenceDefaults,value)});
 const framingStripImage=new Image();let framingStripVersion='',framingStripLoading=false;

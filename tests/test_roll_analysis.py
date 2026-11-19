@@ -290,7 +290,7 @@ def page():
         yield browser_page
 
 
-SETUP = "\nconst make=(tag)=>document.createElement(tag);\nconst box=(checked)=>{const b=make('input');b.type='checkbox';b.checked=checked;return b};\nconst inputs={daylight:{box:box(true),label:make('span'),host:make('label')},tungsten:{box:box(false),label:make('span'),host:make('label')},flash:{box:box(true),label:make('span'),host:make('label')},overcast:{box:box(true),label:make('span'),host:make('label')},charts:{box:box(true),label:make('span'),host:make('label')}};\nconst neutralize=make('button'),host=make('span'),status=make('p'),lines=make('p'),identify=make('button'),greyLine=make('button'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');\nhost.append(neutralize);document.body.append(host,status,chart,lines);\nconst store=new Map();const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v)};\nconst look=()=>({button:neutralize.textContent,disabled:neutralize.disabled,help:host.title,\n  labels:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.label.textContent])),\n  usable:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,!v.box.disabled])),\n  why:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.host.title]))});\n"
+SETUP = "\nconst make=(tag)=>document.createElement(tag);\nconst box=(checked)=>{const b=make('input');b.type='checkbox';b.checked=checked;return b};\nconst inputs={daylight:{box:box(true),label:make('span'),host:make('label')},tungsten:{box:box(false),label:make('span'),host:make('label')},flash:{box:box(true),label:make('span'),host:make('label')},overcast:{box:box(true),label:make('span'),host:make('label')},charts:{box:box(true),label:make('span'),host:make('label')}};\nconst neutralize=make('button'),host=make('span'),status=make('p'),lines=make('p'),identify=make('button'),greyLine=make('button'),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');\nhost.append(neutralize);document.body.append(host,status,chart,lines);\nconst store=new Map();const storage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v)};\nconst look=()=>({button:neutralize.textContent,disabled:neutralize.disabled,help:host.title,\n  labels:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.label.textContent])),\n  usable:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,!v.box.disabled])),\n  checked:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.box.checked])),\n  why:Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.host.title]))});\n"
 
 
 @needs_chrome
@@ -357,6 +357,8 @@ def test_the_inputs_pick_what_neutralize_uses_and_the_button_says_when_it_analyz
                                         "charts": "Test chart greys (6)"}
     # A light with no frames on the roll cannot be checked
     assert result["done"]["usable"]["flash"] is False and result["done"]["usable"]["overcast"] is False
+    # ...and shows unchecked (user direction, 2026-11-18)
+    assert result["done"]["checked"]["overcast"] is False
     assert result["done"]["a"]["glyph"] == "daylight" and result["done"]["b"]["glyph"] == "tungstenLight"
     # A click moves to the next light: tungsten to flash (user direction, 2026-11-18)
     assert result["toggled"]["b"]["marked"] is True and result["toggled"]["b"]["glyph"] == "flash"

@@ -739,6 +739,8 @@
 
     populateDevices(devices) {
       const available = Array.isArray(devices) ? devices : [];
+      // The server answered with no scanner: poll less often until one appears
+      this._noScanners = available.length === 0;
       const select = this._control('device');
       const current = select.value;
       select.replaceChildren();
@@ -996,7 +998,9 @@
       if (this._mediaPollTimer !== null) this._cancelSchedule(this._mediaPollTimer);
       let handle = null;
       // A hidden page asks for the film status rarely (2026-11-12 profile)
-      const delay = root.document && root.document.hidden ? Math.max(this._mediaPollDelay, 5000) : this._mediaPollDelay;
+      // No scanner connected: look for one every 10 s, not every second (2026-11-18)
+      const base = this._noScanners === true ? Math.max(this._mediaPollDelay, 10000) : this._mediaPollDelay;
+      const delay = root.document && root.document.hidden ? Math.max(base, 5000) : base;
       handle = this._schedule(() => {
         if (this._mediaPollTimer === handle) this._mediaPollTimer = null;
         if (

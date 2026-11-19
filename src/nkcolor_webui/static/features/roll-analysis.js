@@ -234,17 +234,21 @@
       for (const name of INPUTS) {
         if (typeof saved?.[name] === 'boolean') this.inputs[name].box.checked = saved[name];
       }
+      // The user's choices; a box that cannot run shows unchecked without losing its choice
+      this._wanted = Object.fromEntries(INPUTS.map(name => [name, Boolean(this.inputs[name].box.checked)]));
     }
 
     _writeInputs() {
-      const value = this.checkedInputs();
-      try { this.services.storage?.setItem(INPUT_STORAGE_KEY, JSON.stringify(value)); } catch {}
+      for (const name of INPUTS) {
+        if (!this.inputs[name].box.disabled) this._wanted[name] = Boolean(this.inputs[name].box.checked);
+      }
+      try { this.services.storage?.setItem(INPUT_STORAGE_KEY, JSON.stringify(this._wanted)); } catch {}
       this._draw();
     }
 
     /** The checked inputs, as the neutralize request sends them. */
     checkedInputs() {
-      return Object.fromEntries(INPUTS.map(name => [name, Boolean(this.inputs[name].box.checked)]));
+      return Object.fromEntries(INPUTS.map(name => [name, Boolean(this._wanted[name])]));
     }
 
     /** True when the roll has enough marked chart greys to neutralize from. */
@@ -284,6 +288,9 @@
       for (const name of INPUTS) {
         const {box, label, host} = this.inputs[name];
         box.disabled = !this.value.available || busy || !states[name].usable;
+        // An input that cannot run shows unchecked; the saved choice comes back
+        // when it can run again (user direction, 2026-11-18)
+        box.checked = states[name].usable && Boolean(this._wanted[name]);
         if (label) label.textContent = states[name].label;
         host.title = states[name].why;
       }
