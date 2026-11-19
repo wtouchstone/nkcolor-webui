@@ -523,6 +523,9 @@ def test_preferences_keep_the_open_zoom_and_hotkeys_the_browser_saves(tmp_path):
     sent = {
         "editPreviewPixels": 1800,
         "openZoom": "fit",
+        # The Edit histogram: shown, and its height scale (2026-11-18)
+        "showHistogram": False,
+        "histogramScale": "linear",
         "defaults": {
             "highlightRecovery": True,
             "bandingCorrection": True,
@@ -544,5 +547,6 @@ def test_preferences_keep_the_open_zoom_and_hotkeys_the_browser_saves(tmp_path):
 
     assert result["state"]["preferences"] == sent
     assert rejected["openZoom"] == "buffer"
+    assert rejected["showHistogram"] is True and rejected["histogramScale"] == "log"
     assert rejected["hotkeys"] == {"b": "B"}
     state.close()

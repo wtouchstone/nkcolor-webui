@@ -65,19 +65,22 @@ EXPECTED_STYLE_HASHES = {
     # mode's hash changes. Then the density curve gained its colour key.
     # Then the five frame lights: "Test charts shot in" left the film
     # settings and Neutralize gained Flash frames and Overcast frames.
+    # Then the Edit histogram stays pinned at the top of the Edit bar, with
+    # a Log / Linear button (wide layout only); Preferences gained "Show
+    # histogram".
     (1280, 900): {
-        "scan": "98167a4381647bb4581f2bb97726ee48822964ff60fd7bde96d204207bd4e013",
-        "precalibration": "97416302807e5f9d260228151ad3bf166b3ccf249dc2579aca254db508c102b6",
-        "edit": "5c147be14f0f6f1b6159d1361806449eee8441ba562b5b274fb0e4a903837d93",
-        "export": "7879532c5385e0d5a1368f12ac7b7f815163f69c5ed85b24c163b3af9331e549",
-        "viewer": "8c37138bb9263b0d9bdeec1a532d0a94a9e4fe5bd21fa308667b1dba5865cd97",
+        "scan": "fcab211e5e50c497f247c16985f3470ff66c43c5fb5ad1ce893d02942ba09a0f",
+        "precalibration": "e003177279c6d2eb7316d76db5c3f6a1c81775775cbf34e742f7776389f9fd92",
+        "edit": "7e211d0cc75fff042362d0019a393017b2f002eb3ce2afc7e6f356578462e6a8",
+        "export": "499db1fb5ac0f62e5ce9dc2ca34e253c4ed97d430181fb0bb1943c8cdf98c479",
+        "viewer": "4915948b8ca75b0e73aec6bfa75b89a37f48f9b2871dcedefae476d711fced11",
     },
     (780, 700): {
-        "scan": "393d4fe3e96e77ce0fa7c4b922a1eb68bc021eb4c20ae8fa395a2e820af96973",
-        "precalibration": "15ad73aa4f0faacab5058f7a49850c5c92634c06c34666af46df9efd65313127",
-        "edit": "f6c0eb5b782944879bcce89d9c2be3b5e23dae5dd0298ebe53f09a6045e33b8d",
-        "export": "98c15905d1ec9c7148682ab7329731e6f7a34a58bf2cf7e105b0011ef4631fe8",
-        "viewer": "fa4aeba8d1613ab33dadb4730d236c2348eb7fe6d12d50401fd3b6533d83c6a0",
+        "scan": "f96f655a29c086699a4782b9cf21234ea297b2b7d9d7026efafb0f65e16650cf",
+        "precalibration": "ae319245e294c0afbde2cc29f3d4b40149eef311ca5c5ab433a16d1a9374cae0",
+        "edit": "8fa9edace33496226f0084be5dd8a9b4cbb66310cbf5736c3e2f52048cded797",
+        "export": "56db945bbc57e04a160e56a581fbb4749139a1e036b3ab45946675c436e0e629",
+        "viewer": "380064aae6d1c8294e762ad3cbcb6f33ec78024cc57bc6b3fa86269a10ecf968",
     },
 }
 
@@ -133,7 +136,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_633_unique_rules():
+def test_split_contains_636_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -172,11 +175,12 @@ def test_split_contains_633_unique_rules():
     # 8 rules left; the density curve's source background added 4 (622).
     # Then +6: the key under the density curve names each colour (628).
     # Then +5: the flash, overcast and exclude light badge colours and the
-    # test chart flag on a card (633).
+    # test chart flag on a card (633). Then +3: the pinned Edit histogram,
+    # its scale button and its hover (636).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 633
-    assert len(proposed) == 633
+    assert sum(proposed.values()) == 636
+    assert len(proposed) == 636
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

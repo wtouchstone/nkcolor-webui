@@ -1,6 +1,17 @@
 (function (root) {
   'use strict';
 
+  /** The edit's 0 to 1 curves over ``bounds`` (``static/density-curves.js``). */
+  function curvesFor(edit, bounds) {
+    return root.NkcolorDensityCurves ? root.NkcolorDensityCurves.curvesFor(edit, bounds) : edit.curves;
+  }
+
+  /** The server's density bounds for a model, and the edit's curves over them. */
+  function curvesAndBounds(edit, response) {
+    const densityBounds = JSON.parse(response.headers.get('X-Nkcolor-Density-Bounds') || 'null');
+    return {densityBounds, curves: curvesFor(edit, densityBounds)};
+  }
+
   const BENCHMARK_CHECKSUM = 166637;
 
   function requireFunction(value, name) {
@@ -596,7 +607,8 @@
         action: 'render',
         captureKey,
         sourceKey,
-        curves: edit.curves,
+        // Curves saved in density above film base become 0 to 1 over these bounds
+        curves: curvesFor(edit, edit.density_bounds),
         matrix: edit.matrix,
         densityBounds: edit.density_bounds || null,
         analysisRect: edit.analysis_rect || null,
@@ -621,9 +633,8 @@
         tableBuffer,
         selectedExposures: parseNumbers(response, 'X-Nkcolor-Selected-Exposures'),
         finalReference: parseNumbers(response, 'X-Nkcolor-Final-Reference'),
-        curves: edit.curves,
+        ...curvesAndBounds(edit, response),
         matrix: edit.matrix,
-        densityBounds: JSON.parse(response.headers.get('X-Nkcolor-Density-Bounds') || 'null'),
         cms: Boolean(edit.cms),
         backend: this._backend(),
       }, {
@@ -837,8 +848,7 @@
         capturedExposures: source.capturedExposures,
         selectedExposures: parseNumbers(response, 'X-Nkcolor-Selected-Exposures'),
         finalReference: parseNumbers(response, 'X-Nkcolor-Final-Reference'),
-        densityBounds: JSON.parse(response.headers.get('X-Nkcolor-Density-Bounds') || 'null'),
-        curves: edit.curves,
+        ...curvesAndBounds(edit, response),
         matrix: edit.matrix,
       };
       const rendered = await this._workerPool().run(data, {transfer: [data.tableBuffer], signal});

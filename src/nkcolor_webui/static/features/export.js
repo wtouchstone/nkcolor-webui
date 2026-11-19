@@ -369,6 +369,8 @@
         const saved = clone(this._targetState.readEdit(item));
         const edit = clone(this._targetState.completeEdit(saved));
         edit.curves = clone(precalibration.curves);
+        if (precalibration.density_curves) edit.density_curves = clone(precalibration.density_curves);
+        else delete edit.density_curves;
         edit.matrix = clone(precalibration.matrix);
         edit.shadow_rolloff = precalibration.shadow_rolloff === true;
         edit.density_bounds = clone(

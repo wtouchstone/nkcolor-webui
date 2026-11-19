@@ -36,6 +36,7 @@ _STATIC_TYPES = {
     "browser-resources.js": "text/javascript; charset=utf-8",
     "browser-state.js": "text/javascript; charset=utf-8",
     "curve-editor.js": "text/javascript; charset=utf-8",
+    "density-curves.js": "text/javascript; charset=utf-8",
     "hue-curve.js": "text/javascript; charset=utf-8",
     "frame-card.js": "text/javascript; charset=utf-8",
     "glyphs.js": "text/javascript; charset=utf-8",

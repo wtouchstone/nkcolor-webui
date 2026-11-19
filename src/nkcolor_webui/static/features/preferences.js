@@ -10,13 +10,18 @@
 
   //: How a newly opened image fills the image window.
   const OPEN_ZOOM_VALUES = Object.freeze(['buffer', 'fit']);
+  //: The Edit histogram's height: log of the pixel count, or the count.
+  const HISTOGRAM_SCALES = Object.freeze(['log', 'linear']);
 
   const DEFAULTS = Object.freeze({
     editPreviewPixels: 1800,
     openZoom: 'buffer',
-    hotkeys: Object.freeze({}),
     // The histogram is not a module: it is always first in the Edit bar
-    // (user direction, 2026-11-04), so Preferences can neither hide nor move it.
+    // (user direction, 2026-11-04) and stays in view when the bar scrolls.
+    // Preferences can show or hide it (user direction, 2026-11-18).
+    showHistogram: true,
+    histogramScale: 'log',
+    hotkeys: Object.freeze({}),
     modules: Object.freeze([
       'crop-rotate',
       'quick-tones',
@@ -120,6 +125,8 @@
     const merged = mergeDefaults(defaults, value || {});
     merged.editPreviewPixels = normalizedLimit(merged.editPreviewPixels, 1800, 280, 2400);
     merged.openZoom = OPEN_ZOOM_VALUES.includes(merged.openZoom) ? merged.openZoom : 'buffer';
+    merged.showHistogram = merged.showHistogram !== false;
+    merged.histogramScale = HISTOGRAM_SCALES.includes(merged.histogramScale) ? merged.histogramScale : 'log';
     merged.defaults = {
       highlightRecovery: merged.defaults?.highlightRecovery === true,
       bandingCorrection: merged.defaults?.bandingCorrection !== false,
@@ -412,6 +419,7 @@
       const elements = this._elements;
       elements.previewPixels.value = String(this._preferences.editPreviewPixels);
       if (elements.openZoom) elements.openZoom.value = String(this._preferences.openZoom);
+      if (elements.showHistogram) elements.showHistogram.checked = this._preferences.showHistogram;
       if (elements.defaultHighlightRecovery) {
         elements.defaultHighlightRecovery.checked = this._preferences.defaults.highlightRecovery;
       }
@@ -538,6 +546,7 @@
       }
       // Always first, above the quick actions and everything else
       if (this._editPanel && this._histogram) this._editPanel.prepend(this._histogram);
+      this._histogram?.classList.toggle('hidden', !this._preferences.showHistogram);
       return this.preferences;
     }
 
@@ -555,6 +564,11 @@
         openZoom: this._elements.openZoom
           ? this._elements.openZoom.value
           : this._preferences.openZoom,
+        showHistogram: this._elements.showHistogram
+          ? this._elements.showHistogram.checked
+          : this._preferences.showHistogram,
+        // Set by the button on the histogram, not in this dialog
+        histogramScale: this._preferences.histogramScale,
         defaults: {
           highlightRecovery: this._elements.defaultHighlightRecovery
             ? this._elements.defaultHighlightRecovery.checked
@@ -603,6 +617,7 @@
     DEFAULT_MODULES,
     DEFAULT_QUICK_ACTIONS,
     OPEN_ZOOM_VALUES,
+    HISTOGRAM_SCALES,
     PreferencesFeature,
     normalizePreferences,
     renderPerformanceReadout,

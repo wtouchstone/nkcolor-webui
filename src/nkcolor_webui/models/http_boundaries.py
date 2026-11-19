@@ -26,6 +26,7 @@ STATIC_ASSETS = (
     "browser-resources.js",
     "browser-state.js",
     "curve-editor.js",
+    "density-curves.js",
     "hue-curve.js",
     "frame-card.js",
     "glyphs.js",

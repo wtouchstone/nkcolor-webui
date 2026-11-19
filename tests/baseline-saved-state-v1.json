@@ -17,6 +17,8 @@
       "hotkeys": {},
       "modules": ["histogram", "curves"],
       "openZoom": "buffer",
+      "showHistogram": true,
+      "histogramScale": "log",
       "quickActions": ["rotate-cw"]
     },
     "scan_frames": [{"frame": 1, "offset": 8}],

@@ -29,7 +29,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from nkcolor import roll_grey, roll_light
+from nkcolor import density_curves, roll_grey, roll_light
 from nkcolor.nikon import grey_line, process_correction, roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
@@ -567,6 +567,8 @@ class RollAnalysisService:
         result["curves"] = roll_grey.neutralizing_curves(
             points, bounds[:, 0], bounds[:, 1], goal=points["goal"]
         )
+        # The saved form: density above film base, which no crop moves (2026-11-18)
+        result["density_curves"] = density_curves.density_curves(result["curves"], bounds)
         result["sources"] = curve_sources(points, bounds)
         result["bounds"] = bounds.tolist()
         result["line_base"] = [float(v) for v in line_base]
@@ -595,7 +597,11 @@ def curve_sources(points: dict, bounds) -> dict:
             low, high = (float(np.interp(g, green, values)) for g in item["green"])
             start, end = (float(np.clip((v - bounds[channel, 0]) / span[channel], 0.0, 1.0)) for v in (low, high))
             if end > start:
-                stretches.append({"source": item["source"], "range": [round(start, 6), round(end, 6)]})
+                # "density": the same stretch in density above film base, so a
+                # plot over other bounds can place it (2026-11-18)
+                stretches.append({"source": item["source"], "range": [round(start, 6), round(end, 6)],
+                                  "density": [round(max(low, float(bounds[channel, 0])), 6),
+                                              round(min(high, float(bounds[channel, 1])), 6)]})
         result[name] = stretches
     return result
 

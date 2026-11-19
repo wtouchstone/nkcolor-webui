@@ -4,6 +4,8 @@
   const RGB_CHANNELS = Object.freeze(['red', 'green', 'blue']);
   const DOCUMENT_KEYS = Object.freeze([
     'curves',
+    // The same curves in density above film base, when known (2026-11-18)
+    'density_curves',
     'matrix',
     'shadow_rolloff',
     'light',
@@ -159,6 +161,7 @@
       const geometry = this._ownedGeometry(this._activeKey);
       return clone({
         curves: this.state.curves,
+        ...(this.state.density_curves ? {density_curves: this.state.density_curves} : {}),
         matrix: this.state.matrix,
         shadow_rolloff: this.state.shadow_rolloff,
         analysis_rect: this.state.analysis_rect,
@@ -179,6 +182,7 @@
     frameSnapshot() {
       const result = this.snapshot();
       delete result.curves;
+      delete result.density_curves;
       delete result.matrix;
       delete result.shadow_rolloff;
       return result;
@@ -229,7 +233,7 @@
      * edit. Without one, the live frame fields stay as they are.
      */
     restoreDocument(saved) {
-      const beforeDensity = JSON.stringify(this.state.curves);
+      const beforeDensity = JSON.stringify([this.state.curves, this.state.density_curves]);
       const live = clone({
         ...Object.fromEntries(FRAME_KEYS.map(key => [key, this.state[key]])),
         cms: this.state.cms,
@@ -250,7 +254,7 @@
         this.state.highlight_recovery = Boolean(frame.highlight_recovery);
       }
       this.state.geometry.debug_crop = Boolean(this._debugCrop());
-      return beforeDensity !== JSON.stringify(this.state.curves);
+      return beforeDensity !== JSON.stringify([this.state.curves, this.state.density_curves]);
     }
 
     commitBatch() {
@@ -303,6 +307,7 @@
         const edit = this.complete(this._frameEdits[key]);
         edit.geometry = clone(this._cleanGeometry(clone(change.geometry)));
         delete edit.curves;
+        delete edit.density_curves;
         delete edit.matrix;
         delete edit.shadow_rolloff;
         if (JSON.stringify(this._frameEdits[key]?.geometry) !== JSON.stringify(edit.geometry)) {

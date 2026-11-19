@@ -329,6 +329,8 @@
             )
             : requireFunction(services.writeDensityBounds, 'writeDensityBounds'))
           : optionalFunction(services.writeDensityBounds, 'writeDensityBounds'),
+        // The saved curves stay at their densities when the bounds change (2026-11-18)
+        onDensityBoundsChanged: optionalFunction(services.onDensityBoundsChanged, 'onDensityBoundsChanged'),
         markDensityCustom: densityEnabled || matrixEnabled
           ? requireFunction(services.markDensityCustom, 'markDensityCustom')
           : optionalFunction(services.markDensityCustom, 'markDensityCustom'),
@@ -900,7 +902,11 @@
       this._histogramChainKey = null;
       this._histograms = result;
       this._histogramCaptureId = captureId;
-      if (result.bounds) this._densityBounds = result.bounds;
+      if (result.bounds) {
+        const changed = JSON.stringify(result.bounds) !== JSON.stringify(this._densityBounds);
+        this._densityBounds = result.bounds;
+        if (changed) this.services.onDensityBoundsChanged(result.bounds, this.model);
+      }
       this.drawDensity();
       return true;
     }
@@ -1001,7 +1007,12 @@
     _drawDensitySources(channel) {
       const target = this._densityElements.sources;
       if (!target) return;
-      const stretches = this._densitySources?.[channel];
+      // A stretch with its densities is placed on the current bounds (2026-11-18)
+      const bounds = this._densityBounds?.[DENSITY_CHANNELS.indexOf(channel)];
+      const stretches = this._densitySources?.[channel]?.map(item => (
+        Array.isArray(item.density) && Array.isArray(bounds) && bounds[1] > bounds[0]
+          ? {...item, range: item.density.map(value => (value - bounds[0]) / (bounds[1] - bounds[0]))}
+          : item));
       this._drawDensitySourceKey(Array.isArray(stretches));
       if (!Array.isArray(stretches)) {
         target.replaceChildren();

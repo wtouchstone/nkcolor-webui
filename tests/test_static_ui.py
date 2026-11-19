@@ -26,9 +26,9 @@ def test_top_histogram_uses_display_smoothing():
     color = (STATIC / "features" / "edit-color.js").read_text()
     shared = (STATIC / "histogram-view.js").read_text()
     assert "function smoothHistogram" in shared
-    assert "values: displayHistogram(histograms[name] || [], 96)" in shared
+    assert "values: displayHistogram(histograms[name] || [], 96, input?.scale)" in shared
     # 2026-10-09: the overview also draws the hovered pixel (probe lines).
-    assert "this._overviewView.draw({histograms: this._liveHistograms, probe})" in color
+    assert "this._overviewView.draw({histograms: this._liveHistograms, probe, scale: this._histogramScale})" in color
 
 
 def test_curve_histogram_uses_display_smoothing():
@@ -645,7 +645,9 @@ def test_precalibration_curves_use_shared_density_bounds_and_are_not_per_frame()
     assert "density_bounds:precalibrationFeature?.densityBounds||null" in javascript
     assert "delete result.curves" in saved_edits
     assert "delete result.matrix" in saved_edits
-    assert "if (result.bounds) this._densityBounds = result.bounds" in precalibration
+    assert "this._densityBounds = result.bounds;" in precalibration
+    # New bounds keep the saved curves at their densities (2026-11-18)
+    assert "this.services.onDensityBoundsChanged(result.bounds, this.model)" in precalibration
     assert "result.capture_id !== this.services.currentCaptureId()" in precalibration
     assert "clearHistogram(options = {})" in precalibration
     assert "selectionVersion === this.services.currentSelectionVersion()" in precalibration

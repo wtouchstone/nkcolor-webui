@@ -600,6 +600,7 @@
       this._bandingAvailable = true;
       this._ls5000BlackAvailable = false;
 
+      this._histogramScale = 'log';
       this._overviewView = new this._HistogramView({
         mode: 'combined-rgb-canvas',
         target: this._elements.overviewCanvas,
@@ -1418,9 +1419,18 @@
       ];
     }
 
+    /** The top histogram's height scale: 'log' or 'linear'. */
+    setHistogramScale(scale) {
+      const next = scale === 'linear' ? 'linear' : 'log';
+      if (next === this._histogramScale) return false;
+      this._histogramScale = next;
+      if (this._liveHistograms) this._drawOverview();
+      return true;
+    }
+
     _drawOverview() {
       const probe = this._overviewProbe();
-      this._overviewView.draw({histograms: this._liveHistograms, probe});
+      this._overviewView.draw({histograms: this._liveHistograms, probe, scale: this._histogramScale});
       const readout = this._elements.histogramReadout;
       if (!readout) return;
       const document = readout.ownerDocument;

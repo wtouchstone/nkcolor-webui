@@ -342,6 +342,10 @@
       const precalibration = preferences.experimental?.precalibration === true;
       return {
         curves: original || !precalibration ? defaults.curves : this.state.curves,
+        // The saved form: the server renders it over its own density bounds.
+        // Only when known: a request holds JSON values only.
+        ...(original || !precalibration || !this.state.density_curves
+          ? {} : {density_curves: this.state.density_curves}),
         matrix: original || !precalibration ? defaults.matrix : this.state.matrix,
         shadow_rolloff: !original && precalibration && this.state.shadow_rolloff === true,
         analysis_rect: original ? null : this.state.analysis_rect,

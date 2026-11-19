@@ -40,8 +40,11 @@
     });
   }
 
-  function displayHistogram(values, buckets = 96) {
-    return smoothHistogram(bucketCounts(values, buckets).map(value => Math.log1p(value)));
+  /** Display buckets. ``scale`` 'log' plots the log of each count, 'linear'
+   * the count, as the curve histograms do (user direction, 2026-11-18). */
+  function displayHistogram(values, buckets = 96, scale = 'log') {
+    const counts = bucketCounts(values, buckets);
+    return smoothHistogram(scale === 'linear' ? counts : counts.map(value => Math.log1p(value)));
   }
 
   function normalizedCurveHistogram(values) {
@@ -104,7 +107,7 @@
         series: ['red', 'green', 'blue', 'white'].map(name => ({
           name,
           color: COLORS[name],
-          values: displayHistogram(histograms[name] || [], 96),
+          values: displayHistogram(histograms[name] || [], 96, input?.scale),
         })),
         // Hovered pixel: one dotted line per value, as [{name, value}] in 0 to 255.
         probe: Array.isArray(input?.probe) ? input.probe : null,

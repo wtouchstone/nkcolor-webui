@@ -211,6 +211,10 @@ QUICK_ACTIONS = ("rotate-ccw", "rotate-cw", "auto-black")
 DEFAULT_PREFERENCES = {
     "editPreviewPixels": 1800,
     "openZoom": "buffer",
+    # The Edit histogram: shown or hidden in Preferences, and its height
+    # scale (user direction, 2026-11-18)
+    "showHistogram": True,
+    "histogramScale": "log",
     "hotkeys": {},
     "modules": [
         "histogram",
@@ -239,9 +243,11 @@ DEFAULT_PREFERENCES = {
 
 #: Render settings that belong to pre-calibration. With pre-calibration off
 #: they are dropped from every render request and saved edit.
-PRECALIBRATION_KEYS = ("curves", "matrix", "density_bounds", "shadow_rolloff")
+PRECALIBRATION_KEYS = ("curves", "density_curves", "matrix", "density_bounds", "shadow_rolloff")
 #: Pre-calibration settings shared by the roll, saved in the shared edit.
-SHARED_EDIT_KEYS = ("curves", "matrix", "shadow_rolloff")
+#: "density_curves" is the curves in density above film base (2026-11-18);
+#: a render changes them to 0 to 1 over its own density bounds.
+SHARED_EDIT_KEYS = ("curves", "density_curves", "matrix", "shadow_rolloff")
 #: The density axis an image gets when pre-calibration is off. Nothing reads
 #: it: with no pre-calibration curves or matrix the axis has no effect. It is
 #: saved under its own method name, so it is never taken for a measured axis.
@@ -529,6 +535,8 @@ def sanitize_shared_state(value):
     result["preferences"] = {
         "editPreviewPixels": preview_pixels,
         "openZoom": open_zoom if open_zoom in ("buffer", "fit") else "buffer",
+        "showHistogram": preferences.get("showHistogram") is not False,
+        "histogramScale": "linear" if preferences.get("histogramScale") == "linear" else "log",
         "hotkeys": {
             key[:64]: value[:64]
             for key, value in list(hotkeys.items())[:200]

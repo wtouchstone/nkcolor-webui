@@ -92,6 +92,12 @@
 #editPanel>.tool-group>details>summary{margin:0 -12px 7px;padding:7px 12px;font-size:11px;line-height:17px}
 #editPanel>.tool-group>details:last-child{margin-bottom:-10px}
 #editPanel .edit-histograms{padding:7px 10px}
+/* The histogram stays at the top of the Edit bar when the bar scrolls (user direction, 2026-11-18).
+   Only where the Edit bar is its own scrolling column; the narrow layout scrolls the whole page. */
+@media(min-width:851px){#editPanel>.edit-histograms{position:sticky;top:0;z-index:6;background:var(--panel);border-bottom:1px solid var(--line)}}
+/* Top right, just inside the highlight clipping mark (user direction, 2026-11-18). */
+.histogram-scale{position:absolute;right:24px;top:4px;z-index:2;min-width:0;height:auto;padding:1px 5px;border:1px solid #4a4a4a;border-radius:3px;background:#181818cc;color:#bdbdbd;font-size:10px;line-height:14px}
+.histogram-scale:hover{color:#f0f0f0;border-color:#6a6a6a}
 #editPanel .color-balance-controls{display:grid;gap:1px}
 
 

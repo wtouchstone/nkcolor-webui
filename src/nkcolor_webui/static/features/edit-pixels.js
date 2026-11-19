@@ -594,6 +594,7 @@
     _baseRequestKey(payload, original) {
       return JSON.stringify({
         curves: payload.curves,
+        density_curves: payload.density_curves,
         matrix: payload.matrix,
         shadow_rolloff: payload.shadow_rolloff === true,
         analysis_rect: payload.analysis_rect ?? null,

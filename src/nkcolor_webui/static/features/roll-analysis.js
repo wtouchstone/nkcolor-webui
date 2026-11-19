@@ -83,7 +83,8 @@
     if (!value || typeof value !== 'object') return null;
     return Object.fromEntries(CHANNELS.map(name => [name, (Array.isArray(value[name]) ? value[name] : [])
       .filter(item => item && SOURCES.includes(item.source) && Array.isArray(item.range))
-      .map(item => ({source: item.source, range: item.range.slice(0, 2).map(Number)}))
+      .map(item => ({source: item.source, range: item.range.slice(0, 2).map(Number),
+        ...(Array.isArray(item.density) ? {density: item.density.slice(0, 2).map(Number)} : {})}))
       .filter(item => item.range.length === 2 && item.range.every(Number.isFinite) && item.range[1] > item.range[0])]));
   }
 
@@ -93,8 +94,13 @@
       ? Object.fromEntries(CHANNELS.filter(name => Array.isArray(value.curves[name]))
         .map(name => [name, value.curves[name].map(point => point.map(Number))]))
       : null;
+    const densityCurves = value.density_curves && typeof value.density_curves === 'object'
+      ? Object.fromEntries(CHANNELS.filter(name => Array.isArray(value.density_curves[name]))
+        .map(name => [name, value.density_curves[name].map(point => point.map(Number))]))
+      : null;
     return {
       curves,
+      densityCurves,
       sources: normalizedSources(value.sources),
       frameCount: Math.max(0, Number(value.frame_count) || 0),
       source: String(value.source || ''),
@@ -317,7 +323,7 @@
       if (this._applyNext && !this._busy()) {
         this._applyNext = false;
         if (this.value.state !== 'failed' && this.value.result?.curves) {
-          this.services.applyCurves(this.value.result.curves);
+          this.services.applyCurves(this.value.result.curves, this.value.result.densityCurves);
         }
       }
       const charts = [...this.value.testCharts.keys()].sort().join('\0');
