@@ -103,6 +103,13 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
           values.fullEditor=renderer.editorEligible(item,{...edit,preview_resolution:'full'});
           edit.output.brightness=.01;values.output=renderer.eligible(item,edit,true);
           renderer._applyOutput=rgba=>rgba;values.outputWithEditMath=renderer.eligible(item,edit,true);renderer._applyOutput=null;
+          edit.output.brightness=0;
+          const serverOnly={gem:{enhancement:{gem:2}},roc:{enhancement:{roc:3}},dee:{enhancement:{dee:{enabled:true}}},dust:{infrared_dust:'normal'},fringe:{fringe_correction:true}};
+          values.serverOnlyThumbnail={};values.serverOnlyEditor={};
+          for(const [name,extra] of Object.entries(serverOnly)){
+            values.serverOnlyThumbnail[name]=renderer.eligible(item,{...edit,...extra},true);
+            values.serverOnlyEditor[name]=renderer.editorEligible(item,{...edit,...extra});
+          }
           const unsupported=makePrecalibrationClientFixture({workerSupported:false});
           values.worker=unsupported.renderer.eligible(unsupported.item,unsupported.edit,true);
           renderer.dispose();unsupported.renderer.dispose();return values;
@@ -134,6 +141,12 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         # Edit output controls need the Edit preview's pixel math
         "output": False,
         "outputWithEditMath": True,
+        # The server's thumbnails apply Digital GEM, ROC, DEE, infrared dust
+        # removal and the colour fringe correction. The browser cannot run
+        # them, so a thumbnail or card with one of them renders on the server
+        # (defect, 2026-11-19: the thumbnail check missed the first four).
+        "serverOnlyThumbnail": {"gem": False, "roc": False, "dee": False, "dust": False, "fringe": False},
+        "serverOnlyEditor": {"gem": False, "roc": False, "dee": False, "dust": False, "fringe": False},
         "worker": False,
     }
 

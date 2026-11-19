@@ -186,7 +186,7 @@
         // shadow roll-off and the film process correction render here from
         // the server's model (_needsServerModel).
         // The browser cannot build the color fringe correction; it renders on the server.
-        && edit?.fringe_correction !== true
+        && !this._serverOnlySteps(edit)
         // The server rotates the source (as the browser test's reference
         // does); the Edit output controls run on the rendered image.
         && (JSON.stringify(edit?.output) === this._defaultOutput || Boolean(this._applyOutput))
@@ -194,20 +194,29 @@
       );
     }
 
-    editorEligible(item, edit) {
+    // The steps the browser cannot run: the colour fringe correction,
+    // Digital GEM, ROC, DEE and infrared dust removal. The server's
+    // thumbnails apply them too, so a thumbnail with one of them renders on
+    // the server.
+    _serverOnlySteps(edit) {
       const enhancement = edit?.enhancement || {};
       const dee = enhancement.dee || {};
+      return Boolean(
+        edit?.fringe_correction === true
+        || Number(enhancement.gem || 0)
+        || Number(enhancement.roc || 0)
+        || dee.enabled
+        || (edit?.infrared_dust && edit.infrared_dust !== 'off'),
+      );
+    }
+
+    editorEligible(item, edit) {
       return Boolean(
         this._serializeCapture
         && this._workerSupported
         && item?.nikon_available
         // The server's model brings the steps of _needsServerModel.
-        // The browser cannot build the color fringe correction; it renders on the server.
-        && edit?.fringe_correction !== true
-        && !Number(enhancement.gem || 0)
-        && !Number(enhancement.roc || 0)
-        && !dee.enabled
-        && (!edit?.infrared_dust || edit.infrared_dust === 'off')
+        && !this._serverOnlySteps(edit)
         // Full detail renders the whole scan here, strip by strip.
         && this.decisionFor('editor', Boolean(edit?.cms)) !== 'server',
       );
