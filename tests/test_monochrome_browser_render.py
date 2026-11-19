@@ -102,6 +102,9 @@ def test_a_black_and_white_negative_renders_in_the_browser_exactly(tmp_path):
                 "Boolean(typeof editWorkspace!=='undefined'&&editWorkspace&&typeof libraryItems!=='undefined'&&libraryItems.length)",
                 timeout=60,
             )
+            # The page can reload once at start (a new server id); wait again.
+            time.sleep(1)
+            page.wait_for("Boolean(typeof editWorkspace!=='undefined'&&editWorkspace&&typeof libraryItems!=='undefined'&&libraryItems.length)", timeout=60)
             page.evaluate("shellFeature.activate('edit')")
             result = json.loads(page.evaluate(RENDER))
     finally:

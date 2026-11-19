@@ -606,6 +606,8 @@
         inversion_balance: payload.inversion_balance ?? null,
         ls5000_black: payload.ls5000_black ?? null,
         edit_preview_pixels: payload.edit_preview_pixels ?? null,
+        // Full detail renders the whole scan in the browser: its own base.
+        ...(payload.preview_resolution === 'full' ? {full: true} : {}),
         // The color fringe correction changes the base; the key holds it only
         // when it is on, so every other key stays as it was.
         ...(payload.fringe_correction === true ? {fringe_correction: true} : {}),

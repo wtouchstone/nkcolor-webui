@@ -80,6 +80,7 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/scanner/scan": scanner.post,
     "/api/project/open": project.post,
     "/api/library/select": project.post,
+    "/api/library/thumbnail-edit": project.post,
     "/api/library/delete": project.post,
     "/api/export": export.post,
     "/api/scanner/cancel": scanner.post,

@@ -623,12 +623,13 @@
     if (source.id === undefined) throw new RangeError('client Pre-cal source request needs an id');
     const geometry = adaptGeometry(source.geometry === undefined ? {} : source.geometry);
     const quality = source.quality === undefined ? 'display' : string(source.quality, 'client source quality');
-    if (!['draft', 'display', 'editor'].includes(quality)) {
+    // "full" is the whole scan, for the Full detail preview in the browser.
+    if (!['draft', 'display', 'editor', 'full'].includes(quality)) {
       throw new RangeError('client source quality is invalid');
     }
     const applyGeometry = boolean(source.apply_geometry, true, 'client source geometry');
-    if (applyGeometry && Math.abs(geometry.rotation) >= .001) {
-      throw new RangeError('client Pre-cal previews do not support fine rotation');
+    if (applyGeometry && quality === 'full') {
+      throw new RangeError('the full client source has no geometry');
     }
     return {
       ...extraFields(source, ['id', 'geometry', 'quality', 'apply_geometry']),
@@ -661,7 +662,7 @@
     const source = record(value, 'client Pre-cal reference request');
     if (source.id === undefined) throw new RangeError('client Pre-cal reference request needs an id');
     const quality = source.quality === undefined ? 'display' : string(source.quality, 'client reference quality');
-    if (!['draft', 'display', 'editor'].includes(quality)) throw new RangeError('client reference quality is invalid');
+    if (!['draft', 'display', 'editor', 'full'].includes(quality)) throw new RangeError('client reference quality is invalid');
     return {
       id: requiredString(source.id, 'client Pre-cal reference id'),
       edit: adaptEditInput(source.edit === undefined ? {} : source.edit),

@@ -91,6 +91,11 @@
         throw new TypeError('PrecalibrationClientRenderer needs the default output.');
       }
       this._defaultOutput = JSON.stringify(options.defaultOutput);
+      // The Edit output controls on a rendered image (the Edit preview's own
+      // pixel math), so a thumbnail with edits renders here too.
+      this._applyOutput = typeof options.applyOutput === 'function' ? options.applyOutput : null;
+      // The one whole-scan source kept for the Full detail preview.
+      this._fullSource = null;
       const factories = options.factories || {};
       this._createCanvas = requireFunction(factories.createCanvas, 'the canvas factory');
       this._createImageData = requireFunction(factories.createImageData, 'the ImageData factory');
@@ -182,8 +187,9 @@
         // the server's model (_needsServerModel).
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
-        && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
-        && JSON.stringify(edit?.output) === this._defaultOutput
+        // The server rotates the source (as the browser test's reference
+        // does); the Edit output controls run on the rendered image.
+        && (JSON.stringify(edit?.output) === this._defaultOutput || Boolean(this._applyOutput))
         && this.decisionFor('precal', Boolean(edit?.cms)) !== 'server',
       );
     }
@@ -202,7 +208,7 @@
         && !Number(enhancement.roc || 0)
         && !dee.enabled
         && (!edit?.infrared_dust || edit.infrared_dust === 'off')
-        && String(edit?.preview_resolution || 'fast') !== 'full'
+        // Full detail renders the whole scan here, strip by strip.
         && this.decisionFor('editor', Boolean(edit?.cms)) !== 'server',
       );
     }
@@ -230,7 +236,7 @@
         return this._environment;
       }
       const decisionKey = [
-        'nkcolor-client-processing-v4',
+        'nkcolor-client-processing-v5',
         this._clientBuild,
         String(namespace),
         String(root.navigator?.userAgent || ''),
@@ -311,19 +317,19 @@
         area: 'precal',
         serverSource: options.serverSource,
         onPreview: typeof options.onPreview === 'function' ? preview => {
-          this._thumbnailBlob(preview.rgba, preview.width, preview.height, 480).then(blob => {
+          this._thumbnailBlob(this._edited(preview.rgba, edit), preview.width, preview.height, 480).then(blob => {
             if (blob) options.onPreview(blob);
           }, () => {});
         } : null,
       });
-      const blob = await this._thumbnailBlob(result.rgba, result.width, result.height, 480);
+      const blob = await this._thumbnailBlob(this._edited(result.rgba, edit), result.width, result.height, 480);
       if (!blob) throw new Error('The client preview could not be encoded.');
       if (result.pendingDecision) {
         const localMs = (root.performance ? root.performance.now() : Date.now()) - started;
         const server = await result.serverResult;
         this._finishAreaDecision(result.decisionArea, result.exact, localMs, server.elapsedMs, result, server);
         if (this._effectiveDecision(result.decisionArea) !== 'client') {
-          return this._thumbnailBlob(server.rgba, server.width, server.height, 480);
+          return this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height, 480);
         }
       }
       return blob;
@@ -332,7 +338,15 @@
     async renderEditor(item, edit, options = {}) {
       if (!this.editorEligible(item, edit)) return null;
       const pixels = Number(edit.edit_preview_pixels) || 1800;
-      const quality = pixels <= 280 ? 'draft' : 'display';
+      const full = String(edit.preview_resolution || 'fast') === 'full';
+      const quality = full ? 'full' : pixels <= 280 ? 'draft' : 'display';
+      // The browser test compares with a server render of the same size. A
+      // whole scan is too large for that, so the test runs on the preview
+      // size first.
+      if (full && this._effectiveDecision(edit.cms ? 'editorCms' : 'editor') === null) {
+        await this.renderEditor(item, {...edit, preview_resolution: 'fast'}, {signal: options.signal});
+        if (!this.editorEligible(item, edit)) return null;
+      }
       const started = root.performance ? root.performance.now() : Date.now();
       let result;
       try {
@@ -342,13 +356,13 @@
           quality,
           applyGeometry: false,
           area: 'editor',
-          onPreview: typeof options.onPreview === 'function' && this.decisionFor('editor', Boolean(edit.cms)) === 'client'
+          onPreview: !full && typeof options.onPreview === 'function' && this.decisionFor('editor', Boolean(edit.cms)) === 'client'
             ? options.onPreview
             : null,
         });
       } catch (error) {
         if (error?.name === 'AbortError') throw error;
-        this._failAreaDecision(edit.cms ? 'editorCms' : 'editor');
+        this._renderFailed(edit.cms ? 'editorCms' : 'editor');
         return null;
       }
       if (result.pendingDecision) {
@@ -419,7 +433,10 @@
     }
 
     _affinity(captureId) {
-      return this._selectedWorkerCount === 1 ? 'single-worker' : String(captureId);
+      // The frame's own key: a worker count chosen after the pool started
+      // must not send a frame's render to a worker that never loaded it
+      // (2026-11-19: "The client frame is not loaded").
+      return String(captureId);
     }
 
     async _temporaryBenchmark(workerCount, totalJobs, backend) {
@@ -478,12 +495,24 @@
       this._status(`Client processing: ${backend} selected (${source}).${cml4}`);
     }
 
+    // A cache clear (a roll film change, the client switch) can land while a
+    // render runs; its worker then no longer holds the frame. The render
+    // loads the frame again and runs once more.
     async _renderRgba(item, edit, options) {
+      try {
+        return await this._renderRgbaOnce(item, edit, options);
+      } catch (error) {
+        if (error?.name === 'AbortError' || !/client frame is not loaded/.test(String(error?.message))) throw error;
+        return this._renderRgbaOnce(item, edit, options);
+      }
+    }
+
+    async _renderRgbaOnce(item, edit, options) {
       if (!this._environment) await this.benchmarkEnvironment(root.location?.origin || '');
       const area = options.area || 'precal';
       const decisionArea = edit.cms ? `${area}Cms` : area;
       if (this._effectiveDecision(decisionArea) === 'server') {
-        throw new Error(`Browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} processing is slower than the server.`);
+        throw new Error(`The browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} render does not match the server, so the server renders this image.`);
       }
       const pendingDecision = this._effectiveDecision(decisionArea) === null;
       const serverResult = pendingDecision
@@ -530,7 +559,7 @@
           serverResult: Promise.resolve(server),
         };
       } catch (error) {
-        if (error?.name !== 'AbortError') this._failAreaDecision(decisionArea);
+        if (error?.name !== 'AbortError') this._renderFailed(decisionArea);
         throw error;
       }
     }
@@ -571,7 +600,11 @@
     }
 
     _finishAreaDecision(area, exact, localMs, serverMs, local = {}, server = {}) {
-      this._areaDecisions[area] = exact && localMs < serverMs ? 'client' : 'server';
+      // The browser renders whenever its result is exact (user direction,
+      // 2026-11-19: "we need to be moving this to client"). The speeds are
+      // kept for the readout; a server that answers from its cache is no
+      // reason to load it.
+      this._areaDecisions[area] = exact ? 'client' : 'server';
       const download = local.download || {};
       this._environment = {
         ...this._environment,
@@ -592,15 +625,13 @@
       this._showDecision('measured');
     }
 
-    _failAreaDecision(area) {
-      this._areaDecisions[area] = 'server';
-      this._environment = {
-        ...this._environment,
-        [`${area}Exact`]: false,
-      };
+    // One failed browser render (for example, the pixel cache was cleared
+    // during it) falls back to the server for that render only. Only a
+    // result that differs from the server's marks the tab "server"
+    // (_finishAreaDecision). Before 2026-11-19 one failure marked the whole
+    // tab "server" until the decision was cleared.
+    _renderFailed(area) {
       for (const resolve of this._areaWaiters[area].splice(0)) resolve('server');
-      this._saveDecision();
-      this._showDecision('reference failed');
     }
 
     _backend() {
@@ -838,6 +869,18 @@
     _source(captureKey, sourceKey, geometry, quality, applyGeometry, affinity) {
       const cached = this._sourceCache.get(sourceKey);
       if (cached) return cached;
+      // A whole scan is hundreds of megabytes: the workers keep one.
+      if (quality === 'full') {
+        const previous = this._fullSource;
+        if (previous && previous.sourceKey !== sourceKey) {
+          this._sourceCache.delete(previous.sourceKey);
+          this._workerPool().run(
+            {action: 'drop-source', captureKey: previous.captureKey, sourceKey: previous.sourceKey},
+            {affinity: this._affinity(previous.captureKey)},
+          ).catch(() => {});
+        }
+        this._fullSource = {captureKey, sourceKey};
+      }
       const loading = (async () => {
         const started = now();
         const response = await this._request(
@@ -935,6 +978,12 @@
       this._sourceCache.set(key, loading);
       loading.catch(() => this._sourceCache.delete(key));
       return loading;
+    }
+
+    // The Edit output controls on rendered pixels, when the edit has any.
+    _edited(rgba, edit) {
+      if (!this._applyOutput || JSON.stringify(edit?.output) === this._defaultOutput) return rgba;
+      return this._applyOutput(new Uint8ClampedArray(rgba), edit.output);
     }
 
     _thumbnailBlob(rgba, width, height, longestSide) {

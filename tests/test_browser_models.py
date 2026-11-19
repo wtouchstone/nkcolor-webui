@@ -460,7 +460,7 @@ def test_debug_event_request_matches_python_defaults_and_unknown_fields():
         ("models.adaptSaveScanPresetRequest({name: '---'})", "RangeError"),
         ("models.adaptSaveScanPresetRequest({name: 'Default', settings: []})", "TypeError"),
         ("models.adaptClientPrecalSourceRequest({})", "RangeError"),
-        ("models.adaptClientPrecalSourceRequest({id: 'a', geometry: {rotation: .001}})", "RangeError"),
+        ("models.adaptClientPrecalSourceRequest({id: 'a', quality: 'full'})", "RangeError"),
         ("models.adaptClientPrecalModelRequest({id: 'a', edit: []})", "TypeError"),
         ("models.adaptExportRequest({})", "RangeError"),
         ("models.adaptExportRequest({items: [{id: 'a'}], format: 'bmp'})", "RangeError"),

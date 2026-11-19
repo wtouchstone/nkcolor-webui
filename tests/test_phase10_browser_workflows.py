@@ -340,6 +340,10 @@ def test_saved_edit_reload_restores_image_controls_and_crop(browser):
               blue:[0,1],bounds:[[0,1],[0,1],[0,1]]};
             return originalRequest(path,body,options);
           };
+          // This test is about the saved edit; the image takes the server
+          // path (the fake frame has no pixels for a browser render).
+          const originalEligible=precalibrationClientRenderer.editorEligible.bind(precalibrationClientRenderer);
+          precalibrationClientRenderer.editorEligible=()=>false;
           try{
             workspaceState.setProject({path:'/saved-roll',library:[item]});
             libraryItems=workspaceState.getProject().library;
@@ -376,7 +380,7 @@ def test_saved_edit_reload_restores_image_controls_and_crop(browser):
               histogram:{recovered:recoveredHistogram,
                 current:JSON.stringify(editColorFeature.histograms.live),
                 total:editColorFeature.histograms.live.white.reduce((sum,value)=>sum+value,0)}};
-          }finally{apiClient.request=originalRequest}
+          }finally{apiClient.request=originalRequest;precalibrationClientRenderer.editorEligible=originalEligible}
         })()
         """
     )
@@ -476,9 +480,12 @@ def test_hold_for_original_never_resizes_the_live_canvas(browser):
         """
     )
 
+    # Since 2026-11-19 the original renders in the browser too (user: "we
+    # need to be moving this to client"): no server request, and the live
+    # canvas keeps its size.
     assert result == {
-        "held": {"canvas": [1800, 1200], "live": False, "mode": "raw", "label": "Original Nikon output"},
+        "held": {"canvas": [1800, 1200], "live": True, "mode": "client", "label": "Original Nikon output"},
         "released": {"canvas": [1800, 1200], "live": True, "mode": "client", "label": "Edited Nikon output"},
         "renders": 0,
-        "original": [0],
+        "original": [],
     }

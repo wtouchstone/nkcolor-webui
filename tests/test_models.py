@@ -559,13 +559,20 @@ def test_client_precal_source_defaults_and_round_trip():
     assert result["future_source"] == [1, 2]
 
 
-def test_client_precal_source_rejects_missing_id_and_fine_rotation():
+def test_client_precal_source_takes_fine_rotation_and_a_full_source_without_geometry():
     with pytest.raises(ValueError, match="needs an id"):
         ClientPrecalSourceRequest.from_mapping({})
-    with pytest.raises(ValueError, match="do not support fine rotation"):
-        ClientPrecalSourceRequest.from_mapping(
-            {"id": "frame-a", "geometry": {"rotation": 0.001}}
-        )
+    # The server rotates the source, as the browser test's reference does
+    rotated = ClientPrecalSourceRequest.from_mapping(
+        {"id": "frame-a", "geometry": {"rotation": 0.5}}
+    )
+    assert rotated.geometry.rotation == 0.5
+    full = ClientPrecalSourceRequest.from_mapping(
+        {"id": "frame-a", "quality": "full", "apply_geometry": False}
+    )
+    assert full.quality == "full"
+    with pytest.raises(ValueError, match="no geometry"):
+        ClientPrecalSourceRequest.from_mapping({"id": "frame-a", "quality": "full"})
     raw = ClientPrecalSourceRequest.from_mapping(
         {
             "id": "frame-a",

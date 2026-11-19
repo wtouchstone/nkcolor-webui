@@ -106,6 +106,7 @@ from .responses import (
     ScannerCancelResponse,
     ScannerStatusResponse,
     StatusResponse,
+    ThumbnailEditResponse,
 )
 from .shared_state import SharedStateEnvelope, SharedStateUpdateEnvelope
 
@@ -203,6 +204,7 @@ __all__ = [
     "ScannerStatusResponse",
     "ProjectOpenResponse",
     "LibrarySelectionResponse",
+    "ThumbnailEditResponse",
     "LibraryDeleteResponse",
     "OkResponse",
     "TraceStatusResponse",

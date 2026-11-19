@@ -9,6 +9,7 @@ from typing import Optional, Union
 
 from nkcolor_webui.models import (
     CaptureIdRequest,
+    ThumbnailEditResponse,
     EditedThumbnailQuery,
     FolderBrowseQuery,
     FolderBrowseResponse,
@@ -135,6 +136,12 @@ def post(request: HttpRequest, state) -> RouteResponse:
             elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
         )
         return HttpResponse.json_response(response)
+
+    if request.path == "/api/library/thumbnail-edit":
+        # The edit only: the browser renders the frame list thumbnail.
+        capture_id = CaptureIdRequest.from_mapping(request.json).id
+        response = ThumbnailEditResponse(state.edited_thumbnail_edit(capture_id))
+        return HttpResponse.json_response(response.to_mapping())
 
     if request.path == "/api/library/select":
         capture_id = CaptureIdRequest.from_mapping(request.json).id

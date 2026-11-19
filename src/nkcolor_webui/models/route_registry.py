@@ -301,6 +301,13 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST",
+        "/api/library/thumbnail-edit",
+        "CaptureIdRequest",
+        "ThumbnailEditResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
         "/api/library/select",
         "CaptureIdRequest",
         "LibrarySelectionResponse",

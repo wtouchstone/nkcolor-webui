@@ -337,11 +337,12 @@ class ClientPrecalSourceRequest:
         item_id = text(data["id"], "client Pre-cal source id", empty=False)
         geometry = GeometryState.from_mapping(data.get("geometry", {}))
         quality = text(data.get("quality", "display"), "client source quality", empty=False)
-        if quality not in ("draft", "display", "editor"):
+        # "full" is the whole scan, for the Full detail preview in the browser.
+        if quality not in ("draft", "display", "editor", "full"):
             raise ValueError("client source quality is invalid")
         apply_geometry = boolean(data.get("apply_geometry", True), "client source geometry")
-        if apply_geometry and abs(geometry.rotation) >= 0.001:
-            raise ValueError("client Pre-cal previews do not support fine rotation")
+        if apply_geometry and quality == "full":
+            raise ValueError("the full client source has no geometry")
         return cls(
             id=item_id,
             geometry=geometry,
@@ -399,7 +400,7 @@ class ClientPrecalReferenceRequest:
         if "id" not in data:
             raise ValueError("client Pre-cal reference request needs an id")
         quality = text(data.get("quality", "display"), "client reference quality", empty=False)
-        if quality not in ("draft", "display", "editor"):
+        if quality not in ("draft", "display", "editor", "full"):
             raise ValueError("client reference quality is invalid")
         return cls(
             id=text(data["id"], "client Pre-cal reference id", empty=False),

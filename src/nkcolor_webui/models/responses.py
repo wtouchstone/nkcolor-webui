@@ -572,6 +572,30 @@ class TraceStatusResponse:
 
 
 @dataclass(frozen=True)
+class ThumbnailEditResponse:
+    """The edit a frame list thumbnail renders with, for a browser render.
+
+    ``edit`` is None while the frame is not prepared; the browser then asks
+    for the server thumbnail.
+    """
+
+    edit: Optional[Mapping[str, object]]
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "ThumbnailEditResponse":
+        data = require_mapping(value, "thumbnail edit response")
+        if "edit" not in data:
+            raise ValueError("thumbnail edit response needs edit")
+        edit = data["edit"]
+        if edit is not None:
+            edit = freeze_mapping(require_mapping(edit, "thumbnail edit"))
+        return cls(edit)
+
+    def to_mapping(self) -> dict:
+        return {"edit": None if self.edit is None else thaw_json(self.edit)}
+
+
+@dataclass(frozen=True)
 class OkResponse:
     ok: bool
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)

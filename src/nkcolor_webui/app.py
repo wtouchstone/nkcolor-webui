@@ -5034,8 +5034,23 @@ class State:
             item["thumbnail_bytes"] = cached
             return cached
 
-    def capture_edited_thumbnail(self, capture_id: str, allow_unprepared: bool = True) -> bytes:
-        """Render a small thumbnail with the saved edit for this image."""
+    def edited_thumbnail_edit(self, capture_id: str) -> Optional[Dict[str, object]]:
+        """The edit a frame list thumbnail renders with, for the browser.
+
+        The same edit ``capture_edited_thumbnail`` resolves, without its
+        pixels. None when the frame is not prepared yet: the server
+        thumbnail prepares it.
+        """
+        return self._edited_thumbnail_payload(capture_id, allow_unprepared=False, prepare=False)
+
+    def _edited_thumbnail_payload(
+        self, capture_id: str, *, allow_unprepared: bool, prepare: bool = True
+    ) -> Optional[Dict[str, object]]:
+        """Resolve the saved edit of one frame list thumbnail.
+
+        None means the frame is not prepared and ``allow_unprepared`` is
+        false.
+        """
         generation = self.project_generation
         with self.capture_lock:
             source_item = self.captures.get(capture_id)
@@ -5066,8 +5081,8 @@ class State:
         if density_bounds is None and item.get("density_bounds") is not None:
             density_bounds = np.asarray(item["density_bounds"], dtype=np.float32).reshape(3, 2)
         if density_bounds is None or not item.get("prepared"):
-            if not allow_unprepared:
-                return self.capture_thumbnail(capture_id)
+            if not allow_unprepared or not prepare:
+                return None
             self._prepare_capture_context(capture_id, banding=False)
             density_bounds = self.project_density_bounds()
         if precalibration:
@@ -5091,7 +5106,19 @@ class State:
         }
         # The thumbnail uses the frame's last colour fringe measurement; only
         # the open image starts a new one.
-        payload = self.resolve_fringe(payload, capture_id, schedule=False)
+        return self.resolve_fringe(payload, capture_id, schedule=False)
+
+    def capture_edited_thumbnail(self, capture_id: str, allow_unprepared: bool = True) -> bytes:
+        """Render a small thumbnail with the saved edit for this image."""
+        generation = self.project_generation
+        with self.capture_lock:
+            source_item = self.captures.get(capture_id)
+            if source_item is None or source_item.get("hidden"):
+                raise ValueError("unknown scan")
+            item = dict(source_item)
+        payload = self._edited_thumbnail_payload(capture_id, allow_unprepared=allow_unprepared)
+        if payload is None:
+            return self.capture_thumbnail(capture_id)
         cache_digest = hashlib.sha256(
             (capture_id + "\0" + json.dumps(payload, sort_keys=True, separators=(",", ":"))).encode()
         ).hexdigest()
@@ -5129,17 +5156,32 @@ class State:
         quality: str = "display",
         apply_source_geometry: bool = True,
     ) -> tuple[bytes, Dict[str, object]]:
-        """Return one cached reduced 16-bit scan for browser-side Pre-cal work."""
-        if abs(float(geometry.get("rotation", 0.0))) >= 0.001:
-            raise ValueError("client Pre-cal previews do not support fine rotation")
+        """Return one cached 16-bit scan for browser-side work.
+
+        The geometry, fine rotation included, is applied to the scan here, as
+        the browser test's server reference applies it
+        (``client_precalibration_reference``). ``full`` is the whole scan for
+        the Full detail preview; it has no geometry.
+        """
         with self.capture_lock:
             item = self.captures.get(capture_id)
             if item is None or item.get("hidden") or not item.get("nikon_available"):
                 raise ValueError("this image has no complete Nikon capture")
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
-        if quality not in ("draft", "display", "editor"):
+        if quality not in ("draft", "display", "editor", "full"):
             raise ValueError("client processing source quality is invalid")
+        if quality == "full":
+            if apply_source_geometry:
+                raise ValueError("the full client source has no geometry")
+            source = np.ascontiguousarray(editor.full_source, dtype="<u2")
+            frame = getattr(editor, "frame_context", editor)
+            return source.tobytes(), {
+                "shape": list(source.shape),
+                "native_bits": int(frame.native_bits),
+                "captured_exposures": [float(value) for value in frame.captured_exposures],
+                "profile": frame.profile.name,
+            }
         if apply_source_geometry:
             transformed, _metadata = apply_geometry(
                 editor.sources[quality],
@@ -5350,7 +5392,8 @@ class State:
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
         settings = EditSettings.from_mapping(payload)
-        source = editor.sources[quality]
+        # "full" is the whole scan (the Full detail check)
+        source = editor.full_source if quality == "full" else editor.sources[quality]
         if apply_source_geometry:
             source, _metadata = apply_geometry(
                 source,

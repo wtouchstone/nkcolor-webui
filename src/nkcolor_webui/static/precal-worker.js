@@ -387,10 +387,32 @@ function benchmarkCml4(cml4,nativeBits){
 // to a code array after it is made.
 let lastCorrectedCodes=null;
 
-function renderPixels(source,model,settings,context,returnCodes=false){
+// A source larger than this renders in strips of rows (the Full detail
+// preview of a whole scan): every step is per pixel, so the strips give the
+// same bytes as one pass, and the module's memory stays the size of a strip.
+const STRIP_PIXELS=1<<22;
+function isLargeSource(source){return source.width*source.height>2*STRIP_PIXELS}
+
+function renderPixelsStrips(source,model,settings,context,light=null){
+  const native=nativeModule();
+  if(!native)throw new Error('A full-size browser render needs the browser math module.');
+  const width=source.width,height=source.height,rows=Math.max(1,Math.floor(STRIP_PIXELS/width));
+  const rgba=new Uint8ClampedArray(width*height*4);
+  for(let row=0;row<height;row+=rows){
+    const stop=Math.min(height,row+rows);
+    let strip={...source,pixels:source.pixels.subarray(row*width*3,stop*width*3),height:stop-row,light:null,gpuBuffer:null};
+    if(light)strip=lightStrip(native,strip,light);
+    rgba.set(renderPixels(strip,model,settings,context,false,true),row*width*4);
+  }
+  return rgba;
+}
+
+function renderPixels(source,model,settings,context,returnCodes=false,strip=false){
+  if(!strip&&isLargeSource(source))return renderPixelsStrips(source,model,settings,context);
   const nativeMax=(1<<source.nativeBits)-1,tableLength=nativeMax+1,sourceScale=f32(nativeMax/FS16);
   let codes;
-  if(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===context)codes=lastCorrectedCodes.codes;
+  if(strip&&nativeModule())codes=sourceCodesNative(nativeModule(),source,model,settings,context);
+  else if(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===context)codes=lastCorrectedCodes.codes;
   else if(nativeModule()){
     codes=sourceCodesNative(nativeModule(),source,model,settings,context);
     lastCorrectedCodes={source,model,context,codes};
@@ -513,6 +535,13 @@ function sourceCodesNative(native,source,model,settings,context){
     native.api.precal_correct_codes(codes,length,native.put('correction',parameters),parameters.length);
   }
   return native.view(Uint16Array,codes,length).slice();
+}
+
+// The film process correction of one strip of a large source, not kept.
+function lightStrip(native,source,light){
+  const length=source.pixels.length,out=native.block('light codes',length*2).pointer;
+  native.api.precal_light_codes(native.put('light pixels',source.pixels,source.pixels),length,native.put('light tables',light.tables,light.tables),out);
+  return{...source,pixels:native.view(Uint16Array,out,length).slice(),light:null,gpuBuffer:null};
 }
 
 // The film process correction on the raw scan (light_conversion.apply_lut on
@@ -783,6 +812,7 @@ async function handle(data){
   if(data.action==='load-cml4-assets'){const benchmark=await loadCml4Assets(data),cml4=cml4ByProfile.get(data.profile);return{job:data.job,loaded:'cml4-assets',profile:data.profile,...benchmark,wasmError:cml4?.wasmError||null}}
   if(data.action==='load-context'){loadContext(data);return{job:data.job,loaded:'context',captureKey:data.captureKey}}
   if(data.action==='load-source'){loadSource(data);return{job:data.job,loaded:'source',sourceKey:data.sourceKey}}
+  if(data.action==='drop-source'){const frame=frames.get(data.captureKey),source=frame?.sources.get(data.sourceKey);if(source){source.gpuBuffer?.destroy();frame.sources.delete(data.sourceKey);if(lastCorrectedCodes?.source===source)lastCorrectedCodes=null}return{job:data.job,dropped:Boolean(source)}}
   if(data.action==='load-light'){loadLight(data);return{job:data.job,loaded:'light',lightKey:data.lightKey}}
   if(data.action==='clear'){lastCorrectedCodes=null;for(const frame of frames.values())for(const source of frame.sources.values())source.gpuBuffer?.destroy();for(const cml4 of cml4ByProfile.values())if(cml4.wasm)cml4.wasm.api.release(cml4.wasm.pointer,cml4.wasm.length);frames.clear();assetsByProfile.clear();cml4ByProfile.clear();return{job:data.job,cleared:true}}
   if(data.action==='render'){
@@ -791,8 +821,8 @@ async function handle(data){
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
     const settings=renderSettings(data,frame.context,{analysisRect:data.analysisRect});
     const buildStarted=performance.now(),model=buildModel(frame,settings),modelMs=performance.now()-buildStarted;
-    if(data.progressive&&!(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===frame.context))await postGpuPreview(data.job,source,model,settings,frame.context);
-    const renderStarted=performance.now(),useGpu=!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rendered=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context,Boolean(data.returnCodes)),rgba=rendered.rgba||rendered,renderMs=performance.now()-renderStarted;
+    if(data.progressive&&!isLargeSource(source)&&!(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===frame.context))await postGpuPreview(data.job,source,model,settings,frame.context);
+    const renderStarted=performance.now(),useGpu=!isLargeSource(source)&&!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rendered=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context,Boolean(data.returnCodes)),rgba=rendered.rgba||rendered,renderMs=performance.now()-renderStarted;
     const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs,renderMs,pixelMath:nativeStatus().implementation};
     const transfer=[rgba.buffer];
     if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}
@@ -815,9 +845,11 @@ async function handle(data){
     const serverSteps=Boolean(data.lightKey||model.rolloff||model.extended);
     if(serverSteps&&!nativeModule())throw new Error('The browser math module is not loaded.');
     if(data.lightKey&&frame.light?.key!==data.lightKey)throw new Error('The client film process tables are not loaded.');
-    const pixels=data.lightKey?lightSource(nativeModule(),source,frame.light):source;
-    const settings=renderSettings(data,frame.context);
-    const started=performance.now(),useGpu=!serverSteps&&!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rgba=useGpu?await renderPixelsGpu(pixels,model):renderPixels(pixels,model,settings,frame.context);
+    const settings=renderSettings(data,frame.context),large=isLargeSource(source);
+    // A large source takes the film process tables strip by strip.
+    const pixels=data.lightKey&&!large?lightSource(nativeModule(),source,frame.light):source;
+    const started=performance.now(),useGpu=!large&&!serverSteps&&!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix);
+    const rgba=useGpu?await renderPixelsGpu(pixels,model):large?renderPixelsStrips(source,model,settings,frame.context,data.lightKey?frame.light:null):renderPixels(pixels,model,settings,frame.context);
     const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs:0,renderMs:performance.now()-started};
     const transfer=[rgba.buffer];
     if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}

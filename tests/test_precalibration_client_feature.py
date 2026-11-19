@@ -100,7 +100,9 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
           renderer._serializeCapture=value=>value;
           values.monochromeEditor=renderer.editorEligible(item,edit);
           delete item.monochrome;values.colourEditor=renderer.editorEligible(item,edit);
+          values.fullEditor=renderer.editorEligible(item,{...edit,preview_resolution:'full'});
           edit.output.brightness=.01;values.output=renderer.eligible(item,edit,true);
+          renderer._applyOutput=rgba=>rgba;values.outputWithEditMath=renderer.eligible(item,edit,true);renderer._applyOutput=null;
           const unsupported=makePrecalibrationClientFixture({workerSupported:false});
           values.worker=unsupported.renderer.eligible(unsupported.item,unsupported.edit,true);
           renderer.dispose();unsupported.renderer.dispose();return values;
@@ -116,7 +118,10 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         # Highlight recovery and the shadow roll-off render in the browser
         # from the server's model (user direction, 2026-11-18)
         "recovery": True,
-        "rotation": False,
+        # The server rotates the source, as the browser test's reference does
+        # (user, 2026-11-19: "rotation causes a thumbnail server render? what
+        # the fuck")
+        "rotation": True,
         "rolloff": True,
         # A black and white negative renders in the browser with Nikon Scan's
         # Grayscale mix (user direction, 2026-11-19: "b&w needs to work on
@@ -124,7 +129,11 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         "monochrome": True,
         "monochromeEditor": True,
         "colourEditor": True,
+        # Full detail renders the whole scan in the browser (2026-11-19)
+        "fullEditor": True,
+        # Edit output controls need the Edit preview's pixel math
         "output": False,
+        "outputWithEditMath": True,
         "worker": False,
     }
 
@@ -161,7 +170,7 @@ def test_force_override_ignores_speed_but_not_an_inexact_result(browser):
     }
 
 
-def test_failed_editor_reference_check_selects_server_without_blocking_edit(browser):
+def test_failed_editor_reference_check_falls_back_once_without_blocking_edit(browser):
     result = browser.evaluate(
         """
         (async()=>{
@@ -188,12 +197,13 @@ def test_failed_editor_reference_check_selects_server_without_blocking_edit(brow
         """
     )
 
+    # The failed render goes to the server; the decision stays open, so the
+    # next render tries the browser again (2026-11-19).
     assert result == {
         "message": "bad reference",
         "waited": "server",
-        "failedDecision": "server",
-        "decision": "server",
-        "exact": False,
+        "failedDecision": None,
+        "decision": None,
         "editor": None,
     }
 
@@ -575,3 +585,22 @@ def test_server_model_steps_render_in_the_browser(browser):
         "tableBytes": 12, "span": [0.9, 0.8, 1.2], "exposureBits": 64,
         "rolloff": 21, "lightKey": "capture-a:abc", "headroom": 1.25,
     }] * 2
+
+
+def test_one_failed_browser_render_does_not_send_the_tab_to_the_server(browser):
+    # 2026-11-19: one failed render (for example, the pixel cache cleared by a
+    # roll film change while it ran) marked the whole tab "server" until the
+    # decision was cleared. Now only a result that differs from the server's
+    # does.
+    result = browser.evaluate(
+        """
+        (()=>{
+          const {renderer}=makePrecalibrationClientFixture();
+          renderer._areaDecisions.editor=null;renderer._areaDecisions.precal='client';
+          renderer._renderFailed('editor');renderer._renderFailed('precal');
+          const values={editor:renderer.decisionFor('editor'),precal:renderer.decisionFor('precal')};
+          renderer.dispose();return values;
+        })()
+        """
+    )
+    assert result == {"editor": None, "precal": "client"}

@@ -68,6 +68,8 @@ let editColorFeature=null;
 let lensCorrectionFeature=null;
 let editGeometryFeature=null;
 let editPixelsFeature=null;
+// True while the Edit view shows the original Nikon output in the browser.
+let originalShown=false;
 let editViewportFeature=null;
 let bandingFeature=null;
 let rollNegativeFeature=null;
@@ -94,7 +96,27 @@ function statusEvent(event,details={}){
 function recordPerformance(_name,_elapsedMs,_bytes=0){}
 const apiClient=new ApiClient({onWork:renderWorkActivity,onPerformance:recordPerformance});
 const thumbnailLoadLimit=Math.max(2,Math.min(6,Number(navigator.hardwareConcurrency)||4));
-const thumbnailPipeline=new ThumbnailPipeline({components:{ImageThumbnail,ThumbnailBlobLoader,ObjectUrlStore},concurrency:thumbnailLoadLimit,maxEntries:Number.MAX_SAFE_INTEGER,maxBytes:Number.MAX_SAFE_INTEGER,loadBlob:async(url,{signal})=>(await apiClient.request(url,undefined,{signal})).blob()});
+const thumbnailPipeline=new ThumbnailPipeline({components:{ImageThumbnail,ThumbnailBlobLoader,ObjectUrlStore},concurrency:thumbnailLoadLimit,maxEntries:Number.MAX_SAFE_INTEGER,maxBytes:Number.MAX_SAFE_INTEGER,loadBlob:async(url,{signal})=>(await clientEditedThumbnail(url,signal))||(await apiClient.request(url,undefined,{signal})).blob()});
+// Frame list thumbnails render in the browser: the server gives the frame's
+// edit (/api/library/thumbnail-edit) and the browser renders the pixels with
+// the Edit preview's math. Without a browser render the server thumbnail
+// loads.
+// The "client processing" switch of the Pre-calibration tab (on by default).
+function clientRenderingEnabled(){try{return precalibrationFeature.clientEnabled!==false}catch{return initialClientPrecalibrationEnabled}}
+async function clientEditedThumbnail(url,signal){
+  const match=/^\/api\/library\/edited-thumb\.jpg\?id=([^&]+)/.exec(String(url));
+  if(!match||!clientRenderingEnabled())return null;
+  const item=libraryItems.find(entry=>entry.id===decodeURIComponent(match[1]));
+  if(!item?.nikon_available)return null;
+  try{
+    const result=await api('/api/library/thumbnail-edit',apiModels.serializeCaptureIdRequest({id:item.id}),{signal});
+    // The server sends the frame's saved edit; the missing values are the
+    // defaults, as the server's own render reads them.
+    const edit=result?.edit?savedEditState.complete(result.edit):null;
+    if(!edit||!precalibrationClientRenderer.eligible(item,edit,true))return null;
+    return await precalibrationClientRenderer.render(item,edit,null,{signal});
+  }catch(error){if(signal?.aborted)throw error;return null}
+}
 let forceClientProcessing=false;try{forceClientProcessing=localStorage.getItem('nkcolor-force-client-processing')==='1'}catch{}
 // Client hardware acceleration: a fast WebGPU image first, then the exact
 // WebAssembly image (user direction, 2026-11-03). On by default; off and
@@ -102,7 +124,7 @@ let forceClientProcessing=false;try{forceClientProcessing=localStorage.getItem('
 let hardwareAcceleration=true;try{hardwareAcceleration=localStorage.getItem('nkcolor-hardware-acceleration')!=='0'}catch{}
 let hardwareAccelerationSupported=null;
 const hardwareAccelerationOn=()=>hardwareAcceleration&&hardwareAccelerationSupported!==false;
-const precalibrationClientRenderer=new PrecalibrationClientRenderer({components:{WorkerPool},requiresServer:item=>Boolean(rollNegativeFeature?.corrects(rollAnalysisFeature?.frameLight(item?.id)?.light)),workerCount:thumbnailLoadLimit,createWorker:()=>new Worker('/static/precal-worker.js'),request:api,serializers:{source:apiModels.serializeClientPrecalSourceRequest,model:apiModels.serializeClientPrecalModelRequest,capture:apiModels.serializeCaptureIdRequest,reference:apiModels.serializeClientPrecalReferenceRequest},cleanGeometry,defaultOutput:editDefaults().output,factories:{createCanvas:()=>document.createElement('canvas'),createImageData:(data,width,height)=>new ImageData(data,width,height)},storage:localStorage,clientBuild,status:value=>{$('clientProcessingStatus').textContent=value},report:rows=>globalThis.NkcolorPreferencesFeature.renderPerformanceReadout($('clientProcessingReadout'),rows),forceClient:forceClientProcessing,hardwareAcceleration:hardwareAccelerationOn});
+const precalibrationClientRenderer=new PrecalibrationClientRenderer({components:{WorkerPool},requiresServer:item=>Boolean(rollNegativeFeature?.corrects(rollAnalysisFeature?.frameLight(item?.id)?.light)),workerCount:thumbnailLoadLimit,createWorker:()=>new Worker('/static/precal-worker.js'),request:api,serializers:{source:apiModels.serializeClientPrecalSourceRequest,model:apiModels.serializeClientPrecalModelRequest,capture:apiModels.serializeCaptureIdRequest,reference:apiModels.serializeClientPrecalReferenceRequest},cleanGeometry,defaultOutput:editDefaults().output,applyOutput:(rgba,output)=>{const math=editPixelsFeature.math,target=new Uint8ClampedArray(rgba.length);math.editPixels(rgba,target,math.outputLuts(output),math.gradingOffsets(output),output);return target},factories:{createCanvas:()=>document.createElement('canvas'),createImageData:(data,width,height)=>new ImageData(data,width,height)},storage:localStorage,clientBuild,status:value=>{$('clientProcessingStatus').textContent=value},report:rows=>globalThis.NkcolorPreferencesFeature.renderPerformanceReadout($('clientProcessingReadout'),rows),forceClient:forceClientProcessing,hardwareAcceleration:hardwareAccelerationOn});
 function loadThumbnail(image,url){return thumbnailPipeline.load(image,url)}
 function releaseThumbnail(image){thumbnailPipeline.release(image)}
 // Pre-calibration is an experimental preference, off by default: the release
@@ -402,7 +424,10 @@ editPreviewFeature=new EditPreviewFeature({
       edit.operation_id=imageOpenOperationId;
       const requestGeometry=()=>api('/api/geometry',apiModels.serializeGeometry(state.geometry),{signal});
       let geometryRequest=null;
-      if(!original&&resolution!=='full'&&precalibrationClientRenderer.editorEligible(item,edit)){
+      // Full detail and the original render in the browser too; the live
+      // image shows the original without the Edit output controls.
+      if(precalibrationClientRenderer.editorEligible(item,edit)){
+        originalShown=original;
         statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'browser',resolution});
         geometryRequest=requestGeometry();
         try{
@@ -416,6 +441,7 @@ editPreviewFeature=new EditPreviewFeature({
           }
         }catch(error){if(signal.aborted)throw error}
       }
+      originalShown=false;
       statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'server',resolution});
       const [response,geometry]=await Promise.all([api('/api/crop-source.jpg',apiModels.serializeRenderRequest(edit),{signal}),geometryRequest||requestGeometry()]);
       statusEvent('image.preview.browser',{stage:'headers-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,status:response.status});
@@ -488,7 +514,7 @@ editPixelsFeature=new EditPixelsFeature({
   elements:{liveCanvas:$('livePreview'),liveContainer:$('imageFrame')},
   objectUrls,
   curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
-  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview});return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,gpuRender:editGpuRender},
+  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview});return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>originalShown?editDefaults().output:state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,gpuRender:editGpuRender},
 });
 editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
 // The Edit pixel math in WebAssembly (user direction, 2026-11-03). It loads
