@@ -161,6 +161,7 @@
 
     applyStatus(status = {}) {
       const current = this.runtime.read() || {};
+      const wasConnected = Boolean(current.scannerConnected);
       const directScanner = Boolean(status.direct_scanner);
       this.runtime.write({directScanner});
       this.services.setDirectScanner(directScanner);
@@ -168,13 +169,16 @@
       const dustDrivers = status.dust_drivers || current.dustDrivers;
       this.runtime.write({scannerConnected, dustDrivers});
       this.services.renderActivity(status.job || {});
+      // The Scan tab shows its frames only while a scanner is attached
+      let render = wasConnected !== scannerConnected;
       if (
         Array.isArray(status.library)
         && JSON.stringify(status.library) !== JSON.stringify(current.libraryItems)
       ) {
         this.runtime.write({libraryItems: status.library});
-        this.services.renderFrames(true);
+        render = true;
       }
+      if (render) this.services.renderFrames(true);
       return {directScanner, scannerConnected, dustDrivers};
     }
   }

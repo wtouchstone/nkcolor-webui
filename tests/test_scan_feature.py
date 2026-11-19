@@ -1502,6 +1502,9 @@ def test_application_state_applies_status_and_media_error_without_replacing_equa
             ["direct", True],
             ["write", {"scannerConnected": True, "dustDrivers": {"old": True}}],
             ["activity", "queued"],
+            # The Scan tab shows frames only while a scanner is attached (user
+            # direction, 2026-11-18), so a scanner that appears redraws them
+            ["render", True],
         ],
         "sameLibrary": True,
         "runtime": {

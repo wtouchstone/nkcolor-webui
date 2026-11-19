@@ -7,6 +7,7 @@
 
 use crate::edit::Reader;
 use crate::js;
+use crate::rolloff::Rolloff;
 
 const FS16: f64 = 65535.0;
 const DENSITIES: [f64; 3] = [0.316, 0.737, 0.886];
@@ -102,7 +103,9 @@ fn curve_is_identity(points: &[[f32; 2]]) -> bool {
 
 /// The settings of one `correctCodes` call. Parameters: bits, float64 flag,
 /// bounds flag, reference (3), span (3), bounds (6, low and high per
-/// channel), matrix (9), then the red, green and blue curves.
+/// channel), matrix (9), then the red, green and blue curves. Optional at the
+/// end: a count, then the server's packed shadow colour roll-off
+/// (`NativeCore.packed_rolloff`); a count of 0 or no count means off.
 pub struct Correction {
     maximum: f64,
     floor: f64,
@@ -113,6 +116,7 @@ pub struct Correction {
     width: [f64; 3],
     matrix: [[f64; 3]; 3],
     curves: Vec<(Vec<[f32; 2]>, Vec<f32>, bool)>,
+    rolloff: Option<Rolloff>,
 }
 
 impl Correction {
@@ -139,6 +143,12 @@ impl Correction {
                 (points, slopes, identity)
             })
             .collect();
+        let rolloff = if reader.remaining() > 0 {
+            let count = reader.next() as usize;
+            if count > 0 { Rolloff::from_packed(reader.take(count)) } else { None }
+        } else {
+            None
+        };
         let (mut low, mut width) = ([0.0; 3], [0.0; 3]);
         for c in 0..3 {
             if bounded {
@@ -159,6 +169,7 @@ impl Correction {
             width,
             matrix,
             curves,
+            rolloff,
         }
     }
 
@@ -186,6 +197,9 @@ impl Correction {
                 if self.bounded { js::fround(low + js::fround(curved * width)) } else { js::fround(curved * width) }
             };
         }
+        if let Some(rolloff) = &self.rolloff {
+            return self.rolled(relative, rolloff);
+        }
         let mut out = [0u16; 3];
         for c in 0..3 {
             let row = self.matrix[c];
@@ -200,6 +214,34 @@ impl Correction {
                 let corrected = js::fround(js::pow(10.0, js::fround(-js::fround(mixed + js::fround(self.reference[c])))));
                 js::fround(js::clamp(corrected, 0.0, 1.0) * self.maximum)
             };
+            out[c] = js::clamp(round_even(scaled), 0.0, self.maximum) as u16;
+        }
+        out
+    }
+
+    /// The rest of one pixel with the shadow colour roll-off on, in the
+    /// order of the server's `precalibration.correct_linear`. The roll-off
+    /// takes float32 densities and returns float32
+    /// (`precalibration.shadow_rolloff`), so the reference adds in place to
+    /// a float32 array and the power runs in float32 in both precisions.
+    fn rolled(&self, relative: [f64; 3], rolloff: &Rolloff) -> [u16; 3] {
+        let mut mixed = [0.0f32; 3];
+        for c in 0..3 {
+            let row = self.matrix[c];
+            mixed[c] = if self.precision64 {
+                (row[0] * relative[0] + row[1] * relative[1] + row[2] * relative[2]) as f32
+            } else {
+                js::fround(js::fround(row[0] * relative[0]) + js::fround(row[1] * relative[1]) + js::fround(row[2] * relative[2]))
+                    as f32
+            };
+        }
+        let moved = rolloff.apply(mixed);
+        let mut out = [0u16; 3];
+        for c in 0..3 {
+            let reference = if self.precision64 { self.reference[c] } else { js::fround(self.reference[c]) };
+            let corrected = js::fround(moved[c] as f64 + reference);
+            let value = js::fround(js::pow(10.0, -corrected));
+            let scaled = js::fround(js::clamp(value, 0.0, 1.0) * self.maximum);
             out[c] = js::clamp(round_even(scaled), 0.0, self.maximum) as u16;
         }
         out
@@ -221,6 +263,32 @@ pub fn source_codes(pixels: &[u16], source_scale: f32, ratios: [f32; 3], native_
         for c in 0..3 {
             let value = (source[c] as f32 * source_scale) * ratios[c];
             target[c] = js::clamp((value as f64).floor(), 0.0, maximum) as u16;
+        }
+    }
+}
+
+/// The film process correction (`light_conversion.apply_lut`): one 16-bit
+/// table per channel on the raw scan codes.
+pub fn light_codes(pixels: &[u16], tables: &[u16], out: &mut [u16]) {
+    for (source, target) in pixels.chunks_exact(3).zip(out.chunks_exact_mut(3)) {
+        for c in 0..3 {
+            target[c] = tables[c * 65_536 + source[c] as usize];
+        }
+    }
+}
+
+/// Highlight recovery (`custom_recovery.recover`): each code through the
+/// extended float64 tables, divided by the white point,
+/// `rint(clip(value / headroom, 0, 65535))`. The server's Rust is
+/// `nkcolor_highlight_render_rgb16`.
+pub fn highlight_codes(codes: &[u16], tables: &[f64], entries: usize, headroom: f64, out: &mut [u16]) {
+    for (pixel, target) in codes.chunks_exact(3).zip(out.chunks_exact_mut(3)) {
+        for c in 0..3 {
+            let code = (pixel[c] as usize).min(entries - 1);
+            let scaled = tables[c * entries + code] / headroom;
+            let low = if scaled > 0.0 { scaled } else { 0.0 };
+            let clipped = if low < FS16 { low } else { FS16 };
+            target[c] = clipped.round_ties_even() as u16;
         }
     }
 }

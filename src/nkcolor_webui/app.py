@@ -5216,20 +5216,34 @@ class State:
                 )
             prepared_payload["density_bounds"] = bounds.tolist()
         settings = EditSettings.from_mapping(prepared_payload)
-        if settings.highlight_recovery:
-            raise ValueError("client Pre-cal previews do not support highlight recovery")
-        if settings.inversion_balance is not None:
-            raise ValueError("client Pre-cal previews do not support a manual inversion balance")
-        variant = editor.light_variant() if hasattr(editor, "light_variant") else None
-        if variant is not None and variant.source_tables is not None:
-            raise ValueError(
-                "client Pre-cal previews do not support the film process correction or the test chart correction"
+        extra: Dict[str, object] = {}
+        extended_bytes = b""
+        if hasattr(editor, "browser_render_model"):
+            # The frame setup and the highlight white point are built here;
+            # the browser runs every pixel step (user direction, 2026-11-18).
+            browser = editor.browser_render_model(
+                settings,
+                recovery_bounds=recovery_raw_bounds(
+                    payload.get("geometry", {}),
+                    context["autocrop"].bounds,
+                    editor.full_source_shape,
+                ) if settings.highlight_recovery else None,
             )
-        if hasattr(editor, "precalibration_model"):
-            model = editor.precalibration_model(settings)
+            model = browser.model
             selected = model.selected_exposures
             final_reference = model.final_reference
             rendered_tables = np.ascontiguousarray(model.rendered_tables, dtype="<u2")
+            extra["span"] = [float(value) for value in browser.span]
+            extra["exposure_bits"] = int(np.asarray(final_reference).dtype.itemsize * 8)
+            if browser.rolloff is not None:
+                extra["rolloff"] = [
+                    float(value) for value in native_core.NativeCore.packed_rolloff(browser.rolloff)
+                ]
+            if browser.source_tables is not None:
+                extra["light_key"] = self._client_light_key(capture_id, browser.source_tables)
+            if browser.extended is not None:
+                extended_bytes = np.ascontiguousarray(browser.extended, dtype="<f8").tobytes()
+                extra["headroom"] = float(browser.headroom)
         else:
             parameters, _preoutput, tables = editor._build(settings)
             selected = np.asarray(parameters.final_exposures, dtype=np.float32)
@@ -5238,13 +5252,36 @@ class State:
                 tables.astype(np.float32) * (65535.0 / editor.native_max)
             ).astype(np.uint16)
             rendered_tables = np.ascontiguousarray(editor.gamma[device16], dtype="<u2")
-        return rendered_tables.tobytes(), {
+        table_bytes = rendered_tables.tobytes()
+        return table_bytes + extended_bytes, {
             "native_bits": int(getattr(editor, "frame_context", editor).native_bits),
             "selected_exposures": [float(value) for value in selected],
             "final_reference": [float(value) for value in final_reference],
             "density_bounds": settings.density_bounds.tolist(),
             "table_length": int(rendered_tables.shape[1]),
+            "table_bytes": len(table_bytes),
+            **extra,
         }
+
+    def _client_light_key(self, capture_id: str, tables: np.ndarray) -> str:
+        """A name for one frame's film process tables; it changes with them."""
+        digest = hashlib.sha256(np.ascontiguousarray(tables, dtype="<u2").tobytes()).hexdigest()
+        return f"{capture_id}:{digest[:16]}"
+
+    def client_precalibration_light(self, capture_id: str) -> tuple[bytes, Dict[str, object]]:
+        """Return one frame's film process tables (3 by 65536, uint16) for the browser."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        editor = self._prepare_capture_context(capture_id)["editor"]
+        variant = editor.light_variant() if hasattr(editor, "light_variant") else None
+        if variant is None or variant.source_tables is None:
+            raise ValueError("this image has no film process correction")
+        tables = np.ascontiguousarray(variant.source_tables, dtype="<u2")
+        if tables.shape != (3, 65536):
+            raise ValueError("the film process tables have an unexpected shape")
+        return tables.tobytes(), {"light_key": self._client_light_key(capture_id, tables)}
 
     def client_precalibration_reference(
         self,
@@ -5258,10 +5295,6 @@ class State:
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
         settings = EditSettings.from_mapping(payload)
-        if settings.highlight_recovery:
-            raise ValueError("client processing does not support highlight recovery")
-        if settings.inversion_balance is not None:
-            raise ValueError("client processing does not support a manual inversion balance")
         source = editor.sources[quality]
         if apply_source_geometry:
             source, _metadata = apply_geometry(
@@ -5271,8 +5304,17 @@ class State:
                 editor.full_source_shape,
             )
         model = editor.precalibration_model(settings)
-        rendered = editor.renderer_for(settings).render(
-            editor.light_source(source, settings), model, cms=False
+        # The server's own inversion: film process tables, roll-off, the
+        # LS-8000 clip, highlight recovery (recovered in the same bounds as
+        # the browser's model)
+        rendered, *_ = editor._render_inversion(
+            source,
+            settings,
+            recovery_bounds=recovery_raw_bounds(
+                payload.get("geometry", {}),
+                context["autocrop"].bounds,
+                editor.full_source_shape,
+            ) if settings.highlight_recovery else None,
         )
         settings.enhancement.require_implemented()
         rendered = editor.apply_cms_stage(rendered, settings)

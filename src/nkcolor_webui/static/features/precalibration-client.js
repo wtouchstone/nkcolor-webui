@@ -112,6 +112,8 @@
       this._cml4AssetCache = new Map();
       this._cml4Wasm = null;
       this._loadedCml4Assets = new Set();
+      this._lightCache = new Map();
+      this._loadedLight = new Set();
       this._sourceCacheBytes = 0;
       this._contextCacheBytes = 0;
       this._pool = null;
@@ -175,20 +177,14 @@
         enabled
         && this._workerSupported
         && item?.nikon_available
-        && !edit?.highlight_recovery
-        && edit?.inversion_balance?.nikon !== false
-        // The browser builds Nikon's tables without the LS-5000 black clip.
-        // A saved frame edit does not tell the scanner, so any frame with the
-        // clip on renders on the server; the clip has no effect off the LS-8000.
-        && edit?.ls5000_black?.clip !== true
+        // Highlight recovery, the manual colour balance, the LS-8000 clip, the
+        // shadow roll-off and the film process correction render here from
+        // the server's model (_needsServerModel).
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
-        // The browser has no shadow colour roll-off; it renders on the server.
-        && edit?.shadow_rolloff !== true
         // The browser has no Grayscale mix for a black and white negative;
         // it renders on the server (2026-11-17).
         && !item?.monochrome
-        && !this._requiresServer(item)
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
         && this.decisionFor('precal', Boolean(edit?.cms)) !== 'server',
@@ -202,23 +198,33 @@
         this._serializeCapture
         && this._workerSupported
         && item?.nikon_available
-        && !edit?.highlight_recovery
-        && edit?.inversion_balance?.nikon !== false
-        // The browser builds Nikon's tables without the LS-5000 black clip.
-        && edit?.ls5000_black?.clip !== true
+        // The server's model brings the steps of _needsServerModel.
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
-        // The browser has no shadow colour roll-off; it renders on the server.
-        && edit?.shadow_rolloff !== true
         // The browser has no Grayscale mix for a black and white negative.
         && !item?.monochrome
-        && !this._requiresServer(item)
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)
         && !dee.enabled
         && (!edit?.infrared_dust || edit.infrared_dust === 'off')
         && String(edit?.preview_resolution || 'fast') !== 'full'
         && this.decisionFor('editor', Boolean(edit?.cms)) !== 'server',
+      );
+    }
+
+    // A frame whose Nikon frame setup the browser cannot build: the server
+    // builds it (and the highlight white point) and the browser runs every
+    // pixel step (user direction, 2026-11-18: "i have the setting to do it on
+    // the client. it should do it on the client").
+    _needsServerModel(item, edit) {
+      return Boolean(
+        edit?.highlight_recovery
+        || edit?.inversion_balance?.nikon === false
+        // A saved frame edit does not tell the scanner; the clip has no
+        // effect off the LS-8000.
+        || edit?.ls5000_black?.clip === true
+        || edit?.shadow_rolloff === true
+        || this._requiresServer(item),
       );
     }
 
@@ -388,6 +394,7 @@
       this._contextCache.clear();
       this._loadedAssets.clear();
       this._loadedCml4Assets.clear();
+      this._loadedLight.clear();
       this._sourceCacheBytes = 0;
       this._contextCacheBytes = 0;
       this._preloadTail = Promise.resolve();
@@ -401,6 +408,7 @@
       if (this._disposed) return;
       this.clearSources('renderer disposed');
       this._assetCache.clear();
+      this._lightCache.clear();
       this._cml4AssetCache.clear();
       this._disposed = true;
     }
@@ -495,19 +503,23 @@
       } catch (error) {
         throw error;
       }
+      const serverModel = this._needsServerModel(item, edit);
       if (pendingDecision) {
-        return this._measureBuilder(item, edit, prepared, options.signal, serverResult, decisionArea);
+        return this._measureBuilder(item, edit, prepared, options.signal, serverResult, decisionArea, serverModel);
       }
+      if (serverModel) return this._runServerModel(item, edit, prepared.sourceKey, options.signal);
       if (this._effectiveDecision(decisionArea) === 'client') {
         return this._runLocal(item.id, prepared.sourceKey, edit, options.signal, false, options.onPreview || null);
       }
       return this._runServerModel(item, edit, prepared.sourceKey, options.signal);
     }
 
-    async _measureBuilder(item, edit, prepared, signal, serverResult, decisionArea) {
+    async _measureBuilder(item, edit, prepared, signal, serverResult, decisionArea, serverModel = false) {
       try {
         const localStarted = now();
-        const localPromise = this._runLocal(item.id, prepared.sourceKey, edit, signal, true)
+        const localPromise = (serverModel
+          ? this._runServerModel(item, edit, prepared.sourceKey, signal, null, null, true)
+          : this._runLocal(item.id, prepared.sourceKey, edit, signal, true))
           .then(result => ({...result, computeMs: now() - localStarted}));
         const [local, measured] = await Promise.all([localPromise, serverResult]);
         if (measured.error) throw measured.error;
@@ -619,23 +631,34 @@
       }, {affinity: this._affinity(captureKey), signal, onProgress: progressive ? onPreview : null});
     }
 
-    async _runServerModel(item, edit, sourceKey, signal, suppliedResponse = null, suppliedBuffer = null) {
+    async _runServerModel(item, edit, sourceKey, signal, suppliedResponse = null, suppliedBuffer = null, returnTables = false) {
       const response = suppliedResponse || await this._request(
         '/api/library/precal-model.bin',
         this._serializeModel({id: item.id, edit}),
         {signal},
       );
       const tableBuffer = suppliedBuffer || await response.arrayBuffer();
+      const lightKey = response.headers.get('X-Nkcolor-Light-Key') || '';
+      if (lightKey) await this._light(item.id, lightKey, this._affinity(item.id));
+      const span = parseNumbers(response, 'X-Nkcolor-Span');
+      const rolloff = parseNumbers(response, 'X-Nkcolor-Rolloff');
       return this._workerPool().run({
         action: 'render-model',
         captureKey: item.id,
         sourceKey,
         tableBuffer,
+        tableBytes: Number(response.headers.get('X-Nkcolor-Table-Bytes')) || tableBuffer.byteLength,
         selectedExposures: parseNumbers(response, 'X-Nkcolor-Selected-Exposures'),
         finalReference: parseNumbers(response, 'X-Nkcolor-Final-Reference'),
+        span: span.length === 3 ? span : null,
+        exposureBits: Number(response.headers.get('X-Nkcolor-Exposure-Bits')) || null,
+        rolloff: rolloff.length ? rolloff : null,
+        lightKey,
+        headroom: Number(response.headers.get('X-Nkcolor-Highlight-Headroom')) || 1,
         ...curvesAndBounds(edit, response),
         matrix: edit.matrix,
         cms: Boolean(edit.cms),
+        returnTables,
         backend: this._backend(),
       }, {
         affinity: this._affinity(item.id),
@@ -692,6 +715,37 @@
       this._contextCache.set(captureKey, loading);
       loading.catch(() => this._contextCache.delete(captureKey));
       return loading;
+    }
+
+    // One frame's film process tables, loaded once into the frame's worker.
+    _light(captureKey, lightKey, affinity) {
+      const slot = this._workerPool().affinityIndex?.(affinity) ?? 0;
+      const loadedKey = `${lightKey}:${slot}`;
+      if (this._loadedLight.has(loadedKey)) return Promise.resolve(true);
+      let loading = this._lightCache.get(lightKey);
+      if (!loading) {
+        loading = (async () => {
+          const response = await this._request(
+            '/api/library/precal-light.bin',
+            this._serializeCapture({id: captureKey}),
+          );
+          if ((response.headers.get('X-Nkcolor-Light-Key') || '') !== lightKey) {
+            throw new Error('The film process tables changed while they loaded.');
+          }
+          return response.arrayBuffer();
+        })();
+        this._lightCache.set(lightKey, loading);
+        loading.catch(() => this._lightCache.delete(lightKey));
+      }
+      return loading.then(async buffer => {
+        if (this._loadedLight.has(loadedKey)) return true;
+        await this._workerPool().run(
+          {action: 'load-light', captureKey, lightKey, tablesBuffer: buffer.slice(0)},
+          {affinity},
+        );
+        this._loadedLight.add(loadedKey);
+        return true;
+      });
     }
 
     _assets(captureKey, profile, affinity) {

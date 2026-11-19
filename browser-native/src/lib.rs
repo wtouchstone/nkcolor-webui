@@ -8,6 +8,10 @@ mod edit;
 mod js;
 mod precal;
 mod quick_tones;
+// The server's shadow colour roll-off, the same source file
+// (`nkcolor/native/src/rolloff.rs` has no crate dependencies for this).
+#[path = "../../../nkcolor/native/src/rolloff.rs"]
+mod rolloff;
 
 use std::slice;
 
@@ -295,6 +299,25 @@ pub unsafe extern "C" fn precal_source_codes(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn precal_correct_codes(codes: *mut u16, values: usize, params: *const f64, length: usize) {
     unsafe { precal::Correction::new(view(params, length)).apply(view_mut(codes, values)) }
+}
+
+/// The film process correction tables (3 by 65536) on raw scan codes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_light_codes(pixels: *const u16, values: usize, tables: *const u16, out: *mut u16) {
+    unsafe { precal::light_codes(view(pixels, values), view(tables, 3 * 65_536), view_mut(out, values)) }
+}
+
+/// Highlight recovery: corrected codes through the extended tables.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_highlight_codes(
+    codes: *const u16,
+    values: usize,
+    tables: *const f64,
+    entries: usize,
+    headroom: f64,
+    out: *mut u16,
+) {
+    unsafe { precal::highlight_codes(view(codes, values), view(tables, 3 * entries), entries, headroom, view_mut(out, values)) }
 }
 
 #[unsafe(no_mangle)]

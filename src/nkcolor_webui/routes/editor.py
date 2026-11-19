@@ -52,6 +52,23 @@ from nkcolor_webui.work_queue import WorkPriority
 from nkcolor_webui.status_logging import log_status
 
 
+def _browser_model_headers(metadata) -> dict:
+    """The headers of the browser's pixel steps in a client model answer:
+    the span and exposure precision of the frame's converted state, the
+    shadow roll-off, the film process tables' name, and highlight recovery
+    (extended tables after the rendered tables, and the white point)."""
+    headers = {"X-Nkcolor-Table-Bytes": metadata.get("table_bytes", 0)}
+    if "span" in metadata:
+        headers["X-Nkcolor-Span"] = ",".join(map(repr, metadata["span"]))
+        headers["X-Nkcolor-Exposure-Bits"] = metadata["exposure_bits"]
+    if "rolloff" in metadata:
+        headers["X-Nkcolor-Rolloff"] = ",".join(map(repr, metadata["rolloff"]))
+    if "light_key" in metadata:
+        headers["X-Nkcolor-Light-Key"] = metadata["light_key"]
+    if "headroom" in metadata:
+        headers["X-Nkcolor-Highlight-Headroom"] = repr(metadata["headroom"])
+    return headers
+
 def _timed(work: Callable):
     """Run work and keep its compute time for a Server-Timing header."""
     def run(context):
@@ -470,7 +487,17 @@ def post(
                     metadata["density_bounds"], separators=(",", ":")
                 ),
                 "X-Nkcolor-Table-Length": metadata["table_length"],
+                **_browser_model_headers(metadata),
             },
+        )
+
+    if request.path == "/api/library/precal-light.bin":
+        model = CaptureIdRequest.from_mapping(data)
+        body, metadata = state.client_precalibration_light(model.id)
+        return HttpResponse.bytes(
+            body,
+            "application/octet-stream",
+            headers={"X-Nkcolor-Light-Key": metadata["light_key"]},
         )
 
     if request.path == "/api/geometry":

@@ -11,6 +11,7 @@ from .geometry import GeometryState
 from .http_boundaries import (
     AnalysisImageQuery,
     ClientPrecalModelBinaryMetadata,
+    ClientPrecalLightBinaryMetadata,
     ClientPrecalContextBinaryMetadata,
     ClientPrecalAssetsBinaryMetadata,
     ClientCml4AssetsBinaryMetadata,
@@ -143,6 +144,7 @@ __all__ = [
     "TiffResponseMetadata",
     "ClientPrecalSourceBinaryMetadata",
     "ClientPrecalModelBinaryMetadata",
+    "ClientPrecalLightBinaryMetadata",
     "ClientPrecalContextBinaryMetadata",
     "ClientPrecalAssetsBinaryMetadata",
     "ClientCml4AssetsBinaryMetadata",

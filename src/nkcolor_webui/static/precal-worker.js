@@ -406,6 +406,7 @@ function renderPixels(source,model,settings,context,returnCodes=false){
   }
   const tables=model.renderedTables,pixelCount=source.width*source.height,cml4=settings.cms?cml4ByProfile.get(context.profile):null;
   if(settings.cms&&!cml4)throw new Error(`Client CML4 assets are not loaded for ${context.profile}.`);
+  if(model.extended){const rgba=highlightRgba(nativeModule(),codes,model,pixelCount,cml4);return returnCodes?{rgba,codes}:rgba}
   if(!cml4&&nativeModule()){const rgba=tableRgbaNative(nativeModule(),codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
   const rgba=cml4?(cml4.implementation==='wasm'?renderCml4Wasm(codes,tables,tableLength,cml4,pixelCount):renderCml4(codes,tables,tableLength,cml4,pixelCount)):new Uint8ClampedArray(pixelCount*4);
   if(!cml4)for(let pixel=0;pixel<pixelCount;pixel++){
@@ -427,12 +428,14 @@ function mathImports(){return{math:{sin:Math.sin,cos:Math.cos,atan2:Math.atan2,h
 
 let nativeState=null,nativePromise=null;
 
-function correctionParameters(settings,reference,span,bits,precision64){
+function correctionParameters(settings,reference,span,bits,precision64,rolloff=null){
   const bounds=settings.densityBounds,spans=span||[0,0,0];
   const values=[bits,precision64?1:0,bounds?1:0,reference[0],reference[1],reference[2],spans[0],spans[1],spans[2]];
   for(let channel=0;channel<3;channel++)values.push(bounds?bounds[channel][0]:0,bounds?bounds[channel][1]:0);
   for(const row of settings.matrix)values.push(row[0],row[1],row[2]);
   for(const name of ['red','green','blue']){const points=settings.curves[name];values.push(points.length);for(const point of points)values.push(point[0],point[1])}
+  // The server's packed shadow colour roll-off (browser-native precal.rs reads it)
+  if(rolloff?.length){values.push(rolloff.length);for(const value of rolloff)values.push(value)}
   return Float64Array.from(values);
 }
 
@@ -471,11 +474,38 @@ function sourceCodesNative(native,source,model,settings,context){
   const nativeMax=(1<<source.nativeBits)-1,sourceScale=f32(nativeMax/FS16),ratios=model.selectedExposures.map((value,index)=>f32(value/source.capturedExposures[index]));
   const length=source.pixels.length,pointer=native.put('source pixels',source.pixels,source.pixels),codes=native.block('source codes',length*2).pointer;
   native.api.precal_source_codes(pointer,length,sourceScale,ratios[0],ratios[1],ratios[2],nativeMax,codes);
-  if(!isIdentity(settings.curves,settings.matrix)){
-    const parameters=correctionParameters(settings,model.finalReference,context.span,source.nativeBits,context.exposureBits===64);
+  // A server model brings the span and exposure precision of the frame's
+  // converted state (film process correction) and the shadow roll-off.
+  const rolloff=model.rolloff||null,span=model.span||context.span,exposureBits=model.exposureBits||context.exposureBits;
+  if(rolloff||!isIdentity(settings.curves,settings.matrix)){
+    const parameters=correctionParameters(settings,model.finalReference,span,source.nativeBits,exposureBits===64,rolloff);
     native.api.precal_correct_codes(codes,length,native.put('correction',parameters),parameters.length);
   }
   return native.view(Uint16Array,codes,length).slice();
+}
+
+// The film process correction on the raw scan (light_conversion.apply_lut on
+// the server), once per source and set of tables.
+function lightSource(native,source,light){
+  if(!light)return source;
+  if(source.light?.key===light.key)return source.light.source;
+  const length=source.pixels.length,out=native.block('light codes',length*2).pointer;
+  native.api.precal_light_codes(native.put('light pixels',source.pixels,source.pixels),length,native.put('light tables',light.tables,light.tables),out);
+  const converted={...source,pixels:native.view(Uint16Array,out,length).slice(),light:null,gpuBuffer:null};
+  source.light={key:light.key,source:converted};
+  return converted;
+}
+
+let identityTables=null;
+// Highlight recovery: corrected codes through the server's extended tables,
+// divided by the white point; then 8-bit or Nikon CMS as a 16-bit image.
+function highlightRgba(native,codes,model,pixelCount,cml4){
+  const entries=model.extended.length/3,out=native.block('highlight codes',codes.length*2).pointer;
+  native.api.precal_highlight_codes(native.put('highlight input',codes),codes.length,native.put('extended tables',model.extended,model.extended),entries,model.headroom,out);
+  const recovered=native.view(Uint16Array,out,codes.length).slice();
+  if(!identityTables){identityTables=new Uint16Array(3*65536);for(let channel=0;channel<3;channel++)for(let code=0;code<65536;code++)identityTables[channel*65536+code]=code}
+  if(cml4)return cml4.implementation==='wasm'?renderCml4Wasm(recovered,identityTables,65536,cml4,pixelCount):renderCml4(recovered,identityTables,65536,cml4,pixelCount);
+  return tableRgbaNative(native,recovered,identityTables,65536,pixelCount);
 }
 
 // Test inputs for checkNative: a fixed pseudo-random sequence.
@@ -688,6 +718,14 @@ function loadContext(data){
   frame.context={...metadata,pixels,buffer:data.contextBuffer,analyzerExposure};frame.model=null;frames.set(data.captureKey,frame);
 }
 
+// The film process correction tables of one frame (3 by 65536, uint16).
+function loadLight(data){
+  const tables=new Uint16Array(data.tablesBuffer);
+  if(tables.length!==3*65536)throw new Error('The client film process tables are invalid.');
+  const frame=frames.get(data.captureKey)||{sources:new Map(),model:null};
+  frame.light={key:data.lightKey,tables};frames.set(data.captureKey,frame);
+}
+
 function loadSource(data){
   const pixels=new Uint16Array(data.sourceBuffer);
   if(pixels.length!==data.width*data.height*3)throw new Error('The client source shape is invalid.');
@@ -709,6 +747,7 @@ async function handle(data){
   if(data.action==='load-cml4-assets'){const benchmark=await loadCml4Assets(data),cml4=cml4ByProfile.get(data.profile);return{job:data.job,loaded:'cml4-assets',profile:data.profile,...benchmark,wasmError:cml4?.wasmError||null}}
   if(data.action==='load-context'){loadContext(data);return{job:data.job,loaded:'context',captureKey:data.captureKey}}
   if(data.action==='load-source'){loadSource(data);return{job:data.job,loaded:'source',sourceKey:data.sourceKey}}
+  if(data.action==='load-light'){loadLight(data);return{job:data.job,loaded:'light',lightKey:data.lightKey}}
   if(data.action==='clear'){lastCorrectedCodes=null;for(const frame of frames.values())for(const source of frame.sources.values())source.gpuBuffer?.destroy();for(const cml4 of cml4ByProfile.values())if(cml4.wasm)cml4.wasm.api.release(cml4.wasm.pointer,cml4.wasm.length);frames.clear();assetsByProfile.clear();cml4ByProfile.clear();return{job:data.job,cleared:true}}
   if(data.action==='render'){
     await nativeMath();
@@ -729,10 +768,24 @@ async function handle(data){
     await nativeMath();
     const frame=frames.get(data.captureKey),source=frame?.sources.get(data.sourceKey);
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
-    const model={renderedTables:new Uint16Array(data.tableBuffer),selectedExposures:data.selectedExposures,finalReference:data.finalReference};
+    const tableBytes=Number(data.tableBytes)||data.tableBuffer.byteLength;
+    const model={
+      renderedTables:new Uint16Array(data.tableBuffer,0,tableBytes/2),selectedExposures:data.selectedExposures,finalReference:data.finalReference,
+      span:data.span||null,exposureBits:data.exposureBits||null,rolloff:data.rolloff?.length?Float64Array.from(data.rolloff):null,
+      extended:tableBytes<data.tableBuffer.byteLength?new Float64Array(data.tableBuffer.slice(tableBytes)):null,headroom:Number(data.headroom)||1,
+    };
+    // Steps the browser has only in WebAssembly: the film process tables, the
+    // shadow roll-off and highlight recovery. Without the module the server renders.
+    const serverSteps=Boolean(data.lightKey||model.rolloff||model.extended);
+    if(serverSteps&&!nativeModule())throw new Error('The browser math module is not loaded.');
+    if(data.lightKey&&frame.light?.key!==data.lightKey)throw new Error('The client film process tables are not loaded.');
+    const pixels=data.lightKey?lightSource(nativeModule(),source,frame.light):source;
     const settings={curves:data.curves,matrix:data.matrix,densityBounds:data.densityBounds,cms:Boolean(data.cms)};
-    const started=performance.now(),useGpu=!settings.cms&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rgba=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context);
-    return{job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs:0,renderMs:performance.now()-started,transfer:[rgba.buffer]};
+    const started=performance.now(),useGpu=!serverSteps&&!settings.cms&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rgba=useGpu?await renderPixelsGpu(pixels,model):renderPixels(pixels,model,settings,frame.context);
+    const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs:0,renderMs:performance.now()-started};
+    const transfer=[rgba.buffer];
+    if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}
+    return{...response,transfer};
   }
   if(data.action==='benchmark'){
     const pixels=Math.max(1024,Math.min(1048576,Number(data.pixels)||262144)),repeats=Math.max(1,Math.min(16,Number(data.repeats)||1));

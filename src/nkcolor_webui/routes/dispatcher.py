@@ -59,6 +59,7 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/library/cml4-assets.bin": editor.post,
     "/api/library/precal-reference.bin": editor.post,
     "/api/library/precal-model.bin": editor.post,
+    "/api/library/precal-light.bin": editor.post,
     "/api/geometry": editor.post,
     "/api/pixel-probe": editor.post,
     "/api/builder": editor.post,

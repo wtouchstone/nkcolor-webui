@@ -731,7 +731,9 @@ function handleScanFrameList(type,detail){const model=detail?.model;if(type==='c
 scanFrameListFeature=new ScanFrameListFeature({
   elements:{grid:$('scanFrameGrid'),summary:$('scanWorkspaceStatus')},
   components:{FrameCard,KeyedList,createScanModeAdapter,ScrubNumber},
-  frames:{list:()=>scanFrames,view:scanFrameView,resolve:scanFrameModel,clampOffset:clampFrameAdjustment,formatOffset:formatFrameOffset,parseOffset:parseFrameOffset,offsetDragStep:.05,offsetUnit:'mm'},
+  // Frames only while a scanner is attached: they are frames it can scan (user
+  // direction, 2026-11-18: "if there is no scanner don't show frames in the scan tab")
+  frames:{list:()=>scannerConnected?scanFrames:[],view:scanFrameView,resolve:scanFrameModel,clampOffset:clampFrameAdjustment,formatOffset:formatFrameOffset,parseOffset:parseFrameOffset,offsetDragStep:.05,offsetUnit:'mm'},
   media:{create:createFrameMedia,load:(element,source,item)=>{if(item.image?.kind==='canvas')drawFrameMedia(element,item.sourceItem);else loadThumbnail(element,source)},release:element=>{if(element.localName==='img')releaseThumbnail(element)}},
   notify:handleScanFrameList,
 });

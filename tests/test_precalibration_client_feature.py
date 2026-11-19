@@ -113,10 +113,11 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         "disabled": False,
         "noNikon": False,
         "cms": True,
-        "recovery": False,
+        # Highlight recovery and the shadow roll-off render in the browser
+        # from the server's model (user direction, 2026-11-18)
+        "recovery": True,
         "rotation": False,
-        # The browser has no shadow colour roll-off (2026-11-12)
-        "rolloff": False,
+        "rolloff": True,
         # The browser has no Grayscale mix for a black and white negative (2026-11-17)
         "monochrome": False,
         "monochromeEditor": False,
@@ -514,28 +515,61 @@ def test_stateful_renderer_rejects_a_nonexact_browser_for_each_tab(browser):
     }
 
 
-def test_the_ls5000_black_clip_renders_on_the_server(browser):
-    """The browser builds Nikon's tables without the LS-5000 black clip
-    (user request, 2026-11-10), so a render with the clip on goes to the server."""
+def test_server_model_steps_render_in_the_browser(browser):
+    """User direction, 2026-11-18: "i have the setting to do it on the client.
+    it should do it on the client". The LS-8000 clip, highlight recovery, the
+    manual colour balance, the shadow roll-off and the film process
+    correction are built into the server's model; the browser renders the
+    pixels."""
     result = browser.evaluate(
         """
-        (()=>{
+        (async()=>{
           const fixture=makePrecalibrationClientFixture(),{renderer,item,edit}=fixture;
           renderer._serializeCapture=value=>value;
           const values={};
-          for(const [name,value] of [['absent',undefined],['none',null],
-            ['off',{clip:false,channel_mix:true}],['clip',{clip:true,channel_mix:false}]]){
-            const changed={...edit,ls5000_black:value};
-            values[name]=[renderer.eligible(item,changed,true),renderer.editorEligible(item,changed)];
+          for(const [name,change] of [['plain',{}],['clip',{ls5000_black:{clip:true,channel_mix:false}}],
+            ['clipOff',{ls5000_black:{clip:false,channel_mix:true}}],['recovery',{highlight_recovery:true}],
+            ['balance',{inversion_balance:{nikon:false,red:0,blue:0}}],['rolloff',{shadow_rolloff:true}]]){
+            const changed={...edit,...change};
+            values[name]=[renderer.eligible(item,changed,true),renderer.editorEligible(item,changed),
+              renderer._needsServerModel(item,changed)];
           }
+          renderer._requiresServer=()=>true;
+          values.process=[renderer.eligible(item,edit,true),renderer.editorEligible(item,edit),
+            renderer._needsServerModel(item,edit)];
+          const headers={'X-Nkcolor-Selected-Exposures':'1,2,3','X-Nkcolor-Final-Reference':'0.1,0.2,0.3',
+            'X-Nkcolor-Density-Bounds':'[[0,1],[0,1],[0,1]]','X-Nkcolor-Table-Bytes':'12',
+            'X-Nkcolor-Span':'0.9,0.8,1.2','X-Nkcolor-Exposure-Bits':'64','X-Nkcolor-Rolloff':'2,2,2,0.5,0.5,0.5,0.1,0.1,0.1,0,0,1,1,0,0,1,1,0,0,1,1',
+            'X-Nkcolor-Light-Key':'capture-a:abc','X-Nkcolor-Highlight-Headroom':'1.25'};
+          const requests=[];
+          renderer._request=(path,payload)=>{requests.push({path,payload});
+            return Promise.resolve({headers:{get:name=>path.includes('precal-light')?(name==='X-Nkcolor-Light-Key'?'capture-a:abc':null):(headers[name]??null)},
+              arrayBuffer:()=>Promise.resolve(new ArrayBuffer(path.includes('precal-light')?6*65536:36))})};
+          await renderer._runServerModel(item,{...edit,highlight_recovery:true,shadow_rolloff:true},'source-a',null);
+          await renderer._runServerModel(item,{...edit,highlight_recovery:true,shadow_rolloff:true},'source-a',null);
+          const runs=fixture.FakeWorkerPool.instances[0].runs.map(run=>run.data);
+          const light=runs.filter(data=>data.action==='load-light'),render=runs.filter(data=>data.action==='render-model');
+          values.requests=requests.map(entry=>entry.path);
+          values.light=light.map(data=>[data.lightKey,data.tablesBuffer.byteLength]);
+          values.render=render.map(data=>({tableBytes:data.tableBytes,span:data.span,exposureBits:data.exposureBits,
+            rolloff:data.rolloff.length,lightKey:data.lightKey,headroom:data.headroom}));
           renderer.dispose();return values;
         })()
         """
     )
 
-    assert result == {
-        "absent": [True, True],
-        "none": [True, True],
-        "off": [True, True],
-        "clip": [False, False],
-    }
+    assert result["plain"] == [True, True, False]
+    assert result["clipOff"] == [True, True, False]
+    for name in ("clip", "recovery", "balance", "rolloff", "process"):
+        assert result[name] == [True, True, True], name
+    # The film process tables load once per worker
+    assert result["requests"] == [
+        "/api/library/precal-model.bin",
+        "/api/library/precal-light.bin",
+        "/api/library/precal-model.bin",
+    ]
+    assert result["light"] == [["capture-a:abc", 6 * 65536]]
+    assert result["render"] == [{
+        "tableBytes": 12, "span": [0.9, 0.8, 1.2], "exposureBits": 64,
+        "rolloff": 21, "lightKey": "capture-a:abc", "headroom": 1.25,
+    }] * 2

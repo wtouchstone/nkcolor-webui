@@ -225,6 +225,13 @@ ROUTES = (
         "ClientPrecalModelBinaryMetadata",
         "binary",
     ),
+    RouteBoundary(
+        "POST",
+        "/api/library/precal-light.bin",
+        "CaptureIdRequest",
+        "ClientPrecalLightBinaryMetadata",
+        "binary",
+    ),
     RouteBoundary("POST", "/api/geometry", "GeometryState", "GeometryResult", "json"),
     RouteBoundary(
         "POST", "/api/pixel-probe", "PixelProbeRequest", "PixelProbeResponse", "json"

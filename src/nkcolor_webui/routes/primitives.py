@@ -17,6 +17,7 @@ from nkcolor_webui.models import (
     ClientPrecalContextBinaryMetadata,
     ClientPrecalReferenceBinaryMetadata,
     ClientPrecalModelBinaryMetadata,
+    ClientPrecalLightBinaryMetadata,
     ClientPrecalSourceBinaryMetadata,
     EmptyJsonRequest,
     HtmlResponseMetadata,
@@ -97,6 +98,8 @@ def _validated_headers(
         model = (
             ClientPrecalModelBinaryMetadata
             if "X-Nkcolor-Table-Length" in result
+            else ClientPrecalLightBinaryMetadata
+            if "X-Nkcolor-Light-Key" in result
             else ClientPrecalReferenceBinaryMetadata
             if "X-Nkcolor-Table-Bytes" in result
             else ClientCml4AssetsBinaryMetadata

@@ -686,4 +686,36 @@ class ClientPrecalModelBinaryMetadata(_ResponseMetadata):
         table_length = integer(_header(headers, "X-Nkcolor-Table-Length"), "table length")
         if table_length <= 0:
             raise ValueError("table length must be positive")
+        # The browser's pixel steps of the frame (``app.client_precalibration_model``)
+        table_bytes = _header(headers, "X-Nkcolor-Table-Bytes", required=False)
+        if table_bytes is not None and integer(table_bytes, "table bytes") < 0:
+            raise ValueError("table bytes must not be negative")
+        span = _header(headers, "X-Nkcolor-Span", required=False)
+        if span is not None and any(item <= 0 for item in _csv_numbers(span, 3, "span")):
+            raise ValueError("the span must be positive")
+        bits = _header(headers, "X-Nkcolor-Exposure-Bits", required=False)
+        if bits is not None and integer(bits, "exposure bits") not in (32, 64):
+            raise ValueError("exposure bits must be 32 or 64")
+        rolloff = _header(headers, "X-Nkcolor-Rolloff", required=False)
+        if rolloff is not None:
+            values = [finite_float(item, "shadow roll-off") for item in rolloff.split(",")]
+            if len(values) < 9 or len(values) != 9 + 2 * sum(int(item) for item in values[:3]):
+                raise ValueError("the shadow roll-off values do not fit their counts")
+        light = _header(headers, "X-Nkcolor-Light-Key", required=False)
+        if light is not None:
+            text(light, "film process tables key", empty=False)
+        headroom = _header(headers, "X-Nkcolor-Highlight-Headroom", required=False)
+        if headroom is not None and finite_float(headroom, "highlight white point") <= 0:
+            raise ValueError("the highlight white point must be positive")
+        return cls(headers)
+
+
+@dataclass(frozen=True)
+class ClientPrecalLightBinaryMetadata(_ResponseMetadata):
+    """One frame's film process tables for the browser (3 by 65536, uint16)."""
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "ClientPrecalLightBinaryMetadata":
+        headers = _standard_headers(value, "client film process tables response", ("application/octet-stream",))
+        text(_header(headers, "X-Nkcolor-Light-Key"), "film process tables key", empty=False)
         return cls(headers)

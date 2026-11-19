@@ -141,6 +141,11 @@ impl<'a> Reader<'a> {
         values
     }
 
+    /// How many values are left.
+    pub fn remaining(&self) -> usize {
+        self.values.len() - self.at
+    }
+
     /// A count, then that many (x, y) points.
     pub fn points(&mut self) -> Vec<[f64; 2]> {
         let count = self.next() as usize;
