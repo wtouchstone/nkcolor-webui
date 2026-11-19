@@ -913,15 +913,48 @@
       return true;
     }
 
+    // The one base-image pixel under ``point`` (0 to 1 across the crop), at
+    // the image's own size. The histogram's copy of the crop is cut down to
+    // ``histogramLimit`` pixels: on a 4000 pixel scan one of its pixels
+    // blends about 8 by 8 scan pixels, and next to a thin film base strip the
+    // readout showed the sky (user report, 2026-11-18).
+    pointPixel(point) {
+      if (this.disposed || !Array.isArray(point)) return null;
+      const image = this.services.baseImage(), width = imageWidth(image), height = imageHeight(image);
+      const cropGeometry = this.services.cropGeometry();
+      if (!image || !width || !height || !cropGeometry) return null;
+      const geometry = this.services.geometry();
+      const [outputWidth, outputHeight] = this.services.outputSize(width, height, geometry);
+      const crop = cropGeometry.real_crop || [0, 0, 1, 1];
+      const cropWidth = Math.max(1, (crop[2] - crop[0]) * outputWidth);
+      const cropHeight = Math.max(1, (crop[3] - crop[1]) * outputHeight);
+      const x = Math.floor(crop[0] * outputWidth + Math.min(Math.max(point[0], 0), 1) * cropWidth);
+      const y = Math.floor(crop[1] * outputHeight + Math.min(Math.max(point[1], 0), 1) * cropHeight);
+      if (!this._pointCanvas) {
+        this._pointCanvas = this.services.createCanvas();
+        this._pointCanvas.width = 1;
+        this._pointCanvas.height = 1;
+      }
+      const context = this._pointCanvas.getContext('2d', {willReadFrequently: true});
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, 1, 1);
+      context.imageSmoothingEnabled = false;
+      // The transform of ``cropPixels`` at full size, moved so the pixel at
+      // (x, y) of the turned image lands on the one canvas pixel
+      context.translate(-Math.min(x, Math.ceil(outputWidth) - 1), -Math.min(y, Math.ceil(outputHeight) - 1));
+      context.translate(outputWidth / 2, outputHeight / 2);
+      context.rotate(geometry.rotation * Math.PI / 180);
+      context.scale(geometry.flip_horizontal ? -1 : 1, geometry.flip_vertical ? -1 : 1);
+      context.rotate(-geometry.quarter_turns * Math.PI / 2);
+      context.drawImage(image, -width / 2, -height / 2, width, height);
+      const pixel = context.getImageData(0, 0, 1, 1).data;
+      return pixel[3] === 0 ? null : pixel;
+    }
+
     sampleTone(point) {
-      const pixels = this.cropPixels();
-      return this.math.sample(
-        pixels,
-        this.cropBaseWidth,
-        this.cropBaseHeight,
-        point,
-        this.services.output(),
-      );
+      const pixel = this.pointPixel(point);
+      if (!pixel) return null;
+      return this.math.sample(pixel, 1, 1, [0, 0], this.services.output());
     }
 
     queueProbe(point) {

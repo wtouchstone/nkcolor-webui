@@ -448,3 +448,47 @@ def test_viewer_binding_maps_moves_clears_leave_and_detaches_on_dispose(browser)
         "before": {"moves": [[4, 7]], "clears": 2},
         "after": {"moves": [[4, 7]], "clears": 3},
     }
+
+
+def test_the_hover_reads_the_full_size_pixel_under_the_pointer(browser):
+    """User report, 2026-11-18: zoomed in on the film base, the readout showed
+    the sky next to it. It read the histogram's 512 pixel copy of the crop."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditPixelsFixture(),feature=fixture.feature;
+          // A 2048 by 6 image: a 2 pixel strip at columns 1001-1002, a ramp elsewhere
+          const width=2048,height=6,pixels=new Uint8ClampedArray(width*height*4);
+          for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=(y*width+x)*4;
+            const strip=x>=1001&&x<1003;pixels[i]=strip?250:x%200;pixels[i+1]=strip?5:y*40;pixels[i+2]=(x*7+y)%256;pixels[i+3]=255}
+          fixture.base.width=width;fixture.base.height=height;
+          fixture.base.getContext('2d').putImageData(new ImageData(pixels,width,height),0,0);
+          fixture.setCrop({real_crop:[0,0,1,1]});fixture.setBaseKey('wide');
+          const strip=feature.sampleTone([1001.5/width,.5]).source;
+          // Every turn and flip: the read is the source pixel under the point,
+          // found by undoing the canvas transform of cropPixels
+          const mismatches=[],crop=[.1,.2,.9,.8];
+          for(const geometry of [
+            {quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0},
+            {quarter_turns:1,flip_horizontal:false,flip_vertical:false,rotation:0},
+            {quarter_turns:2,flip_horizontal:true,flip_vertical:false,rotation:0},
+            {quarter_turns:3,flip_horizontal:false,flip_vertical:true,rotation:0},
+          ]){
+            fixture.setGeometry(geometry);fixture.setCrop({real_crop:crop});
+            const turned=geometry.quarter_turns%2,ow=turned?height:width,oh=turned?width:height;
+            for(const point of [[.1,.3],[.5,.5],[.73,.61],[.99,.01]]){
+              const X=Math.floor(crop[0]*ow+point[0]*(crop[2]-crop[0])*ow)+.5,Y=Math.floor(crop[1]*oh+point[1]*(crop[3]-crop[1])*oh)+.5;
+              const dx=(X-ow/2)*(geometry.flip_horizontal?-1:1),dy=(Y-oh/2)*(geometry.flip_vertical?-1:1);
+              const angle=geometry.quarter_turns*Math.PI/2,c=Math.round(Math.cos(angle)),s=Math.round(Math.sin(angle));
+              const sx=Math.floor(dx*c-dy*s+width/2),sy=Math.floor(dx*s+dy*c+height/2),i=(sy*width+sx)*4;
+              const read=Array.from(feature.pointPixel(point).slice(0,3)),source=[pixels[i],pixels[i+1],pixels[i+2]];
+              if(read.join()!==source.join())mismatches.push({geometry:geometry.quarter_turns,point,read,source});
+            }
+          }
+          return {strip,mismatches};
+        })()
+        """
+    )
+
+    assert result["strip"] == [250, 5, (1001 * 7 + 3) % 256]
+    assert result["mismatches"] == []
