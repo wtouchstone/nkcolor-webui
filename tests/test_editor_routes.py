@@ -132,6 +132,8 @@ class _State:
             "exposure_bits": 32,
             "reference": [0.1, 0.2, 0.3],
             "span": [1.1, 1.2, 1.3],
+            "monochrome": True,
+            "cms_supported": False,
         }
 
     def client_precalibration_assets(self, capture_id):
@@ -295,6 +297,8 @@ def test_client_precal_routes_keep_binary_metadata():
     assert context.body == b"meter"
     assert context.headers["X-Nkcolor-Analysis-Rect"] == "0,1,3,4"
     assert context.headers["X-Nkcolor-Exposure-Bits"] == "32"
+    assert context.headers["X-Nkcolor-Monochrome"] == "1"
+    assert context.headers["X-Nkcolor-Cms-Supported"] == "0"
     assert assets.body == b"assets"
     assert assets.headers["X-Nkcolor-Part-Lengths"] == "2,4,6,8"
     assert cml4.body == b"cml4"

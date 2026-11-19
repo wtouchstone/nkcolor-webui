@@ -325,6 +325,11 @@ pub unsafe extern "C" fn precal_table_rgba(codes: *const u16, pixel_count: usize
     unsafe { precal::table_rgba(view(codes, pixel_count * 3), view(tables, table_length * 3), table_length, view_mut(out, pixel_count * 4)) }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_table_gray_rgba(codes: *const u16, pixel_count: usize, tables: *const u16, table_length: usize, out: *mut u8) {
+    unsafe { precal::table_gray_rgba(view(codes, pixel_count * 3), view(tables, table_length * 3), table_length, view_mut(out, pixel_count * 4)) }
+}
+
 /// `analyzePrescan`: 12 values (low, high, balanced low, balanced high).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn precal_analyze_prescan(

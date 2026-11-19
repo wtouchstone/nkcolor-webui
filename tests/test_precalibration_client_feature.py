@@ -118,9 +118,11 @@ def test_eligibility_allows_cms_and_keeps_other_guards(browser):
         "recovery": True,
         "rotation": False,
         "rolloff": True,
-        # The browser has no Grayscale mix for a black and white negative (2026-11-17)
-        "monochrome": False,
-        "monochromeEditor": False,
+        # A black and white negative renders in the browser with Nikon Scan's
+        # Grayscale mix (user direction, 2026-11-19: "b&w needs to work on
+        # browser")
+        "monochrome": True,
+        "monochromeEditor": True,
         "colourEditor": True,
         "output": False,
         "worker": False,

@@ -406,8 +406,10 @@ function renderPixels(source,model,settings,context,returnCodes=false){
   }
   const tables=model.renderedTables,pixelCount=source.width*source.height,cml4=settings.cms?cml4ByProfile.get(context.profile):null;
   if(settings.cms&&!cml4)throw new Error(`Client CML4 assets are not loaded for ${context.profile}.`);
-  if(model.extended){const rgba=highlightRgba(nativeModule(),codes,model,pixelCount,cml4);return returnCodes?{rgba,codes}:rgba}
-  if(!cml4&&nativeModule()){const rgba=tableRgbaNative(nativeModule(),codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
+  const gray=settings.gray===true&&!cml4;
+  if(model.extended){const rgba=highlightRgba(nativeModule(),codes,model,pixelCount,cml4,gray);return returnCodes?{rgba,codes}:rgba}
+  if(!cml4&&nativeModule()){const rgba=(gray?tableGrayRgbaNative:tableRgbaNative)(nativeModule(),codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
+  if(gray){const rgba=tableGrayRgba(codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
   const rgba=cml4?(cml4.implementation==='wasm'?renderCml4Wasm(codes,tables,tableLength,cml4,pixelCount):renderCml4(codes,tables,tableLength,cml4,pixelCount)):new Uint8ClampedArray(pixelCount*4);
   if(!cml4)for(let pixel=0;pixel<pixelCount;pixel++){
     const input=pixel*3,output=pixel*4;
@@ -417,6 +419,29 @@ function renderPixels(source,model,settings,context,returnCodes=false){
     rgba[output+3]=255;
   }
   return returnCodes?{rgba,codes}:rgba;
+}
+
+// Nikon Scan's Grayscale mix of a black and white negative: (2 R + 5 G + B)
+// >> 3 on the 16-bit table values (nkcolor gray_from_rgb;
+// StdFilters2.dll:0x1001ae91), then 8 bits. The server runs it where a
+// colour negative runs Nikon CMS (apply_cms_stage).
+function grayLevel(red,green,blue){return Math.floor((((2*red+5*green+blue)>>>3)+128)/257)}
+
+function tableGrayRgba(codes,tables,tableLength,pixelCount){
+  const rgba=new Uint8ClampedArray(pixelCount*4);
+  for(let pixel=0;pixel<pixelCount;pixel++){
+    const input=pixel*3,output=pixel*4;
+    const level=grayLevel(tables[codes[input]],tables[tableLength+codes[input+1]],tables[2*tableLength+codes[input+2]]);
+    rgba[output]=level;rgba[output+1]=level;rgba[output+2]=level;rgba[output+3]=255;
+  }
+  return rgba;
+}
+
+// The settings of one render: CMS only where the frame's pipeline has Nikon
+// CMS, and the Grayscale mix for a black and white negative without it.
+function renderSettings(data,context,extra={}){
+  const cms=Boolean(data.cms)&&context.cmsSupported!==false;
+  return{curves:data.curves,matrix:data.matrix,densityBounds:data.densityBounds,...extra,cms,gray:context.monochrome===true&&!cms};
 }
 
 // ---------------------------------------------------------- WebAssembly
@@ -470,6 +495,12 @@ function tableRgbaNative(native,codes,tables,tableLength,pixelCount){
   return new Uint8ClampedArray(native.view(Uint8Array,out,pixelCount*4));
 }
 
+function tableGrayRgbaNative(native,codes,tables,tableLength,pixelCount){
+  const codesPointer=native.put('table codes',codes,codes),tablesPointer=native.put('tables',tables,tables),out=native.block('rgba',pixelCount*4).pointer;
+  native.api.precal_table_gray_rgba(codesPointer,pixelCount,tablesPointer,tableLength,out);
+  return new Uint8ClampedArray(native.view(Uint8Array,out,pixelCount*4));
+}
+
 function sourceCodesNative(native,source,model,settings,context){
   const nativeMax=(1<<source.nativeBits)-1,sourceScale=f32(nativeMax/FS16),ratios=model.selectedExposures.map((value,index)=>f32(value/source.capturedExposures[index]));
   const length=source.pixels.length,pointer=native.put('source pixels',source.pixels,source.pixels),codes=native.block('source codes',length*2).pointer;
@@ -499,13 +530,13 @@ function lightSource(native,source,light){
 let identityTables=null;
 // Highlight recovery: corrected codes through the server's extended tables,
 // divided by the white point; then 8-bit or Nikon CMS as a 16-bit image.
-function highlightRgba(native,codes,model,pixelCount,cml4){
+function highlightRgba(native,codes,model,pixelCount,cml4,gray=false){
   const entries=model.extended.length/3,out=native.block('highlight codes',codes.length*2).pointer;
   native.api.precal_highlight_codes(native.put('highlight input',codes),codes.length,native.put('extended tables',model.extended,model.extended),entries,model.headroom,out);
   const recovered=native.view(Uint16Array,out,codes.length).slice();
   if(!identityTables){identityTables=new Uint16Array(3*65536);for(let channel=0;channel<3;channel++)for(let code=0;code<65536;code++)identityTables[channel*65536+code]=code}
   if(cml4)return cml4.implementation==='wasm'?renderCml4Wasm(recovered,identityTables,65536,cml4,pixelCount):renderCml4(recovered,identityTables,65536,cml4,pixelCount);
-  return tableRgbaNative(native,recovered,identityTables,65536,pixelCount);
+  return (gray?tableGrayRgbaNative:tableRgbaNative)(native,recovered,identityTables,65536,pixelCount);
 }
 
 // Test inputs for checkNative: a fixed pseudo-random sequence.
@@ -550,6 +581,9 @@ function checkNative(native){
     const tableCodes=codes.map(value=>value&nativeMax),expectedRgba=new Uint8ClampedArray(pixels*4);
     for(let pixel=0;pixel<pixels;pixel++){for(let channel=0;channel<3;channel++)expectedRgba[pixel*4+channel]=Math.floor((tables[channel*tableLength+tableCodes[pixel*3+channel]]+128)/257);expectedRgba[pixel*4+3]=255}
     difference=firstDifference(`table pixels ${nativeBits}-bit`,expectedRgba,tableRgbaNative(native,tableCodes,tables,tableLength,pixels));
+    if(difference)return difference;
+    if(typeof native.api.precal_table_gray_rgba!=='function')return'Grayscale pixels: the module has no Grayscale step';
+    difference=firstDifference(`Grayscale pixels ${nativeBits}-bit`,tableGrayRgba(tableCodes,tables,tableLength,pixels),tableGrayRgbaNative(native,tableCodes,tables,tableLength,pixels));
     if(difference)return difference;
     const fixed=new Uint16Array(65536),gamma=new Uint16Array(65536);
     for(let code=0;code<65536;code++){fixed[code]=Math.min(65535,Math.floor(Math.pow(code/65535,.8)*65535));gamma[code]=Math.floor(random()*65536)}
@@ -608,6 +642,8 @@ function precalGpu(){
 }
 
 async function postGpuPreview(job,source,model,settings,context){
+  // The GPU renderer has no Grayscale mix; the exact image is the first one.
+  if(settings.gray)return false;
   const gpu=await precalGpu();
   if(!gpu)return false;
   const cml4=settings.cms?cml4ByProfile.get(context.profile):null;
@@ -753,10 +789,10 @@ async function handle(data){
     await nativeMath();
     const frame=frames.get(data.captureKey),source=frame?.sources.get(data.sourceKey);
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
-    const settings={curves:data.curves,matrix:data.matrix,densityBounds:data.densityBounds,analysisRect:data.analysisRect,cms:Boolean(data.cms)};
+    const settings=renderSettings(data,frame.context,{analysisRect:data.analysisRect});
     const buildStarted=performance.now(),model=buildModel(frame,settings),modelMs=performance.now()-buildStarted;
     if(data.progressive&&!(lastCorrectedCodes?.source===source&&lastCorrectedCodes.model===model&&lastCorrectedCodes.context===frame.context))await postGpuPreview(data.job,source,model,settings,frame.context);
-    const renderStarted=performance.now(),useGpu=!settings.cms&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rendered=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context,Boolean(data.returnCodes)),rgba=rendered.rgba||rendered,renderMs=performance.now()-renderStarted;
+    const renderStarted=performance.now(),useGpu=!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rendered=useGpu?await renderPixelsGpu(source,model):renderPixels(source,model,settings,frame.context,Boolean(data.returnCodes)),rgba=rendered.rgba||rendered,renderMs=performance.now()-renderStarted;
     const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs,renderMs,pixelMath:nativeStatus().implementation};
     const transfer=[rgba.buffer];
     if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}
@@ -780,8 +816,8 @@ async function handle(data){
     if(serverSteps&&!nativeModule())throw new Error('The browser math module is not loaded.');
     if(data.lightKey&&frame.light?.key!==data.lightKey)throw new Error('The client film process tables are not loaded.');
     const pixels=data.lightKey?lightSource(nativeModule(),source,frame.light):source;
-    const settings={curves:data.curves,matrix:data.matrix,densityBounds:data.densityBounds,cms:Boolean(data.cms)};
-    const started=performance.now(),useGpu=!serverSteps&&!settings.cms&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rgba=useGpu?await renderPixelsGpu(pixels,model):renderPixels(pixels,model,settings,frame.context);
+    const settings=renderSettings(data,frame.context);
+    const started=performance.now(),useGpu=!serverSteps&&!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix),rgba=useGpu?await renderPixelsGpu(pixels,model):renderPixels(pixels,model,settings,frame.context);
     const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs:0,renderMs:performance.now()-started};
     const transfer=[rgba.buffer];
     if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}

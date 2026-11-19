@@ -182,9 +182,6 @@
         // the server's model (_needsServerModel).
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
-        // The browser has no Grayscale mix for a black and white negative;
-        // it renders on the server (2026-11-17).
-        && !item?.monochrome
         && Math.abs(Number(edit?.geometry?.rotation) || 0) < .001
         && JSON.stringify(edit?.output) === this._defaultOutput
         && this.decisionFor('precal', Boolean(edit?.cms)) !== 'server',
@@ -201,8 +198,6 @@
         // The server's model brings the steps of _needsServerModel.
         // The browser cannot build the color fringe correction; it renders on the server.
         && edit?.fringe_correction !== true
-        // The browser has no Grayscale mix for a black and white negative.
-        && !item?.monochrome
         && !Number(enhancement.gem || 0)
         && !Number(enhancement.roc || 0)
         && !dee.enabled
@@ -676,7 +671,9 @@
         this._source(item.id, sourceKey, geometry, options.quality, options.applyGeometry, affinity),
       ]);
       await this._assets(item.id, context.profile, affinity);
-      if (edit?.cms) await this._cml4Assets(item.id, context.profile, context.nativeBits, affinity);
+      // A black and white negative and the LS-4000 have no Nikon CMS; the
+      // worker renders them with CMS off, as the server does.
+      if (edit?.cms && context.cmsSupported) await this._cml4Assets(item.id, context.profile, context.nativeBits, affinity);
       return {sourceKey, context};
     }
 
@@ -703,6 +700,8 @@
           exposureBits: Number(response.headers.get('X-Nkcolor-Exposure-Bits')),
           reference: parseNumbers(response, 'X-Nkcolor-Reference'),
           span: parseNumbers(response, 'X-Nkcolor-Span'),
+          monochrome: response.headers.get('X-Nkcolor-Monochrome') === '1',
+          cmsSupported: response.headers.get('X-Nkcolor-Cms-Supported') !== '0',
         };
         const bytes = contextBuffer.byteLength;
         await this._workerPool().run(

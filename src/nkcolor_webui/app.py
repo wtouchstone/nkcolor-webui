@@ -5181,6 +5181,10 @@ class State:
             "exposure_bits": int(frame.meter_exposures.dtype.itemsize * 8),
             "reference": [float(value) for value in frame.reference],
             "span": [float(value) for value in frame.span],
+            # A black and white negative ends in Nikon Scan's Grayscale mix,
+            # and only a pipeline with Nikon CMS runs CMS (apply_cms_stage).
+            "monochrome": bool(getattr(editor, "monochrome", False)),
+            "cms_supported": bool(getattr(editor, "cms_supported", False)),
         }
 
     def client_precalibration_assets(

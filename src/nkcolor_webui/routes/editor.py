@@ -405,6 +405,8 @@ def post(
                 "X-Nkcolor-Exposure-Bits": metadata["exposure_bits"],
                 "X-Nkcolor-Reference": ",".join(map(str, metadata["reference"])),
                 "X-Nkcolor-Span": ",".join(map(str, metadata["span"])),
+                "X-Nkcolor-Monochrome": "1" if metadata["monochrome"] else "0",
+                "X-Nkcolor-Cms-Supported": "1" if metadata["cms_supported"] else "0",
             },
         )
 

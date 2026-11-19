@@ -616,6 +616,9 @@ class ClientPrecalContextBinaryMetadata(_ResponseMetadata):
         spans = _csv_numbers(_header(headers, "X-Nkcolor-Span"), 3, "density span")
         if any(item <= 0 for item in spans):
             raise ValueError("density spans must be positive")
+        for name in ("Monochrome", "Cms-Supported"):
+            if _header(headers, f"X-Nkcolor-{name}") not in ("0", "1"):
+                raise ValueError(f"X-Nkcolor-{name} must be 0 or 1")
         return cls(headers)
 
 

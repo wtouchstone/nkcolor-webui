@@ -303,6 +303,22 @@ pub fn table_rgba(codes: &[u16], tables: &[u16], table_length: usize, out: &mut 
     }
 }
 
+/// `tableGrayRgba`: the table lookup, then Nikon Scan's Grayscale mix of a
+/// black and white negative, `(2 R + 5 G + B) >> 3` on the 16-bit values
+/// (nkcolor `gray_from_rgb`; `StdFilters2.dll:0x1001ae91`), then 8 bits.
+pub fn table_gray_rgba(codes: &[u16], tables: &[u16], table_length: usize, out: &mut [u8]) {
+    for (pixel, target) in codes.chunks_exact(3).zip(out.chunks_exact_mut(4)) {
+        let red = tables[pixel[0] as usize] as u32;
+        let green = tables[table_length + pixel[1] as usize] as u32;
+        let blue = tables[2 * table_length + pixel[2] as usize] as u32;
+        let level = (((2 * red + 5 * green + blue) >> 3) + 128) / 257;
+        target[0] = level as u8;
+        target[1] = level as u8;
+        target[2] = level as u8;
+        target[3] = 255;
+    }
+}
+
 /// `histogramRange`. Counts wrap at 65536, as the reference's Uint16Array.
 fn histogram_range(histogram: &[u16], threshold: f64) -> [f64; 2] {
     let mut cumulative = 0.0;
