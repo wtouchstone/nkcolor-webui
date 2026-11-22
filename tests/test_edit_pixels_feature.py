@@ -492,3 +492,46 @@ def test_the_hover_reads_the_full_size_pixel_under_the_pointer(browser):
 
     assert result["strip"] == [250, 5, (1001 * 7 + 3) % 256]
     assert result["mismatches"] == []
+
+
+def test_full_detail_keeps_every_pixel_of_a_server_base(browser):
+    """User report (2026-11-21): "full resolution previews are low
+    resolution, but only sometimes". A Full detail base from the server was
+    cut to the live limit; a base from the browser never was."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          document.body.replaceChildren();
+          const liveCanvas=document.createElement('canvas');
+          let resolution='fast';
+          const feature=new NkcolorEditPixelsFeature.EditPixelsFeature({
+            elements:{liveCanvas},liveLimit:2,
+            curves:{evaluate:(points,x)=>x,curveIsIdentity:()=>true,hueCurveIsIdentity:()=>true},
+            objectUrls:{set:(key,blob)=>`blob:${blob.size}`,delete:()=>true},
+            services:{
+              createBaseImage:()=>{const image=document.createElement('canvas');image.width=4;image.height=2;
+                Object.defineProperties(image,{naturalWidth:{get:()=>4},naturalHeight:{get:()=>2}});
+                image.decode=async()=>{image.complete=true};return image},
+              basePayload:original=>({curves:{},matrix:[[1]],density_bounds:[[0,1]],cms:false,
+                preview_resolution:resolution,original,quality:'display'}),
+              requestBase:async()=>({blob:async()=>new Blob(['base'])}),
+              output:()=>({curves:{},grading:{}}),geometry:()=>({}),cropGeometry:()=>null,
+              outputSize:(width,height)=>[width,height],createCanvas:()=>document.createElement('canvas'),
+              activeId:()=>null,densityBounds:()=>null,requestProbe:async()=>({}),
+              recordTiming:()=>{},now:()=>100,schedule:callback=>callback(),
+            },
+          });
+          feature.queueHistograms=()=>{};
+          await feature.ensureBase(false);
+          const fast=[liveCanvas.width,liveCanvas.height];
+          resolution='full';feature.invalidateBase();await feature.ensureBase(false);
+          const full=[liveCanvas.width,liveCanvas.height];
+          resolution='fast';feature.invalidateBase();await feature.ensureBase(false);
+          const back=[liveCanvas.width,liveCanvas.height];
+          feature.dispose();
+          return {fast,full,back};
+        })()
+        """
+    )
+
+    assert result == {"fast": [2, 1], "full": [4, 2], "back": [2, 1]}

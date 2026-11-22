@@ -567,6 +567,7 @@
       this.probeSequence = 0;
       this._baseImage = null;
       this._baseCacheKey = null;
+      this._baseFull = false;
       this._baseUrl = null;
       this._baseGeneration = 0;
       this._basePending = null;
@@ -672,6 +673,7 @@
         this._baseImage = image;
         this._baseUrl = url;
         this._baseCacheKey = key;
+        this._baseFull = payload.preview_resolution === 'full';
         this.services.recordTiming(
           'editor base fetch and decode',
           this.services.now() - started,
@@ -726,7 +728,11 @@
     prepareLiveBase() {
       if (this.disposed) return false;
       const image=this.services.baseImage(),width=imageWidth(image),height=imageHeight(image);if(!image||!width||!height)return false;
-      const canvas=this.liveCanvas,limit=this.liveLimit,scale=Math.min(1,limit/Math.max(width,height));canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+      // Full detail keeps every pixel of the server's base too (user report,
+      // 2026-11-21: "full resolution previews are low resolution, but only
+      // sometimes": a base from the server was cut to the live limit; a base
+      // from the browser never was).
+      const canvas=this.liveCanvas,limit=this._baseFull?Infinity:this.liveLimit,scale=Math.min(1,limit/Math.max(width,height));canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
       const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
     }
 
