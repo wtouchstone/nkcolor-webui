@@ -73,6 +73,8 @@ let originalShown=false;
 let editViewportFeature=null;
 let bandingFeature=null;
 let rollNegativeFeature=null;
+// The frame whose light the page just changed, while the roll status for it loads
+let frameConversionChange=null;
 let rollAnalysisFeature=null;
 let testChartIdentifier=null;
 let frameLists=null,scanFrameListFeature=null,frameLibraryFeature=null,scannerAddressDpi=4000;
@@ -658,6 +660,18 @@ rollNegativeFeature=new RollNegativeFeature({
     requestStatus:()=>api('/api/precalibration/roll-negative'),
     requestFilm:film=>api('/api/precalibration/roll-film',apiModels.serializeRollFilmRequest(film)),
     onChanged:async()=>{
+      // One frame's light changed: only its conversion moved, so only it
+      // draws again (2026-11-21: each light click cleared every browser
+      // scan and redrew every frame). A new shared density range redraws
+      // the cards through the Pre-calibration feature.
+      const frame=frameConversionChange;frameConversionChange=null;
+      if(frame){
+        precalibrationFeature?.invalidateCapture(frame);
+        await applicationStartup?.refreshStatus();
+        if(activeCapture()===frame){editPixelsFeature?.invalidateBase();await editWorkspace?.requestNikonRebuild()}
+        renderFrameLists(true);
+        return;
+      }
       precalibrationClientRenderer.clearSources();
       editPixelsFeature?.invalidateBase();
       precalibrationFeature?.invalidate();
@@ -675,6 +689,7 @@ rollAnalysisFeature=new RollAnalysisFeature({
     requestStatus:()=>api('/api/precalibration/roll-analysis'),
     requestNeutralize:inputs=>api('/api/precalibration/roll-analysis/neutralize',apiModels.serializeNeutralizeRequest(inputs)),
     onRollConversionChanged:()=>rollNegativeFeature?.refresh(),
+    onFrameConversionChanged:id=>{frameConversionChange=String(id);return Promise.resolve(rollNegativeFeature?.refresh()).finally(()=>{frameConversionChange=null})},
     requestLight:(captureId,light)=>api('/api/precalibration/roll-analysis/light',apiModels.serializeRollFrameLightRequest({capture_id:captureId,light})),
     requestTestChart:marks=>api('/api/precalibration/test-chart',apiModels.serializeTestChartMarksRequest(marks)),
     onIdentifyChanged:enabled=>{precalibrationFeature.setIdentifyMode(enabled,globalThis.NkcolorRollAnalysisFeature.COPY.identifyHover)},

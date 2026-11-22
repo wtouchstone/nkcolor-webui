@@ -211,14 +211,76 @@ def test_failed_editor_reference_check_falls_back_once_without_blocking_edit(bro
     )
 
     # The failed render goes to the server; the decision stays open, so the
-    # next render tries the browser again (2026-11-19).
+    # next render tries the browser again (2026-11-19). A waiting render
+    # wakes with no decision and runs the test itself (2026-11-21).
     assert result == {
         "message": "bad reference",
-        "waited": "server",
+        "waited": None,
         "failedDecision": None,
         "decision": None,
         "editor": None,
     }
+
+
+def test_one_browser_test_runs_while_many_renders_wait(browser):
+    """Defect, 2026-11-21 (North Cascades roll): the 15 Pre-cal cards each
+    ran the browser test, a server render and a browser render each."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makePrecalibrationClientFixture(),renderer=fixture.renderer;
+          renderer._serializeCapture=value=>value;
+          renderer._environment={backend:'cpu',workerCount:1};
+          let references=0,locals=0;
+          renderer._measureServer=async()=>{references+=1;await new Promise(r=>setTimeout(r,30));
+            return{tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([2]).buffer,width:1,height:1,elapsedMs:1}};
+          renderer._prepareFrame=async()=>({sourceKey:'s'});
+          renderer._needsServerModel=()=>false;
+          renderer._runLocal=async()=>{locals+=1;return{tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([2]).buffer,width:1,height:1}};
+          const options={area:'precal',geometry:fixture.edit.geometry,quality:'display',applyGeometry:true};
+          await Promise.all([1,2,3,4,5].map(()=>renderer._renderRgbaOnce(fixture.item,fixture.edit,options)));
+          const answer={references,locals,decision:renderer.decisionFor('precal'),checking:renderer._checking.precal};
+          renderer.dispose();return answer;
+        })()
+        """
+    )
+    assert result == {"references": 1, "locals": 5, "decision": "client", "checking": False}
+
+
+def test_a_browser_test_across_a_roll_change_decides_nothing(browser):
+    """Defect, 2026-11-21: a light change landed between the server's frame
+    setup and its reference; the test failed and saved "server" for Pre-cal,
+    so every card rendered on the server from then on."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makePrecalibrationClientFixture(),renderer=fixture.renderer;
+          renderer._serializeCapture=value=>value;
+          renderer._environment={backend:'cpu',workerCount:1};
+          const server={revision:'1:8',tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([9]).buffer,width:1,height:1,elapsedMs:1};
+          renderer._runServerModel=async()=>({revision:'1:7',tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([2]).buffer,width:1,height:1});
+          const changed=await renderer._measureBuilder(fixture.item,fixture.edit,{sourceKey:'s'},null,
+            Promise.resolve({server}),'precal',true);
+          const afterChange=renderer.decisionFor('precal');
+          renderer._runServerModel=async()=>({revision:'changing',tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([2]).buffer,width:1,height:1});
+          await renderer._measureBuilder(fixture.item,fixture.edit,{sourceKey:'s'},null,
+            Promise.resolve({server:{...server,revision:'changing'}}),'precal',true);
+          const afterChanging=renderer.decisionFor('precal');
+          renderer._runServerModel=async()=>({revision:'1:8',tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([2]).buffer,width:1,height:1});
+          await renderer._measureBuilder(fixture.item,fixture.edit,{sourceKey:'s'},null,
+            Promise.resolve({server}),'precal',true);
+          const firstMismatch=renderer.decisionFor('precal');
+          await renderer._measureBuilder(fixture.item,fixture.edit,{sourceKey:'s'},null,
+            Promise.resolve({server}),'precal',true);
+          const answer={fallback:changed.serverFallback,shown:Array.from(new Uint8Array(changed.rgba)),
+            afterChange,afterChanging,firstMismatch,sameState:renderer.decisionFor('precal')};
+          renderer.dispose();return answer;
+        })()
+        """
+    )
+    # A real mismatch in one roll state: tested twice, then "server"
+    assert result == {"fallback": True, "shown": [9], "afterChange": None, "afterChanging": None,
+                      "firstMismatch": None, "sameState": "server"}
 
 
 def test_environment_benchmark_measures_each_available_worker_count(browser):
@@ -512,12 +574,15 @@ def test_stateful_renderer_rejects_a_nonexact_browser_for_each_tab(browser):
           const item={id:'frame',nikon_available:true},edit={cms:false,highlight_recovery:false,
             edit_preview_pixels:1800,geometry:{rotation:0},output,curves:{red:identity,green:identity,blue:identity},
             matrix:[[1,0,0],[0,1,0],[0,0,1]]};
+          // A mismatch is tested twice before "server" is saved (2026-11-21)
+          await renderer.render(item,edit,1,{});const precalOnce=renderer.decisionFor('precal');
           await renderer.render(item,edit,1,{});
           const precal=renderer.decisionFor('precal');
-          edit.cms=true;await renderer.render(item,edit,2,{});
+          edit.cms=true;await renderer.render(item,edit,2,{});await renderer.render(item,edit,2,{});
           const precalCms=renderer.decisionFor('precal',true);edit.cms=false;
+          const editorOnce=await renderer.renderEditor(item,edit);
           const editor=await renderer.renderEditor(item,edit);
-          const answer={precal,precalCms,editor:renderer.decisionFor('editor'),serverFallback:editor.serverFallback,
+          const answer={precalOnce,onceFallback:editorOnce.serverFallback,precal,precalCms,editor:renderer.decisionFor('editor'),serverFallback:editor.serverFallback,
             rgba:Array.from(new Uint8ClampedArray(editor.rgba)),sourceRequests:calls.filter(path=>path.includes('precal-source')).length,
             cml4Requests:calls.filter(path=>path.includes('cml4-assets')).length,
             cmsJobs:renderer._pool.runs.filter(run=>run.action==='render'&&run.cms).length,
@@ -528,6 +593,8 @@ def test_stateful_renderer_rejects_a_nonexact_browser_for_each_tab(browser):
     )
 
     assert result == {
+        "precalOnce": None,
+        "onceFallback": True,
         "precal": "server",
         "precalCms": "server",
         "editor": "server",
@@ -535,7 +602,7 @@ def test_stateful_renderer_rejects_a_nonexact_browser_for_each_tab(browser):
         "rgba": [9, 8, 7, 255],
         "sourceRequests": 2,
         "cml4Requests": 1,
-        "cmsJobs": 1,
+        "cmsJobs": 2,
         "sourceTransfers": [1, 1],
     }
 

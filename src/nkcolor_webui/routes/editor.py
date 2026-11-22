@@ -78,6 +78,13 @@ def _timed(work: Callable):
     return run
 
 
+def _settled_revision(state, before: str) -> str:
+    """The roll state a response comes from, or "changing" when it changed
+    while the response was built (the browser test then does not count)."""
+    after = state.client_render_revision()
+    return before if after == before else "changing"
+
+
 def _compute_timing(milliseconds: float) -> str:
     return f"compute;dur={milliseconds:.1f}"
 
@@ -440,6 +447,7 @@ def post(
     if request.path == "/api/library/precal-reference.bin":
         model = ClientPrecalReferenceRequest.from_mapping(data)
         payload = model.edit.to_mapping()
+        revision = state.client_render_revision()
         (body, metadata), compute_ms = state.work_queue.run(
             f"Test client processing {state.capture_label(model.id)}",
             WorkPriority.IMMEDIATE if not model.apply_geometry else WorkPriority.THUMBNAIL,
@@ -457,6 +465,7 @@ def post(
             headers={
                 "X-Nkcolor-Shape": ",".join(map(str, metadata["shape"])),
                 "X-Nkcolor-Table-Bytes": metadata["table_bytes"],
+                "X-Nkcolor-Render-Revision": _settled_revision(state, revision),
                 "Server-Timing": _compute_timing(compute_ms),
             },
         )
@@ -466,6 +475,7 @@ def post(
         capture_id = model.id
         payload = model.edit.to_mapping()
         model_key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        revision = state.client_render_revision()
         body, metadata = state.work_queue.run(
             f"Build client preview {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL,
@@ -489,6 +499,7 @@ def post(
                     metadata["density_bounds"], separators=(",", ":")
                 ),
                 "X-Nkcolor-Table-Length": metadata["table_length"],
+                "X-Nkcolor-Render-Revision": _settled_revision(state, revision),
                 **_browser_model_headers(metadata),
             },
         )

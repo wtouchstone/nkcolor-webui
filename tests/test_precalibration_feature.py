@@ -288,6 +288,42 @@ def test_roll_cards_follow_scan_order_then_add_unmatched_project_images(browser)
     assert result["status"] == "3 of 5 images ready · this device · 1 server fallback"
 
 
+def test_one_frame_redraws_without_the_others(browser):
+    """Defect, 2026-11-21: a light click redrew every card of the roll; the
+    light changes only that frame's conversion."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const panel=document.createElement('aside'),controls=document.createElement('section');
+          const grid=document.createElement('div'),status=document.createElement('span');
+          const toggle=document.createElement('input');toggle.type='checkbox';document.body.append(panel);
+          const controller=makePrecalibrationFeature({
+            elements:{panel,controls,grid,status,clientToggle:toggle},
+            services:{
+              captureForFrame:(frame,model)=>model.libraryItems.find(item=>item.id===frame.captureId),
+              clientEdit:item=>({capture:item.id}),
+              clientEligible:()=>true,
+              thumbnailSource:item=>`server:${item.id}`,
+              renderClientThumbnail:async item=>`client:${item.id}`,
+              selectItem:()=>{},loadHistogram:()=>{},
+            },initialClientEnabled:true,
+          });
+          controller.update({scanFrames:[],libraryItems:[
+            {id:'a',process:'ready',cache_ready:true},{id:'b',process:'ready',cache_ready:true}]});
+          controller.setActive(true);
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const sources=()=>Object.fromEntries(controller.refresh().map(view=>[view.captureId,view.image.source]));
+          const before=sources();
+          controller.invalidateCapture('b');
+          const after=sources();
+          controller.dispose();panel.remove();
+          return {aSame:before.a===after.a,bChanged:before.b!==after.b};
+        })()
+        """
+    )
+    assert result == {"aSame": True, "bChanged": True}
+
+
 def test_client_toggle_persists_clears_sources_and_refreshes_cards(browser):
     result = browser.evaluate(
         """

@@ -14,6 +14,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import weakref
 import time
 import uuid
 from collections import OrderedDict, deque
@@ -904,6 +905,15 @@ def render_preview_with_output(
     image = rgb16_to_rgb8(default_output_renderer().apply(base, OutputSettings.from_edit(payload)))
     metadata["shape"] = list(image.shape)
     return image, metadata
+
+
+#: Server frame setups kept for the browser (about 100 kB each).
+CLIENT_MODEL_CACHE_ENTRIES = 64
+
+
+def banding_prepared_key(key: str) -> str:
+    """The prepared-store key of a banding-corrected session's previews."""
+    return f"{key}-banding-{banding_frame.FORMAT}"
 
 
 def render_edited_thumbnail(
@@ -3105,7 +3115,10 @@ class State:
                 return
             item["prepared"] = False
             item["cache_ready"] = False
-            item["density_bounds"] = None
+            # The frame keeps its old density range until the new one is
+            # measured, so the roll's shared range stays known: without it
+            # every other thumbnail fell back to a server render while this
+            # frame waited in the queue (2026-11-21, North Cascades roll).
             item["thumbnail_bytes"] = None
             item["thumbnail_final"] = False
             item["thumbnail_version"] = int(item.get("thumbnail_version", 0)) + 1
@@ -3575,6 +3588,9 @@ class State:
             ):
                 self.roll_negative_service.touch()
                 self._rebuild_frame_pixels(capture_id, generation)
+                # Again once the pixels are rebuilt: a browser test that read
+                # the frame during the rebuild does not count.
+                self.roll_negative_service.touch()
         return self.roll_analysis_status()
 
     def set_roll_film(self, film: Mapping[str, object]) -> Dict[str, object]:
@@ -4544,16 +4560,17 @@ class State:
             with perf_trace.span("open.banding-transform", capture_id=capture_id):
                 transform = self._banding_transform(item, capture)
         if transform is not None:
-            # The prepared previews and the scan-publication session hold
-            # the stored pixels; a corrected session builds its own and
-            # never writes them to the shared prepared store.
-            prepared = None
+            # The scan-publication session holds the stored pixels. A
+            # corrected session has its own prepared previews, under a key
+            # of the banding format (2026-11-21: without them every first
+            # open read and corrected the whole 360 MB scan, 8.6-35 s on the
+            # Windows server).
             prepared_editor = None
-        else:
-            with perf_trace.span("open.prepared-load", capture_id=capture_id) as traced:
-                prepared = prepared_store.load(prepared_key, image)
-                if traced is not None:
-                    traced["found"] = prepared is not None
+            prepared_key = banding_prepared_key(prepared_key)
+        with perf_trace.span("open.prepared-load", capture_id=capture_id) as traced:
+            prepared = prepared_store.load(prepared_key, image)
+            if traced is not None:
+                traced["found"] = prepared is not None
         cache_layer = (
             "scan-publication"
             if prepared_editor is not None
@@ -4642,7 +4659,7 @@ class State:
             # No pre-calibration code runs: the frame gets the unused axis
             density_bounds = np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)
             density_method = NIKON_ONLY_DENSITY_METHOD
-        if prepared is None and transform is None:
+        if prepared is None:
             with perf_trace.span("open.prepared-save", capture_id=capture_id):
                 prepared = prepared_store.save(
                     prepared_key,
@@ -4659,7 +4676,10 @@ class State:
             editor.sources = dict(prepared.sources)
             editor.infrared_sources = dict(prepared.infrared_sources)
         self._keep_headroom_grid(editor, prepared, prepared_store, prepared_key, image, transform, capture_id)
-        editor.release_full_source()
+        # The previews are saved, so a corrected session gives up its full
+        # scan too; Full detail corrects it again from the saved banding
+        # measurement. Each corrected session kept 360 MB before.
+        editor.release_full_source(transformed=prepared is not None)
         context = {
             "banding": transform is not None,
             "editor": editor,
@@ -4717,7 +4737,9 @@ class State:
         frame prepared by an older build reads the grid's rows once, in the
         background, and keeps them.
         """
-        if transform is not None or not isinstance(editor, NikonEditSession) or prepared is None:
+        # A corrected session saves its own grid, under its own key
+        # (2026-11-21), from its corrected pixels.
+        if not isinstance(editor, NikonEditSession) or prepared is None:
             return
         if prepared.headroom is not None:
             return
@@ -4847,6 +4869,10 @@ class State:
     ) -> None:
         try:
             self._prepare_capture_context(capture_id, generation, banding=False)
+            # The corrected previews too, when the frame's edit has banding
+            # on: the browser's renders and the Edit tab read them.
+            if self._banding_enabled(capture_id) and self._banding_applies(capture_id):
+                self._prepare_capture_context(capture_id, generation, banding=True)
         except StaleProjectError:
             return
         except Exception as error:
@@ -5288,16 +5314,14 @@ class State:
             body, lengths = self._client_cml4_asset_cache[profile]
         return body, {"profile": profile, "lengths": lengths}
 
-    def client_precalibration_model(
-        self, capture_id: str, payload: Dict[str, object]
-    ) -> tuple[bytes, Dict[str, object]]:
-        """Build exact Nikon tables while leaving scan-pixel work to the browser."""
-        with self.capture_lock:
-            item = self.captures.get(capture_id)
-            if item is None or item.get("hidden") or not item.get("nikon_available"):
-                raise ValueError("this image has no complete Nikon capture")
-        context = self._prepare_capture_context(capture_id)
-        editor = context["editor"]
+    def _client_render_payload(
+        self, capture_id: str, editor, payload: Dict[str, object]
+    ) -> Dict[str, object]:
+        """The settings a browser render's server parts use: the server's
+        frame setup and the browser test's reference. One function, so the
+        two cannot differ (2026-11-21: right after a restart the browser
+        sent no density range; the frame setup filled in the roll's and the
+        reference did not, and the test saved "server" for good)."""
         prepared_payload = self.render_payload(payload)
         if not self.precalibration_enabled():
             prepared_payload["density_bounds"] = [list(row) for row in NIKON_ONLY_DENSITY_BOUNDS]
@@ -5312,6 +5336,34 @@ class State:
                     else np.asarray(stored, dtype=np.float32).reshape(3, 2)
                 )
             prepared_payload["density_bounds"] = bounds.tolist()
+        return prepared_payload
+
+    def client_precalibration_model(
+        self, capture_id: str, payload: Dict[str, object]
+    ) -> tuple[bytes, Dict[str, object]]:
+        """Build exact Nikon tables while leaving scan-pixel work to the browser."""
+        with self.capture_lock:
+            item = self.captures.get(capture_id)
+            if item is None or item.get("hidden") or not item.get("nikon_available"):
+                raise ValueError("this image has no complete Nikon capture")
+        context = self._prepare_capture_context(capture_id)
+        editor = context["editor"]
+        prepared_payload = self._client_render_payload(capture_id, editor, payload)
+        # The same frame setup for the same settings and roll state is built
+        # once (2026-11-21: one light click asked for 49, each 1-1.7 s on the
+        # Windows server; the Pre-cal card and the frame list thumbnail of a
+        # frame ask for the same one).
+        cache_key = (
+            capture_id,
+            hashlib.sha256(json.dumps(prepared_payload, sort_keys=True, default=str).encode()).hexdigest(),
+            self.client_render_revision(),
+        )
+        models, models_lock = self._client_models()
+        with models_lock:
+            cached = models.get(cache_key)
+            if cached is not None and cached[0]() is editor:
+                models.move_to_end(cache_key)
+                return cached[1]
         settings = EditSettings.from_mapping(prepared_payload)
         extra: Dict[str, object] = {}
         extended_bytes = b""
@@ -5350,7 +5402,7 @@ class State:
             ).astype(np.uint16)
             rendered_tables = np.ascontiguousarray(editor.gamma[device16], dtype="<u2")
         table_bytes = rendered_tables.tobytes()
-        return table_bytes + extended_bytes, {
+        result = table_bytes + extended_bytes, {
             "native_bits": int(getattr(editor, "frame_context", editor).native_bits),
             "selected_exposures": [float(value) for value in selected],
             "final_reference": [float(value) for value in final_reference],
@@ -5359,6 +5411,16 @@ class State:
             "table_bytes": len(table_bytes),
             **extra,
         }
+        with models_lock:
+            models[cache_key] = (weakref.ref(editor), result)
+            while len(models) > CLIENT_MODEL_CACHE_ENTRIES:
+                models.popitem(last=False)
+        return result
+
+    def _client_models(self):
+        """The cache of server frame setups for the browser, and its lock."""
+        models = self.__dict__.setdefault("_client_model_cache", OrderedDict())
+        return models, self.__dict__.setdefault("_client_model_lock", threading.Lock())
 
     def _client_light_key(self, capture_id: str, tables: np.ndarray) -> str:
         """A name for one frame's film process tables; it changes with them."""
@@ -5380,6 +5442,11 @@ class State:
             raise ValueError("the film process tables have an unexpected shape")
         return tables.tobytes(), {"light_key": self._client_light_key(capture_id, tables)}
 
+    def client_render_revision(self) -> str:
+        """The roll state a server frame setup and a server reference come
+        from. The browser test counts only when both have the same one."""
+        return f"{self.project_generation}:{self.roll_negative_service.revision()}"
+
     def client_precalibration_reference(
         self,
         capture_id: str,
@@ -5391,6 +5458,7 @@ class State:
         """Return exact server tables and display pixels for the browser test."""
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
+        payload = self._client_render_payload(capture_id, editor, payload)
         settings = EditSettings.from_mapping(payload)
         # "full" is the whole scan (the Full detail check)
         source = editor.full_source if quality == "full" else editor.sources[quality]

@@ -468,6 +468,30 @@ def test_the_end_of_an_analysis_run_refreshes_the_roll_film_base(page):
     assert result == {"running": 0, "ended": 1, "idle": 1}
 
 
+@needs_chrome
+def test_a_light_click_reports_only_its_frame(page):
+    """Defect, 2026-11-21 (North Cascades roll): a light click ran the whole
+    roll change, so the page cleared every browser scan and redrew every
+    card (15 sources and 31 frame setups for one click)."""
+    result = page.evaluate(
+        "(async()=>{" + SETUP +
+        "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:true,message:'',chart_greys:0,"
+        "frames:[{capture_id:'a',light:'daylight',detected:'daylight',warmth:0},{capture_id:'b',light:'daylight',detected:'daylight',warmth:0}],"
+        f"result:{json.dumps(RESULT)}}};"
+        "let roll=0;const frames=[];"
+        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
+        "elements:{neutralize,neutralizeHost:host,status,chart,lines,inputs},"
+        "services:{requestStatus:async()=>saved,requestNeutralize:async()=>saved,storage,"
+        "requestLight:async(id,light)=>{saved={...saved,frames:saved.frames.map(f=>f.capture_id===id?{...f,light}:f)};return saved},"
+        "applyCurves:()=>{},schedule:()=>0,cancel:()=>{},"
+        "onRollConversionChanged:()=>roll++,onFrameConversionChanged:id=>frames.push(id)}});"
+        "await feature.refresh();await feature.toggleFrameLight('b');"
+        "feature.dispose();[host,status,chart,lines].forEach(n=>n.remove());"
+        "return {roll,frames};})()"
+    )
+    assert result == {"roll": 0, "frames": ["b"]}
+
+
 def test_the_analysis_keeps_the_measured_slope_factors(tmp_path):
     """User direction, 2026-11-12: the ECN-2 correction uses slopes measured
     on the roll. The analysis saves them; a roll without them reads None."""
@@ -540,6 +564,10 @@ def test_a_frame_light_rebuilds_that_frame_only(tmp_path, monkeypatch):
     state.set_roll_frame_light("a", "tungsten")
 
     assert state.captures["a"]["prepared"] is False and state.captures["a"]["thumbnail_version"] == 4
+    # The frame keeps its old density range while it waits, so the roll's
+    # shared range stays known and the other thumbnails stay in the browser
+    # (2026-11-21)
+    assert state.captures["a"]["density_bounds"] == [[0, 1]] * 3
     assert state.captures["b"]["prepared"] is True and state.captures["b"]["thumbnail_version"] == 3
     assert ("remove", "a") in events and ("thumbnail", "a") in events
     assert "clear all thumbnails" not in events and ("remove", "b") not in events

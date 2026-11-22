@@ -457,6 +457,8 @@
       this.active = false;
       this.clientEnabled = Boolean(options.initialClientEnabled);
       this.generation = 0;
+      // Per-frame redraws: a light change touches one frame (2026-11-21).
+      this._captureVersions = new Map();
       this.disposed = false;
       this._ensureScheduled = false;
       this._sourceRequest = null;
@@ -1379,6 +1381,17 @@
       return true;
     }
 
+    // Redraw one frame's card: its light changed, which changes only its own
+    // conversion (2026-11-21: a light click redrew every card of the roll).
+    invalidateCapture(captureId) {
+      if (this.disposed) return 0;
+      const key = String(captureId);
+      const version = (this._captureVersions.get(key) || 0) + 1;
+      this._captureVersions.set(key, version);
+      if (this.active) this.refresh();
+      return version;
+    }
+
     invalidate() {
       if (this.disposed) return this.generation;
       this.generation += 1;
@@ -1451,10 +1464,11 @@
       const clientEdit = this.services.clientEdit(item, this.model);
       const serverSource = this.services.thumbnailSource(item, this.model);
       if (this.services.clientEligible(item, clientEdit, context.clientEnabled, this.model)) {
+        const captureVersion = this._captureVersions.get(String(item.id)) || 0;
         view.image = {
-          source: `client-precal:${item.id}:${context.generation}`,
+          source: `client-precal:${item.id}:${context.generation}:${captureVersion}`,
           alt: name,
-          version: `${item.id}:${context.generation}`,
+          version: `${item.id}:${context.generation}:${captureVersion}`,
         };
         view.clientEdit = clientEdit;
         view.clientGeneration = context.generation;

@@ -28,6 +28,12 @@
     return (response.headers.get(name) || '').split(',').filter(Boolean).map(Number);
   }
 
+  function abortError() {
+    const error = new Error('The render was cancelled.');
+    error.name = 'AbortError';
+    return error;
+  }
+
   function buffersEqual(first, second) {
     if (first.byteLength !== second.byteLength) return false;
     const a = new Uint8Array(first), b = new Uint8Array(second);
@@ -126,6 +132,14 @@
       this._environment = null;
       this._areaDecisions = {precal: null, editor: null, precalCms: null, editorCms: null};
       this._areaWaiters = {precal: [], editor: [], precalCms: [], editorCms: []};
+      // The area whose browser test runs now. One test runs per area; other
+      // renders wait for its decision (2026-11-21: 15 Pre-cal cards each
+      // ran the test, a server render and a browser render each).
+      this._checking = {precal: false, editor: false, precalCms: false, editorCms: false};
+      // A result that differs once is tested again before "server" is saved:
+      // the saved decision lasts, and one unexplained mismatch (a race) must
+      // not send the area to the server for good (2026-11-21).
+      this._mismatches = {precal: 0, editor: 0, precalCms: 0, editorCms: 0};
       this._decisionKey = '';
       this._preloadTail = Promise.resolve();
     }
@@ -245,7 +259,9 @@
         return this._environment;
       }
       const decisionKey = [
-        'nkcolor-client-processing-v5',
+        // v6 (2026-11-21): drops decisions saved by tests that raced a restart or a
+        // roll change.
+        'nkcolor-client-processing-v6',
         this._clientBuild,
         String(namespace),
         String(root.navigator?.userAgent || ''),
@@ -333,13 +349,9 @@
       });
       const blob = await this._thumbnailBlob(this._edited(result.rgba, edit), result.width, result.height, 480);
       if (!blob) throw new Error('The client preview could not be encoded.');
-      if (result.pendingDecision) {
-        const localMs = (root.performance ? root.performance.now() : Date.now()) - started;
+      if (result.pendingDecision && this._effectiveDecision(result.decisionArea) !== 'client') {
         const server = await result.serverResult;
-        this._finishAreaDecision(result.decisionArea, result.exact, localMs, server.elapsedMs, result, server);
-        if (this._effectiveDecision(result.decisionArea) !== 'client') {
-          return this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height, 480);
-        }
+        return this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height, 480);
       }
       return blob;
     }
@@ -374,14 +386,11 @@
         this._renderFailed(edit.cms ? 'editorCms' : 'editor');
         return null;
       }
-      if (result.pendingDecision) {
-        const server = await result.serverResult;
-        const localMs = (root.performance ? root.performance.now() : Date.now()) - started;
-        this._finishAreaDecision(result.decisionArea, result.exact, localMs, server.elapsedMs, result, server);
-        if (this._effectiveDecision(result.decisionArea) !== 'client') {
-          return {...server, serverFallback: true};
-        }
+      if (result.pendingDecision && this._effectiveDecision(result.decisionArea) !== 'client') {
+        return {...(await result.serverResult), serverFallback: true};
       }
+      // A test that decided nothing already holds the server's picture
+      if (result.serverFallback) return result;
       if (this.decisionFor('editor', Boolean(edit.cms)) !== 'client') return null;
       return result;
     }
@@ -523,7 +532,16 @@
       if (this._effectiveDecision(decisionArea) === 'server') {
         throw new Error(`The browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} render does not match the server, so the server renders this image.`);
       }
-      const pendingDecision = this._effectiveDecision(decisionArea) === null;
+      let pendingDecision = this._effectiveDecision(decisionArea) === null;
+      while (pendingDecision && this._checking[decisionArea]) {
+        await new Promise(resolve => this._areaWaiters[decisionArea].push(resolve));
+        if (options.signal?.aborted) throw abortError();
+        if (this._effectiveDecision(decisionArea) === 'server') {
+          throw new Error(`The browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} render does not match the server, so the server renders this image.`);
+        }
+        pendingDecision = this._effectiveDecision(decisionArea) === null;
+      }
+      if (pendingDecision) this._checking[decisionArea] = true;
       const serverResult = pendingDecision
         ? this._measureServer(item, edit, options).then(
           server => ({server}),
@@ -534,6 +552,7 @@
       try {
         prepared = await this._prepareFrame(item, options, edit);
       } catch (error) {
+        if (pendingDecision) this._checkEnded(decisionArea);
         throw error;
       }
       const serverModel = this._needsServerModel(item, edit);
@@ -547,30 +566,52 @@
       return this._runServerModel(item, edit, prepared.sourceKey, options.signal);
     }
 
+    // The browser test: the same render in the browser and on the server.
+    // It decides the area here, so a caller that stops early cannot leave
+    // the other renders waiting.
     async _measureBuilder(item, edit, prepared, signal, serverResult, decisionArea, serverModel = false) {
+      let local;
+      let server;
+      const localStarted = now();
       try {
-        const localStarted = now();
         const localPromise = (serverModel
           ? this._runServerModel(item, edit, prepared.sourceKey, signal, null, null, true)
           : this._runLocal(item.id, prepared.sourceKey, edit, signal, true))
           .then(result => ({...result, computeMs: now() - localStarted}));
-        const [local, measured] = await Promise.all([localPromise, serverResult]);
+        const [localResult, measured] = await Promise.all([localPromise, serverResult]);
         if (measured.error) throw measured.error;
-        const server = measured.server;
-        const exact = buffersEqual(local.tables, server.tables)
-          && buffersEqual(local.rgba, server.rgba);
-        return {
-          ...local,
-          exact,
-          pendingDecision: true,
-          decisionArea,
-          download: this._sourceTimings.get(prepared.sourceKey) || null,
-          serverResult: Promise.resolve(server),
-        };
+        local = localResult;
+        server = measured.server;
       } catch (error) {
-        if (error?.name !== 'AbortError') this._renderFailed(decisionArea);
+        this._renderFailed(decisionArea);
         throw error;
       }
+      // The server's frame setup and its reference came from different
+      // roll states (a light or film change landed between them): the test
+      // says nothing, so the next render runs it again.
+      if (local.revision !== undefined && (
+        local.revision !== server.revision || local.revision === 'changing'
+      )) {
+        this._renderFailed(decisionArea);
+        return {...server, pendingDecision: false, serverFallback: true};
+      }
+      const exact = buffersEqual(local.tables, server.tables)
+        && buffersEqual(local.rgba, server.rgba);
+      if (!exact && this._mismatches[decisionArea] < 1) {
+        this._mismatches[decisionArea] += 1;
+        this._checkEnded(decisionArea);
+        return {...server, pendingDecision: false, serverFallback: true};
+      }
+      const result = {
+        ...local,
+        exact,
+        pendingDecision: true,
+        decisionArea,
+        download: this._sourceTimings.get(prepared.sourceKey) || null,
+        serverResult: Promise.resolve(server),
+      };
+      this._finishAreaDecision(decisionArea, exact, now() - localStarted, server.elapsedMs, result, server);
+      return result;
     }
 
     async _measureServer(item, edit, options) {
@@ -597,6 +638,7 @@
       const elapsedMs = (root.performance ? root.performance.now() : Date.now()) - started;
       const computeMs = serverComputeMs(response);
       return {
+        revision: response.headers.get('X-Nkcolor-Render-Revision') ?? undefined,
         tables: body.slice(0, tableBytes),
         rgba: body.slice(tableBytes),
         width: shape[1],
@@ -614,6 +656,7 @@
       // kept for the readout; a server that answers from its cache is no
       // reason to load it.
       this._areaDecisions[area] = exact ? 'client' : 'server';
+      this._checking[area] = false;
       const download = local.download || {};
       this._environment = {
         ...this._environment,
@@ -640,7 +683,14 @@
     // (_finishAreaDecision). Before 2026-11-19 one failure marked the whole
     // tab "server" until the decision was cleared.
     _renderFailed(area) {
-      for (const resolve of this._areaWaiters[area].splice(0)) resolve('server');
+      this._checkEnded(area);
+    }
+
+    // The running test stopped without a decision: the waiting renders try
+    // again, and the first of them runs the test.
+    _checkEnded(area) {
+      this._checking[area] = false;
+      for (const resolve of this._areaWaiters[area].splice(0)) resolve(null);
     }
 
     _backend() {
@@ -673,6 +723,7 @@
         {signal},
       );
       const tableBuffer = suppliedBuffer || await response.arrayBuffer();
+      const revision = response.headers.get('X-Nkcolor-Render-Revision');
       const lightKey = response.headers.get('X-Nkcolor-Light-Key') || '';
       if (lightKey) await this._light(item.id, lightKey, this._affinity(item.id));
       const span = parseNumbers(response, 'X-Nkcolor-Span');
@@ -699,7 +750,7 @@
         affinity: this._affinity(item.id),
         transfer: [tableBuffer],
         signal,
-      });
+      }).then(result => (revision === null ? result : {...result, revision}));
     }
 
     async _prepareFrame(item, options, edit) {

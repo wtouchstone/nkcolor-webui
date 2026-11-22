@@ -91,3 +91,58 @@ def test_second_open_reuses_density_bounds_and_reads_no_preview(tmp_path, monkey
         assert bounds == first_bounds
     finally:
         second_state.close()
+
+
+GOLD = REPO / "images/nikon-capture/ls8000/ETRSi Gold 200 Lakehouse Trip Legolas Pics"
+
+
+@pytest.mark.skipif(not GOLD.exists(), reason="the Gold 200 LS-8000 roll is not present")
+def test_a_banding_corrected_frame_opens_from_its_saved_previews(tmp_path, monkeypatch):
+    """Defect, 2026-11-18 / 2026-11-21: a banding-corrected frame never used
+    or wrote the prepared store, so every first open read and corrected the
+    whole 360 MB scan (8.6-35 s on the Windows server), and the session kept
+    the full scan in memory."""
+    roll = tmp_path / "roll"
+    roll.mkdir()
+    frame = sorted(GOLD.glob("*.tiff"))[0]
+    try:
+        os.link(frame, roll / frame.name)
+    except OSError:
+        shutil.copy2(frame, roll / frame.name)
+
+    reads = []
+    original = nikon_edit.NikonEditSession._read_full_source
+
+    def counting(self):
+        reads.append(self.source_revision)
+        return original(self)
+
+    monkeypatch.setattr(nikon_edit.NikonEditSession, "_read_full_source", counting)
+
+    first_state = _state(tmp_path)
+    try:
+        _precalibration_on(first_state)
+        first_state.open_project(roll, select_first=False)
+        item = next(entry for entry in first_state.library_items() if entry.get("nikon_available"))
+        assert first_state._banding_applies(item["id"])
+        first = first_state._prepare_capture_context(item["id"], banding=True)
+        assert first["banding"] is True
+        assert first["editor"]._full_source is None
+        display = np.array(first["editor"].sources["display"])
+    finally:
+        first_state.close()
+    count = len(reads)
+
+    second_state = _state(tmp_path)
+    try:
+        _precalibration_on(second_state)
+        second_state.open_project(roll, select_first=False)
+        second = second_state._prepare_capture_context(item["id"], banding=True)
+        editor = second["editor"]
+        assert second["banding"] is True
+        assert len(reads) == count
+        assert isinstance(editor.sources, LazySources)
+        assert np.array_equal(editor.sources["display"], display)
+        assert editor._headroom_grid is not None
+    finally:
+        second_state.close()

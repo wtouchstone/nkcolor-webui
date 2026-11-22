@@ -226,6 +226,11 @@ class RollNegativeService:
             process=process if process.active else None,
         )
 
+    def revision(self) -> int:
+        """Rises with every change to the roll's conversion."""
+        with self._lock:
+            return self._revision
+
     def touch(self) -> None:
         """Mark that a frame's conversion changed (its light), so the browser
         renders again."""

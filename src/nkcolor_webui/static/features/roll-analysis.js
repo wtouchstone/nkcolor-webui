@@ -196,6 +196,8 @@
         storage: services.storage === undefined ? root.localStorage : services.storage,
         onRollConversionChanged: typeof services.onRollConversionChanged === 'function'
           ? services.onRollConversionChanged : noAction,
+        onFrameConversionChanged: typeof services.onFrameConversionChanged === 'function'
+          ? services.onFrameConversionChanged : null,
         onIdentifyChanged: typeof services.onIdentifyChanged === 'function' ? services.onIdentifyChanged : noAction,
         applyCurves: requireFunction(services.applyCurves, 'applyCurves'),
         // Which stretch of each density curve each input decides, or null
@@ -448,7 +450,9 @@
       return this._toggle(captureId, frame => ({light: nextLight(frame.light)}),
         async (key, change) => {
           const value = await this.services.requestLight(key, change.light);
-          this.services.onRollConversionChanged();
+          // Only this frame's conversion changed (2026-11-21)
+          if (this.services.onFrameConversionChanged) this.services.onFrameConversionChanged(key);
+          else this.services.onRollConversionChanged();
           return value;
         });
     }

@@ -221,6 +221,86 @@ def test_client_precalibration_model_does_not_force_unprepared_project_work(tmp_
         state.close()
 
 
+def test_the_same_frame_setup_is_built_once_per_roll_state(tmp_path, monkeypatch):
+    """2026-11-21: one light click asked the server for 49 frame setups,
+    1-1.7 s each on the Windows server; most were the same request."""
+    monkeypatch.setattr(State, "precalibration_enabled", lambda self: True)
+    state = State(None, str(tmp_path / "missing-nkscan"), tmp_path, open_library_project=False)
+    builds = []
+
+    class FakeEditor:
+        native_bits = 14
+        native_max = 16383
+        meter_exposures = np.asarray((110, 210, 310), dtype=np.float32)
+        reference = np.asarray((0.1, 0.2, 0.3), dtype=np.float32)
+        gamma = np.arange(65536, dtype=np.uint16)
+
+        def _build(self, _settings):
+            builds.append(1)
+            parameters = SimpleNamespace(final_exposures=(120, 220, 320))
+            return parameters, None, np.tile(np.arange(16384, dtype=np.uint16), (3, 1))
+
+    editor = FakeEditor()
+    state.captures["frame"] = {"id": "frame", "hidden": False, "nikon_available": True,
+                               "density_bounds": [[-0.2, 1.2], [-0.3, 1.3], [-0.4, 1.4]]}
+    state._prepare_capture_context = lambda _capture_id, **_options: {"editor": editor}
+    state._prepared_density_bounds = lambda: None
+    try:
+        first = state.client_precalibration_model("frame", {"cms": False})
+        again = state.client_precalibration_model("frame", {"cms": False})
+        assert len(builds) == 1 and again == first
+        state.client_precalibration_model("frame", {"cms": True})
+        assert len(builds) == 2
+        state.roll_negative_service.touch()
+        state.client_precalibration_model("frame", {"cms": False})
+        assert len(builds) == 3
+    finally:
+        state.close()
+
+
+def test_the_browser_test_reference_fills_the_density_range_as_the_frame_setup_does(tmp_path, monkeypatch):
+    """Defect, 2026-11-21: right after a restart the browser sent no density
+    range. The server's frame setup filled in the roll's; the reference did
+    not, so 80% of the tables differed and the browser test saved "server"
+    for good."""
+    monkeypatch.setattr(State, "precalibration_enabled", lambda self: True)
+    state = State(None, str(tmp_path / "missing-nkscan"), tmp_path, open_library_project=False)
+    seen = {}
+    source = np.zeros((4, 6, 3), dtype=np.uint16)
+
+    class FakeEditor:
+        sources = {"display": source}
+        full_source_shape = source.shape
+
+        def precalibration_model(self, settings):
+            seen["model"] = np.asarray(settings.density_bounds).tolist()
+            return SimpleNamespace(rendered_tables=np.zeros((3, 4), dtype=np.uint16))
+
+        def _render_inversion(self, image, settings, recovery_bounds=None):
+            seen["render"] = np.asarray(settings.density_bounds).tolist()
+            return (np.zeros(image.shape, dtype=np.uint16),)
+
+        def apply_cms_stage(self, image, settings):
+            return image
+
+    capture_id = "after-restart"
+    state.captures[capture_id] = {"id": capture_id, "hidden": False, "nikon_available": True}
+    state._prepare_capture_context = lambda _capture_id, **_options: {
+        "editor": FakeEditor(), "autocrop": SimpleNamespace(bounds=(0.0, 0.0, 1.0, 1.0)),
+    }
+    roll = np.asarray(((-0.2, 1.2), (-0.3, 1.3), (-0.4, 1.4)), dtype=np.float32)
+    state._prepared_density_bounds = lambda: roll
+    try:
+        state.client_precalibration_reference(
+            capture_id, {"cms": False, "highlight_recovery": False},
+            quality="display", apply_source_geometry=False,
+        )
+        assert np.allclose(seen["model"], roll)
+        assert np.allclose(seen["render"], roll)
+    finally:
+        state.close()
+
+
 def test_project_rejects_plain_tiffs_and_creates_no_roll_sidecar(tmp_path):
     scan = tmp_path / "negative.tiff"
     _write(scan, (1.0, 0.55, 0.35))

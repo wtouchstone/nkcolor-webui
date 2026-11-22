@@ -153,6 +153,9 @@ class _State:
         assert apply_source_geometry is True
         return b"reference", {"shape": [2, 3, 4], "table_bytes": 6}
 
+    def client_render_revision(self):
+        return "1:4"
+
     def client_precalibration_model(self, capture_id, payload):
         assert capture_id == "capture-a"
         return b"model", {
@@ -313,6 +316,10 @@ def test_client_precal_routes_keep_binary_metadata():
     assert model.body == b"model"
     assert model.headers["X-Nkcolor-Table-Length"] == "16384"
     assert model.headers["X-Nkcolor-Density-Bounds"] == "[[0,1],[0,1],[0,1]]"
+    # The browser test counts only when both come from one roll state
+    # (2026-11-21).
+    assert model.headers["X-Nkcolor-Render-Revision"] == "1:4"
+    assert reference.headers["X-Nkcolor-Render-Revision"] == "1:4"
 
 
 def test_geometry_pixel_and_level_routes_validate_responses():

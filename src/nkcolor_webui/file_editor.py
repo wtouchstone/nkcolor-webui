@@ -167,7 +167,7 @@ class FileEditSession:
         self._full_source = source
         self.full_source_shape = tuple(source.shape)
 
-    def release_full_source(self) -> None:
+    def release_full_source(self, *, transformed: bool = False) -> None:
         self.raw_source = None
         self._full_source = None
 
