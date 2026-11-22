@@ -1300,38 +1300,80 @@ class EditorPreviewCache:
 
 
 class RawPreviewCache:
-    """Cache a direct 8-bit view of the unprocessed scanner pixels."""
+    """Cache a direct 8-bit view of the unprocessed scanner pixels.
 
-    def __init__(self, editor: NikonEditSession, source_path: Optional[Path] = None):
+    The JPEG is also saved in ``cache_folder``, named by the scan file's
+    size, time and the preview size, so the next open of the frame reads it
+    (2026-11-21: the Windows server took 55.8 s for one, waiting for a
+    worker; the work itself is 0.4 s on a 60 MP scan).
+    """
+
+    def __init__(
+        self,
+        editor: NikonEditSession,
+        source_path: Optional[Path] = None,
+        cache_folder: Optional[Path] = None,
+    ):
         self.editor = editor
         self.source_path = None if source_path is None else Path(source_path)
+        self.cache_folder = None if cache_folder is None else Path(cache_folder)
         self.cache = StageCache(32 * 1024 * 1024)
+
+    def _saved_path(self) -> Optional[Path]:
+        if self.cache_folder is None or self.source_path is None:
+            return None
+        try:
+            stat = self.source_path.stat()
+        except OSError:
+            return None
+        height, width = self.editor.sources["editor"].shape[:2]
+        return self.cache_folder / f"raw-negative-{stat.st_size}-{stat.st_mtime_ns}-{width}x{height}.jpg"
 
     def get(self) -> bytes:
         key = _source_key(self.editor, "editor")
 
         def build():
-            source = self.editor.sources["editor"]
-            if self.source_path is not None:
+            saved = self._saved_path()
+            if saved is not None:
                 try:
-                    raw = np.asarray(tifffile.memmap(self.source_path, mode="r"))
-                except (OSError, ValueError):
-                    raw = np.asarray(tifffile.imread(self.source_path))
-                raw = raw[..., :3]
-                if raw.dtype != np.uint16:
-                    maximum = np.iinfo(raw.dtype).max
-                    raw = np.rint(
-                        raw.astype(np.float64) * 65535.0 / maximum
-                    ).astype(np.uint16)
-                target_height, target_width = source.shape[:2]
-                if raw.shape[:2] != (target_height, target_width):
-                    raw = native_codecs.resize_area(raw, (target_width, target_height))
-                source = raw
-            shown = rgb16_to_rgb8(source)
-            value = encode_jpeg(shown)
+                    value = saved.read_bytes()
+                    return _CachedStageValue(value, len(value))
+                except OSError:
+                    pass
+            value = self._encode()
+            if saved is not None:
+                try:
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    for old in saved.parent.glob("raw-negative-*.jpg"):
+                        old.unlink(missing_ok=True)
+                    temporary = saved.with_name(f".{saved.name}.{uuid.uuid4().hex}.tmp")
+                    temporary.write_bytes(value)
+                    os.replace(temporary, saved)
+                except OSError as error:
+                    LOGGER.warning("raw negative not saved: %s", error)
             return _CachedStageValue(value, len(value))
 
         return self.cache.get_or_create(key, build).value
+
+    def _encode(self) -> bytes:
+        source = self.editor.sources["editor"]
+        if self.source_path is not None:
+            try:
+                raw = np.asarray(tifffile.memmap(self.source_path, mode="r"))
+            except (OSError, ValueError):
+                raw = np.asarray(tifffile.imread(self.source_path))
+            raw = raw[..., :3]
+            if raw.dtype != np.uint16:
+                maximum = np.iinfo(raw.dtype).max
+                raw = np.rint(
+                    raw.astype(np.float64) * 65535.0 / maximum
+                ).astype(np.uint16)
+            target_height, target_width = source.shape[:2]
+            if raw.shape[:2] != (target_height, target_width):
+                raw = native_codecs.resize_area(raw, (target_width, target_height))
+            source = raw
+        shown = rgb16_to_rgb8(source)
+        return encode_jpeg(shown)
 
 
 # Full detail travels over a home network, where size costs little. Quality 95
@@ -2217,6 +2259,9 @@ class State:
                 ),
                 group="background",
             )
+        if not preview and hasattr(self, "work_queue"):
+            # A new frame is new film base data (2026-11-21)
+            self._check_roll_base(generation, "frame added")
         return capture_id
 
     # A scan frame's orientation has one owner: its saved edit in the shared
@@ -2941,6 +2986,8 @@ class State:
             if select_first and first:
                 self.open_capture(first)
             self._schedule_project_preparation(project_generation)
+            # Frames added outside the app since the base was measured
+            self._check_roll_base(project_generation, "roll opened")
 
     def _schedule_project_discovery(
         self,
@@ -3025,6 +3072,7 @@ class State:
                     finish_one(capture_id)
             if not remaining:
                 self._publish_project_density_ready(generation)
+            self._check_roll_base(generation, "roll opened")
             schedule_verification(0)
 
         def schedule_verification(index: int) -> None:
@@ -3456,16 +3504,41 @@ class State:
                 raise ValueError("unknown image")
             return Path(item["path"])
 
-    def _ensure_roll_base(self, generation: int):
-        """The roll film base; measure it first when the roll has none.
-
-        Only an analysis run measures it (user direction, 2026-11-04). None
-        when the roll changed meanwhile.
+    def _check_roll_base(self, generation: int, source: str) -> bool:
+        """Measure the roll film base again, in the background, when the film
+        settings use it and it is missing or came from other frames than the
+        roll has now (user direction, 2026-11-21: "whenever fresh data that
+        we would source it from comes in, check again"). Called when the
+        film settings change, a frame is added and a roll opens; a
+        measurement checks again when it ends, for frames added meanwhile.
         """
-        base = self.roll_negative_service.base()
-        if base is not None:
-            return base
+        try:
+            if not self.precalibration_enabled():
+                return False
+            paths = self._roll_analysis_paths()
+            if not paths or not self.roll_negative_service.needs_base(paths):
+                return False
+            token = self.roll_negative_service.begin_measurement(len(paths))
+        except (RuntimeError, ValueError, AttributeError):
+            return False
+        log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "queued", images=len(paths), token=token,
+                   source=source)
+        self.work_queue.submit(
+            "Measure roll film base", WorkPriority.VISIBLE,
+            lambda _context: self._measure_roll_base(token, generation, paths),
+            category="image", key=f"roll-film-base:{generation}:{token}",
+        )
+        return True
+
+    def _ensure_roll_base(self, generation: int):
+        """The roll film base; measure it first when the roll has none or it
+        came from other frames than the roll has now. None when the roll
+        changed meanwhile.
+        """
         paths = self._roll_analysis_paths()
+        base = self.roll_negative_service.base()
+        if base is not None and not self.roll_negative_service.needs_base(paths):
+            return base
         token = self.roll_negative_service.begin_measurement(len(paths))
         log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "queued", images=len(paths), token=token,
                    source="analysis")
@@ -3535,6 +3608,9 @@ class State:
         self._rebuild_derived_pixels(generation)
         log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "frames rebuilt",
                    rebuild_ms=round((time.perf_counter() - rebuilding) * 1000.0, 1), elapsed_ms=elapsed())
+        # Frames scanned while it measured
+        if sorted(Path(p).name for p in self._roll_analysis_paths()) != sorted(Path(p).name for p in paths):
+            self._check_roll_base(generation, "frames added during the measurement")
         return self.roll_negative_service.base()
 
     def set_test_chart(self, capture_id: str, corners, patches, rect_transform=None) -> Dict[str, object]:
@@ -3604,17 +3680,7 @@ class State:
         if self.roll_negative_service.set_film(dict(film)):
             after = self.roll_negative_service.film()
             log_status(LOGGER, "NKCOLOR_ROLL_FILM", "changed", **after)
-            if self.roll_negative_service.needs_base():
-                # Queued here, so the status shows it at once
-                paths = self._roll_analysis_paths()
-                token = self.roll_negative_service.begin_measurement(len(paths))
-                log_status(LOGGER, "NKCOLOR_ROLL_NEGATIVE", "queued", images=len(paths), token=token,
-                           source="film settings")
-                self.work_queue.submit(
-                    "Measure roll film base", WorkPriority.VISIBLE,
-                    lambda _context: self._measure_roll_base(token, generation, paths),
-                    category="image", key=f"roll-film-base:{generation}:{token}",
-                )
+            self._check_roll_base(generation, "film settings")
             rebuilding = time.perf_counter()
             self._rebuild_derived_pixels(generation)
             log_status(LOGGER, "NKCOLOR_ROLL_FILM", "frames rebuilt",
@@ -4696,7 +4762,7 @@ class State:
         context["crop_preview_cache"] = CropPreviewCache(
             editor, context["full_base_cache"]
         )
-        context["raw_preview_cache"] = RawPreviewCache(editor, image)
+        context["raw_preview_cache"] = RawPreviewCache(editor, image, crop_root)
         # A problem the roll conversion worked around shows on the frame
         # and the frame still renders (user direction, 2026-11-07)
         conversion_warning = getattr(editor, "conversion_warning", None)

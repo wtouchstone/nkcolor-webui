@@ -13,11 +13,18 @@ from .models.persistence import PrecalPresetFileRecord, ScanPresetFileRecord
 from .state_store import write_durable
 
 
+#: The scan settings a saved preset keeps: every Scan tab control except the
+#: device, folder, naming and eject-after-scan (``SCAN_PRESET_EXCLUDED`` in
+#: ``static/features/scan.js``). ``test_scan_presets_keep_every_scan_control``
+#: compares the two lists (2026-11-21: "some settings are not saved by saved
+#: scan settings"; overscan and full width were dropped).
 SCAN_SETTING_KEYS = (
     "film",
     "format",
     "dpi",
     "previewDpi",
+    "overscan",
+    "fullWidth",
     "samples",
     "superfine",
     "irDustRemoval",

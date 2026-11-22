@@ -569,6 +569,7 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
             ("measure", kw["open_editor"].__name__, [str(p) for p in eligible])) or {"densities": []},
     )
     negative = SimpleNamespace(base=lambda: np.zeros(3), status=lambda **kw: {"state": "ready"},
+                               needs_base=lambda paths=None: False,
                                film=lambda: {"type": "c41", "ecn2_development": True, "balance": "daylight"})
     state = object.__new__(State)
     state.__dict__.update(

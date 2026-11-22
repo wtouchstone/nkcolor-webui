@@ -221,7 +221,10 @@ def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "_roll_analysis_paths", lambda: [tmp_path / "a.tiff"], raising=False)
     monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: None, raising=False)
     monkeypatch.setattr(state, "roll_negative_status", lambda: service.status(), raising=False)
-    monkeypatch.setattr(service, "measure", lambda paths, on_frame=None: calibration())
+    measured = RollCalibration(base=(5.244, 5.646, 5.523), base_frames=(1, 1, 1), frame_count=1,
+                               frames=({"name": "a.tiff"},))
+    monkeypatch.setattr(service, "measure", lambda paths, on_frame=None: measured)
+    monkeypatch.setattr(state, "precalibration_enabled", lambda: True, raising=False)
     status = state.set_roll_film({"type": "c41", "ecn2_development": True, "balance": "daylight"})
     assert status["state"] == "queued" and seen == ["queued"]
     queued[0](None)
@@ -229,3 +232,45 @@ def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):
     # A roll that has its film base measures nothing
     assert not state.set_roll_film({"type": "ecn2", "ecn2_development": False, "balance": "tungsten"})["state"] == "queued"
     assert len(queued) == 1
+
+
+def test_a_film_base_from_other_frames_is_measured_again(tmp_path):
+    """User direction, 2026-11-21: "base should remeasure as more info comes
+    in". The Windows roll kept a base measured on its first frame after 14
+    more were scanned."""
+    service = RollNegativeService()
+    service.bind(tmp_path / "roll")
+    service.set_film({"type": "ecn2", "ecn2_development": False, "balance": "daylight"})
+    one = RollCalibration(base=(5.2, 5.6, 5.5), base_frames=(1, 1, 1), frame_count=1,
+                          frames=({"name": "Roll (001).tiff"},))
+    service.commit_measurement(service.begin_measurement(1), one)
+    assert not service.needs_base([tmp_path / "Roll (001).tiff"])
+    assert service.needs_base([tmp_path / "Roll (001).tiff", tmp_path / "Roll (002).tiff"])
+    service.set_film({"type": "c41", "ecn2_development": False, "balance": "daylight"})
+    assert not service.needs_base([tmp_path / "Roll (001).tiff", tmp_path / "Roll (002).tiff"])
+
+
+def test_a_new_frame_queues_a_new_film_base_measurement(tmp_path):
+    from types import SimpleNamespace
+    from nkcolor_webui import app
+
+    queued = []
+    state = app.State.__new__(app.State)
+    service = RollNegativeService()
+    service.bind(tmp_path / "roll")
+    service.set_film({"type": "ecn2", "ecn2_development": False, "balance": "daylight"})
+    service.commit_measurement(service.begin_measurement(1), RollCalibration(
+        base=(5.2, 5.6, 5.5), base_frames=(1, 1, 1), frame_count=1, frames=({"name": "a.tiff"},)))
+    frames = [tmp_path / "a.tiff"]
+    state.__dict__.update(
+        roll_negative_service=service,
+        work_queue=SimpleNamespace(submit=lambda name, *a, **k: queued.append(name)),
+    )
+    state.precalibration_enabled = lambda: True
+    state._roll_analysis_paths = lambda: list(frames)
+    assert state._check_roll_base(1, "test") is False and queued == []
+    frames.append(tmp_path / "b.tiff")
+    assert state._check_roll_base(1, "frame added") is True
+    assert queued == ["Measure roll film base"]
+    # One measurement at a time; the measurement checks again when it ends
+    assert state._check_roll_base(1, "frame added") is False

@@ -1495,3 +1495,21 @@ def test_a_slow_send_alone_is_not_logged(monkeypatch, caplog):
         assert application.log_slow_request("GET", "/api/ui-state", 100.0, 200, replied=100.05) is None
         line = application.log_slow_request("GET", "/api/ui-state", 100.0, 200, replied=100.9)
     assert '"elapsed_ms":900.0' in line and '"send_ms":600.0' in line
+
+
+def test_the_raw_negative_is_saved_and_read_back_without_the_scan(tmp_path, monkeypatch):
+    """2026-11-21: the Windows server took 55.8 s for one raw negative,
+    waiting for a worker; the next open of the frame now reads it from disk."""
+    from nkcolor_webui import app as app_module
+
+    scan = tmp_path / "scan.tiff"
+    pixels = (np.arange(40 * 30 * 3, dtype=np.uint32).reshape(40, 30, 3) * 37 % 65535).astype(np.uint16)
+    tifffile.imwrite(scan, pixels)
+    editor = SimpleNamespace(sources={"editor": np.zeros((20, 15, 3), dtype=np.uint16)})
+    monkeypatch.setattr(app_module, "_source_key", lambda editor, quality: ("raw", id(editor)))
+    first = app_module.RawPreviewCache(editor, scan, tmp_path / "meta").get()
+    assert len(list((tmp_path / "meta").glob("raw-negative-*.jpg"))) == 1
+    reads = []
+    monkeypatch.setattr(app_module.tifffile, "memmap", lambda *a, **k: reads.append(1))
+    again = app_module.RawPreviewCache(editor, scan, tmp_path / "meta").get()
+    assert again == first and reads == []

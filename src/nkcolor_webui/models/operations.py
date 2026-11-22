@@ -25,30 +25,8 @@ from .requests import EditInput
 
 
 DEFAULT_EXPORT_NAME_TEMPLATE = "{{original name}}_edited"
-SCAN_PRESET_SETTING_KEYS = (
-    "film",
-    "format",
-    "dpi",
-    "previewDpi",
-    "samples",
-    "superfine",
-    "irDustRemoval",
-    "dustQuality",
-    "whiteBalance",
-    "lockAe",
-    "meter",
-    "nikonMeter",
-    "focusMode",
-    "focusX",
-    "focusY",
-    "focusPosition",
-    "forceAutofocus",
-    "exposureR",
-    "exposureG",
-    "exposureB",
-    "lockPipeline",
-    "saveThumbnail",
-)
+# One list for the request model and the preset store (2026-11-21)
+from ..presets import SCAN_SETTING_KEYS as SCAN_PRESET_SETTING_KEYS  # noqa: E402
 
 
 #: A frame's light (user direction, 2026-11-18): four lights, or exclude

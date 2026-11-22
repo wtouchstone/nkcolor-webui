@@ -262,13 +262,11 @@ def post(
             raw_cache = state.raw_preview_cache
         if capture_id is None or raw_cache is None:
             raise RuntimeError("no capture is open")
-        jpeg = state.work_queue.run(
-            "Show raw negative scan",
-            WorkPriority.IMMEDIATE,
-            lambda _context: raw_cache.get(),
-            category="image",
-            key=f"raw-negative:{capture_id}",
-        )
+        # In the request's own thread: it is 0.4 s of work on a 60 MP scan,
+        # and in the work queue it waited 55.8 s for a free worker behind
+        # frame opens (Windows, 2026-11-21). The cache runs one build at a
+        # time and saves the JPEG.
+        jpeg = raw_cache.get()
         return HttpResponse.bytes(
             jpeg,
             "image/jpeg",

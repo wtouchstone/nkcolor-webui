@@ -40,6 +40,9 @@ FORMAT = "nkcolor-roll-negative-v2"
 FORMAT_V1 = "nkcolor-roll-negative-v1"
 #: Base readings use every second pixel.
 BASE_STEP = 2
+#: Each frame's film base reading, by scan file, size and time: a new frame on
+#: the roll measures the base again without reading the others (2026-11-21).
+_FRAME_READINGS: dict = {}
 #: Shown before the film base is measured (copy waits for approval, 2026-11-04).
 IDLE_MESSAGE = "The film base is measured when you analyze or neutralize the roll."
 DEFAULT_FILM = {"type": "c41", "ecn2_development": False, "balance": "daylight"}
@@ -237,15 +240,29 @@ class RollNegativeService:
         with self._lock:
             self._revision += 1
 
-    def needs_base(self) -> bool:
-        """The film settings ask for the film base and the roll has none."""
+    def needs_base(self, paths: Optional[Iterable[Path]] = None) -> bool:
+        """The film settings ask for the film base and the saved one is
+        missing, or (with ``paths``) was measured on other frames than the
+        roll has now.
+
+        User direction, 2026-11-21: "base should remeasure as more info
+        comes in ... whenever fresh data that we would source it from comes
+        in, check again." The Windows roll kept a base from its first frame
+        after 14 more were scanned.
+        """
         with self._lock:
-            if self._path is None or self._calibration is not None:
-                return False
-            if self._state in ("queued", "measuring"):
+            if self._path is None or self._state in ("queued", "measuring"):
                 return False
             film = dict(self._film)
-        return film["type"] == "ecn2" or film["ecn2_development"]
+            calibration = self._calibration
+        if not (film["type"] == "ecn2" or film["ecn2_development"]):
+            return False
+        if calibration is None:
+            return True
+        if paths is None:
+            return False
+        measured = sorted(str(frame.get("name")) for frame in calibration.frames)
+        return measured != sorted(Path(path).name for path in paths)
 
     @staticmethod
     def _read_frame(path: Path, timings: Optional[dict] = None):
@@ -255,6 +272,16 @@ class RollNegativeService:
         time to find the film base, in ms.
         """
         started = time.perf_counter()
+        try:
+            stat = path.stat()
+            cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            cache_key = None
+        cached = None if cache_key is None else _FRAME_READINGS.get(cache_key)
+        if cached is not None:
+            if timings is not None:
+                timings["cached"] = True
+            return cached
         bundle = CaptureBundle.load(path, verify=False)
         manifest = bundle.manifest
         scan = manifest["scan"]
@@ -280,6 +307,10 @@ class RollNegativeService:
             timings["read_ms"] = round((read - started) * 1000.0, 1)
             timings["base_ms"] = round((time.perf_counter() - read) * 1000.0, 1)
             timings["pixels"] = list(source.shape[:2])
+        if cache_key is not None:
+            # A new frame on the roll measures the base again; the frames
+            # read before are not read again.
+            _FRAME_READINGS[cache_key] = (reading, exposures, profile)
         return reading, exposures, profile
 
     def measure(
