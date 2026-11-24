@@ -483,6 +483,35 @@
     return adaptPixelProbeRequest(value);
   }
 
+  const PRECAL_POINT_FIELDS = ['capture_id', 'point', 'density_bounds', 'grey'];
+
+  // One point of a Pre-calibration card: the hover readout and the grey
+  // dropper (2026-11-23)
+  function adaptPrecalPointRequest(value) {
+    const source = record(value, 'pre-calibration point request');
+    if (typeof source.capture_id !== 'string' || !source.capture_id) {
+      throw new RangeError('pre-calibration point request needs capture id');
+    }
+    if (source.point === undefined) throw new RangeError('pre-calibration point request needs a point');
+    if (source.density_bounds === undefined) {
+      throw new RangeError('pre-calibration point request needs density bounds');
+    }
+    if (source.grey !== undefined && typeof source.grey !== 'boolean') {
+      throw new TypeError('pre-calibration point grey must be true or false');
+    }
+    return {
+      ...extraFields(source, PRECAL_POINT_FIELDS),
+      capture_id: source.capture_id,
+      point: normalizedPoint(source.point, 'pre-calibration point'),
+      density_bounds: densityBounds(source.density_bounds, true),
+      grey: source.grey === true,
+    };
+  }
+
+  function serializePrecalPointRequest(value) {
+    return adaptPrecalPointRequest(value);
+  }
+
   function adaptBuilderViewRequest(value) {
     const source = record(value, 'builder request');
     const channel = integer(source.channel, 0, 'builder channel');
@@ -1073,6 +1102,8 @@
     serializeRenderRequest,
     adaptPixelProbeRequest,
     serializePixelProbeRequest,
+    adaptPrecalPointRequest,
+    serializePrecalPointRequest,
     adaptBuilderViewRequest,
     serializeBuilderViewRequest,
     adaptLevelRequest,

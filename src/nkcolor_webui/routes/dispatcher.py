@@ -62,6 +62,7 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/library/precal-light.bin": editor.post,
     "/api/geometry": editor.post,
     "/api/pixel-probe": editor.post,
+    "/api/precalibration/point": editor.post,
     "/api/builder": editor.post,
     "/api/level": editor.post,
     "/api/presets": editor.post,

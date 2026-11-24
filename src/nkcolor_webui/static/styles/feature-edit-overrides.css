@@ -9,6 +9,8 @@
 .exact-mode-status.unvalidated{border-style:dashed}
 .deviation-control{padding:5px 0 11px;border-bottom:1px solid #363636}
 .deviation-control small{margin-left:auto;padding:2px 5px;border:1px solid #80612c;border-radius:3px;color:#e6b95e;font-size:9px;text-transform:uppercase;letter-spacing:.04em}
+.pixel-probe-line{stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke;opacity:.85;pointer-events:none}
+.pixel-probe-label{font-size:10px;font-variant-numeric:tabular-nums;pointer-events:none;paint-order:stroke;stroke:#0a0a0a;stroke-width:3px}
 .pixel-probe-dot{stroke:#0a0a0a;stroke-width:2.5;vector-effect:non-scaling-stroke;pointer-events:none;filter:drop-shadow(0 0 2px #fff)}
 .viewer{overflow:hidden}
 .viewer{height:calc(100vh - 120px)}

@@ -42,6 +42,8 @@ from nkcolor_webui.models import (
     LevelResponse,
     PixelProbeRequest,
     PixelProbeResponse,
+    PrecalPointRequest,
+    PrecalPointResponse,
     PrecalPresetItem,
     PrecalPresetListResponse,
     RenderRequest,
@@ -528,6 +530,18 @@ def post(
         model = PixelProbeRequest.from_mapping(data)
         value = PixelProbeResponse.from_mapping(
             state.current_pixel_probe(model.to_mapping())
+        ).to_mapping()
+        return HttpResponse.json_response(value)
+
+    if request.path == "/api/precalibration/point":
+        model = PrecalPointRequest.from_mapping(data)
+        value = PrecalPointResponse.from_mapping(
+            state.work_queue.run(
+                "Read a pre-calibration point",
+                WorkPriority.INTERACTIVE,
+                lambda _context: state.precalibration_point(model.to_mapping()),
+                category="probe",
+            )
         ).to_mapping()
         return HttpResponse.json_response(value)
 

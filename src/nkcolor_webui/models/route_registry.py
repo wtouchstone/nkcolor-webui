@@ -237,6 +237,9 @@ ROUTES = (
         "POST", "/api/pixel-probe", "PixelProbeRequest", "PixelProbeResponse", "json"
     ),
     RouteBoundary(
+        "POST", "/api/precalibration/point", "PrecalPointRequest", "PrecalPointResponse", "json"
+    ),
+    RouteBoundary(
         "POST", "/api/builder", "BuilderViewRequest", "BuilderViewResponse", "json"
     ),
     RouteBoundary("POST", "/api/level", "LevelRequest", "LevelResponse", "json"),

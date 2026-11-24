@@ -136,7 +136,7 @@ def test_image_hover_marks_both_curve_histograms():
     assert ".pixel-probe-dot{" in css
     assert "editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event))" in javascript
     assert "sampleTone(point)" in pixels
-    assert "_densityProbe(histograms, channel)" in precalibration
+    assert "_densityProbe(histograms, channel, points)" in precalibration
     assert "function drawTonePixelProbe(" in color
     assert "'/api/pixel-probe'" in javascript
     assert "async _runProbe()" in pixels

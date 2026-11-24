@@ -105,7 +105,8 @@ def browser():
                 elements:{panel,controls,grid,status,clientToggle:toggle,densityPlot:plot,
                   densityCurveLine:line,densityHistogram:histogram,densityHandles:handles,
                   densityProbe:probe,densityChannel:channel,densityAdd:add,densityUndo:undo,
-                  densityReset:reset,densityEditor:editor,densityHome:home,densityPopout:popout},
+                  densityReset:reset,densityEditor:editor,densityHome:home,densityPopout:popout,
+                  densityDropper:options.dropper},
                 components:{CurveEditor:NkcolorCurveEditor.CurveEditor,
                   evaluateCurve:NkcolorCurveEditor.evaluateCurve,
                   curveFunctionsEqual:NkcolorCurveEditor.curveFunctionsEqual,
@@ -115,7 +116,7 @@ def browser():
                 services,
               });
               return{controller,state,calls,elements:{panel,home,editor,channel,popout,plot,
-                histogram,line,probe,handles,add,undo,reset}};
+                histogram,line,probe,handles,add,undo,reset,grid}};
             };
             globalThis.makeMatrixPresetFeatureFixture=(options={})=>{
               const panel=document.createElement('aside'),controls=document.createElement('section');
@@ -1065,14 +1066,14 @@ def test_density_draw_keeps_exact_curve_histogram_handles_probe_and_resize(brows
             handles:[...elements.handles.children].map(node=>({tag:node.localName,cx:node.getAttribute('cx'),
               cy:node.getAttribute('cy'),r:node.getAttribute('r'),className:node.getAttribute('class'),
               index:node.dataset.curveIndex??null})),
-            probe:elements.probe.firstElementChild?.outerHTML||'',bounds:state.bounds,
+            probe:elements.probe.innerHTML,bounds:state.bounds,
           };
           let redraws=0;const draw=controller.drawDensity.bind(controller);
           controller.drawDensity=()=>{redraws++;return draw()};
           options.resizeObserver.callback();
           elements.channel.value='green';elements.channel.dispatchEvent(new Event('change',{bubbles:true}));
           const green={stroke:elements.line.style.stroke,histogram:elements.histogram.getAttribute('d'),
-            probe:elements.probe.firstElementChild?.outerHTML||'',redraws,svgCreates:calls.svg,
+            probe:elements.probe.innerHTML,redraws,svgCreates:calls.svg,
             handleCount:elements.handles.children.length};
           controller.dispose();elements.panel.remove();return{red,green};
         })()
@@ -1092,8 +1093,10 @@ def test_density_draw_keeps_exact_curve_histogram_handles_probe_and_resize(brows
         {"tag": "circle", "cx": "286", "cy": "18", "r": "9", "className": "handle curve-handle-hit", "index": "1"},
         {"tag": "circle", "cx": "286", "cy": "18", "r": "3", "className": "curve-handle-dot", "index": None},
     ]
+    # The hovered pixel sits on the curve, with a line across the plot (2026-11-23)
+    assert '<line x1="152" y1="18" x2="152" y2="202"' in result["red"]["probe"]
     assert 'cx="152"' in result["red"]["probe"]
-    assert 'cy="119.2"' in result["red"]["probe"]
+    assert 'cy="110"' in result["red"]["probe"]
     assert "Hovered pixel: 50% of the density range" in result["red"]["probe"]
     assert result["red"]["bounds"] == [-0.25, 2.5]
     assert result["green"]["stroke"] == "rgb(103, 211, 145)"
@@ -1101,6 +1104,7 @@ def test_density_draw_keeps_exact_curve_histogram_handles_probe_and_resize(brows
         "M 18 202 L 18 36.400000000000006 L 152 119.2 L 286 202 L 286 202 Z"
     )
     assert 'cx="85"' in result["green"]["probe"]
+    assert 'cy="146.79999999999998"' in result["green"]["probe"]
     assert "Hovered pixel: 25% of the density range" in result["green"]["probe"]
     assert result["green"]["redraws"] == 2
     assert result["green"]["svgCreates"] == 12
@@ -1367,6 +1371,105 @@ def test_density_point_follows_the_pointer_when_the_curve_is_read_as_a_copy(brow
     assert released["points"] == [[0, 0], [0.5, 0.8], [1, 1]]
     assert released["writes"] == 1 and released["rebuild"] == 1
     assert released["guard"] == [True, False]
+
+
+def test_grey_dropper_curves_send_the_spot_to_the_grey_line(browser):
+    """The grey dropper (user request, 2026-11-23): a red and a blue point
+    send the clicked spot to Nikon's grey line at its green output; nearby
+    points go, and the curve keeps rising."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const curves={red:[[0,0],[.3,.35],[.49,.6],[.8,.7],[1,1]],green:[[0,0],[1,1]],blue:[[0,0],[1,1]]};
+          const grey={green:[0,.5,1],red:[0,.4,.9],blue:[0,.6,1.1]};
+          const made=NkcolorPrecalibrationFeature.greyDropperCurves([.5,.5,.45],grey,
+            name=>curves[name],NkcolorCurveEditor.evaluateCurve);
+          const edge=NkcolorPrecalibrationFeature.greyDropperCurves([1,.5,.45],grey,
+            name=>curves[name],NkcolorCurveEditor.evaluateCurve);
+          return{made,edge};
+        })()
+        """
+    )
+    # Red: the spot at input 0.5 leaves at 0.4; the point at 0.49 is replaced
+    # and 0.3 -> 0.35 stays below it
+    assert result["made"]["red"] == [[0, 0], [0.3, 0.35], [0.5, 0.4], [0.8, 0.7], [1, 1]]
+    assert result["made"]["blue"] == [[0, 0], [0.45, 0.6], [1, 1]]
+    assert result["edge"] is None
+
+
+def test_grey_dropper_and_card_hover_read_the_card_point(browser):
+    """Hovering a card puts its pixel on the curve; with the dropper on, a
+    click makes the spot grey as one edit per channel and one rebuild."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const requests=[];const dropper=document.createElement('button');const holder={};
+          const made=makeDensityFeatureFixture({dropper,services:{
+            readDensityProbe:()=>holder.controller?.densityProbe??null,
+            requestPrecalPoint:async payload=>{
+            requests.push(payload);
+            return{capture_id:payload.capture_id,density:[.5,.5,.45],
+              ...(payload.grey?{grey:{green:[0,.5,1],red:[0,.4,.9],blue:[0,.6,1.1]}}:{})};
+          }}});
+          const {controller,state,calls,elements}=made;holder.controller=controller;
+          controller._densityBounds=[[0,2],[0,2],[0,2]];
+          controller._cardPoint=()=>({captureId:'frame-1',point:[.25,.5]});
+          controller.drawDensity();
+          elements.grid.dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));
+          await new Promise(resolve=>setTimeout(resolve,250));
+          const hover={requests:JSON.parse(JSON.stringify(requests)),probe:elements.probe.innerHTML};
+          dropper.click();
+          const pressed=dropper.getAttribute('aria-pressed');
+          const crosshair=elements.grid.classList.contains('grey-dropper');
+          const curves=await controller.dropGrey({});
+          const after={red:state.curves.red,blue:state.curves.blue,rebuild:calls.rebuild,
+            last:requests[requests.length-1]};
+          controller.setGreyDropper(false);
+          elements.grid.dispatchEvent(new PointerEvent('pointerleave'));
+          const cleared=elements.probe.innerHTML;
+          controller.dispose();elements.panel.remove();
+          return{hover,pressed,crosshair,curves,after,released:dropper.getAttribute('aria-pressed'),cleared};
+        })()
+        """
+    )
+    assert result["hover"]["requests"] == [
+        {"capture_id": "frame-1", "point": [0.25, 0.5], "density_bounds": [[0, 2], [0, 2], [0, 2]]}
+    ]
+    assert '<line x1="152"' in result["hover"]["probe"]
+    assert "density 1.00 above film base; the curve sends it to 1.00" in result["hover"]["probe"]
+    assert "1.00 → 1.00" in result["hover"]["probe"]
+    assert result["pressed"] == "true" and result["crosshair"] is True
+    assert result["after"]["last"]["grey"] is True
+    assert result["after"]["red"] == [[0, 0], [0.5, 0.4], [1, 1]]
+    assert result["after"]["blue"] == [[0, 0], [0.45, 0.6], [1, 1]]
+    assert result["after"]["rebuild"] == 1
+    assert result["released"] == "false"
+    assert result["cleared"] == ""
+
+
+def test_card_point_maps_the_pointer_onto_the_fitted_picture(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const made=makeDensityFeatureFixture();
+          const {controller,elements}=made;
+          const card=document.createElement('article');card.dataset.listKey='k';
+          const image=document.createElement('img');card.append(image);elements.grid.append(card);
+          const canvas=document.createElement('canvas');canvas.width=200;canvas.height=100;
+          image.src=canvas.toDataURL();await new Promise(resolve=>{image.onload=resolve});
+          // A 300 x 200 box holds the 2:1 picture 300 x 150, 25 px from the top
+          image.getBoundingClientRect=()=>({left:10,top:20,width:300,height:200});
+          controller._controllers.set('k',{item:{captureId:'frame-9'}});
+          const at=(x,y)=>controller._cardPoint({target:image,clientX:x,clientY:y});
+          const out={centre:at(160,120),corner:at(10,45),outside:at(160,30)};
+          controller._controllers.delete('k');controller.dispose();elements.panel.remove();
+          return out;
+        })()
+        """
+    )
+    assert result["centre"] == {"captureId": "frame-9", "point": [0.5, 0.5]}
+    assert result["corner"] == {"captureId": "frame-9", "point": [0, 0]}
+    assert result["outside"] is None
 
 
 def test_supplied_curves_replace_the_density_curves_as_one_undoable_edit(browser):

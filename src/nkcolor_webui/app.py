@@ -39,7 +39,7 @@ from nkcolor.nikon import (
     NikonEditSession,
     NikonFrameContext,
 )
-from nkcolor.nikon import ls5000_black
+from nkcolor.nikon import grey_line, ls5000_black
 from nkcolor.nikon.edit import full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
@@ -695,6 +695,13 @@ def recovery_raw_bounds(data: Dict[str, object], detected_raw, full_raw_shape):
         max(point[0] for point in points),
         max(point[1] for point in points),
     ))
+
+
+#: A Pre-calibration point reads the median of a square of 2 r + 1 editor
+#: pixels; one pixel carries grain (grey dropper, 2026-11-23).
+PRECAL_POINT_RADIUS = 2
+#: Samples of Nikon's grey line the grey dropper gets.
+PRECAL_GREY_SAMPLES = 129
 
 
 def displayed_point_to_raw(point, data: Dict[str, object], detected_raw, full_raw_shape):
@@ -3959,6 +3966,57 @@ class State:
         return {
             "capture_id": capture_id,
             "density": editor.density_at(raw_x, raw_y, bounds),
+        }
+
+    def precalibration_point(self, payload: Dict[str, object]) -> Dict[str, object]:
+        """One point of a Pre-calibration card (user request, 2026-11-23:
+        "hover a spot in the clouds, see where those clouds are on the curves
+        tool"; "add a grey dropper"; "make sure the droppers are temp
+        adjusted").
+
+        The point is read in the frame's own editor, which carries the
+        frame's roll conversion: its light and film process correction, as
+        Neutralize reads its frames. ``point`` is on the card, which shows
+        the frame's saved crop and turns. The density is the median of a
+        small square (``PRECAL_POINT_RADIUS``). With ``grey``, the answer
+        also gives Nikon's grey line on the curves' axes: the outputs a grey
+        needs (``nkcolor.nikon.grey_line.line_above_base``, from the roll's
+        film base on Nikon's curves, as Neutralize aims its greys).
+        """
+        capture_id = str(payload["capture_id"])
+        bounds = np.asarray(payload["density_bounds"], dtype=np.float64).reshape(3, 2)
+        context = self._prepare_capture_context(capture_id)
+        editor, autocrop = context["editor"], context["autocrop"]
+        geometry = {**self._saved_geometry(capture_id), "debug_crop": False}
+        raw_x, raw_y = displayed_point_to_raw(
+            payload["point"], geometry, autocrop.bounds, editor.full_source_shape
+        )
+        result: Dict[str, object] = {
+            "capture_id": capture_id,
+            "density": editor.density_at(raw_x, raw_y, bounds, radius=PRECAL_POINT_RADIUS),
+        }
+        if payload.get("grey"):
+            result["grey"] = self._precalibration_grey_line(editor, bounds)
+        return result
+
+    def _precalibration_grey_line(self, editor, bounds: np.ndarray) -> Dict[str, list]:
+        """Nikon's grey line on the curves' axes: for each green output from
+        0 to 1, the red and blue outputs. The line starts at the roll's film
+        base from the last Neutralize, else at this frame's."""
+        assets = getattr(getattr(editor, "precalibration_builder", None), "assets", None)
+        if assets is None:
+            raise ValueError("this image has no Nikon frame setup for the grey dropper")
+        line_base = self.roll_analysis_service.saved_line_base()
+        if line_base is None:
+            line_base = editor.converted_builder_base()
+        span = np.maximum(bounds[:, 1] - bounds[:, 0], 1e-9)
+        green_out = np.linspace(0.0, 1.0, PRECAL_GREY_SAMPLES)
+        green = np.maximum(bounds[1, 0] + green_out * span[1], 0.0)
+        goal = grey_line.line_above_base(assets.master, assets.templates, line_base, green)
+        return {
+            "green": green_out.tolist(),
+            "red": ((goal[0] - bounds[0, 0]) / span[0]).tolist(),
+            "blue": ((goal[2] - bounds[2, 0]) / span[2]).tolist(),
         }
 
     def scanner_strip_thumbnail(self) -> Optional[bytes]:

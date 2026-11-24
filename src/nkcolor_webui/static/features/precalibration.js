@@ -120,6 +120,56 @@
     return path;
   }
 
+  //: How long the pointer rests on a card before its pixel is read.
+  const CARD_PROBE_REST_MS = 120;
+  //: A dropped point replaces curve points closer than this on the input axis.
+  const GREY_DROP_MERGE = 0.02;
+
+  function interpolate(x, xs, ys) {
+    if (x <= xs[0]) return ys[0];
+    const last = xs.length - 1;
+    if (x >= xs[last]) return ys[last];
+    let index = 1;
+    while (xs[index] < x) index += 1;
+    const t = (x - xs[index - 1]) / Math.max(xs[index] - xs[index - 1], 1e-12);
+    return ys[index - 1] + t * (ys[index] - ys[index - 1]);
+  }
+
+  // One point added to a rising curve: points near it on the input axis go,
+  // and points that would make the curve fall are removed (an end point
+  // moves instead), so the curve keeps rising through the new point.
+  function curveWithPoint(points, point) {
+    const [x, y] = point;
+    const first = points[0], last = points[points.length - 1];
+    if (!(x > first[0] + 0.005 && x < last[0] - 0.005)) return null;
+    const inner = points.slice(1, -1).filter(item => Math.abs(item[0] - x) >= GREY_DROP_MERGE
+      && (item[0] < x ? item[1] <= y : item[1] >= y));
+    return [
+      [first[0], Math.min(first[1], y)],
+      ...inner.filter(item => item[0] < x),
+      [x, y],
+      ...inner.filter(item => item[0] > x),
+      [last[0], Math.max(last[1], y)],
+    ].map(item => [Math.round(item[0] * 1e6) / 1e6, Math.round(item[1] * 1e6) / 1e6]);
+  }
+
+  // The red and blue curves that send one spot to Nikon's grey line.
+  // ``density`` is the spot on the curves' input axis (R, G, B); ``grey``
+  // gives, for each green output, the red and blue outputs of a grey.
+  function greyDropperCurves(density, grey, readCurve, evaluateCurve) {
+    const values = density.map(Number);
+    if (!values.every(Number.isFinite) || values.some(value => value <= 0 || value >= 1)) return null;
+    const greenOut = clamp01(evaluateCurve(readCurve('green'), values[1]));
+    const result = {};
+    for (const [index, name] of [[0, 'red'], [2, 'blue']]) {
+      const target = clamp01(interpolate(greenOut, grey.green, grey[name]));
+      const next = curveWithPoint(readCurve(name), [values[index], target]);
+      if (!next) return null;
+      result[name] = next;
+    }
+    return result;
+  }
+
   function curvePointRadius(plot, pixels) {
     const box = plot.getBoundingClientRect();
     const view = plot.viewBox.baseVal;
@@ -189,6 +239,8 @@
         // Optional: the background that shows each curve stretch's source, and its key
         densityElements.sources = elements.densitySources || null;
         densityElements.sourceKey = elements.densitySourceKey || null;
+        // Optional: the grey dropper button (user request, 2026-11-23)
+        densityElements.dropper = elements.densityDropper || null;
         for (const name of [
           'CurveEditor',
           'evaluateCurve',
@@ -370,6 +422,10 @@
         commitBatchEdits: optionalFunction(services.commitBatchEdits, 'commitBatchEdits'),
         onMatrixDrag: optionalFunction(services.onMatrixDrag, 'onMatrixDrag'),
         onDensityDrag: optionalFunction(services.onDensityDrag, 'onDensityDrag'),
+        // One point of a card, read by the server after the frame's light
+        // and film process correction: {capture_id, point, density_bounds,
+        // grey} -> {density, grey} (user request, 2026-11-23)
+        requestPrecalPoint: optionalFunction(services.requestPrecalPoint, 'requestPrecalPoint', null),
         requestPresetList: presetEnabled
           ? requireFunction(services.requestPresetList, 'requestPresetList')
           : optionalFunction(services.requestPresetList, 'requestPresetList'),
@@ -488,9 +544,13 @@
       this._adapter = createPrecalModeAdapter({
         loadImage: (image, source, item) => this._loadCardImage(image, source, item),
         releaseImage: image => this._releaseCardImage(image),
-        action: (name, item) => {
+        action: (name, item, _value, event) => {
           if (name === 'activate' && item.sourceItem) {
             if (this._identifying && this.services.identifyFrame(item.captureItem)) return;
+            if (this._greyDropper && event) {
+              this.dropGrey(event);
+              return;
+            }
             this.services.selectItem(item.sourceItem, false);
           } else if (name === 'toggle-light' && item.captureItem) {
             this.services.toggleFrameLight(item.captureItem);
@@ -504,6 +564,24 @@
         dispose: (_node, _view, key) => this._disposeCard(key),
         scrollContainers: () => [this.grid, this.grid.parentElement, this.panel].filter(Boolean),
       });
+      // Hover a card: its pixel on the density curve; the grey dropper
+      // (user request, 2026-11-23)
+      this._greyDropper = false;
+      this._pointSequence = 0;
+      this._pointPending = null;
+      this._pointActive = false;
+      this._pointTimer = 0;
+      this._cardProbeShown = false;
+      this._cardMove = event => this._hoverCard(event);
+      this._cardLeave = () => this._clearCardProbe();
+      this._dropperKey = event => {
+        if (event.key === 'Escape' && this._greyDropper) this.setGreyDropper(false);
+      };
+      if (densityEnabled && this.services.requestPrecalPoint) {
+        this.grid.addEventListener('pointermove', this._cardMove);
+        this.grid.addEventListener('pointerleave', this._cardLeave);
+        this.grid.ownerDocument?.addEventListener('keydown', this._dropperKey);
+      }
 
       if (analysisEnabled) {
         const adapter = components.createAnalysisRectangleAdapter({
@@ -542,6 +620,10 @@
           dragging: value => this.services.onDensityDrag(value),
         });
         densityElements.add.onclick = () => this._densityCurveTool.addAtLargestGap();
+        if (densityElements.dropper) {
+          densityElements.dropper.setAttribute('aria-pressed', 'false');
+          densityElements.dropper.onclick = () => this.setGreyDropper(!this._greyDropper);
+        }
         densityElements.undo.onclick = () => this._undoDensity();
         densityElements.reset.onclick = () => this._resetDensity();
         densityElements.channel.onchange = () => this.drawDensity();
@@ -921,20 +1003,41 @@
       return DENSITY_CHANNELS.includes(channel) ? channel : DENSITY_CHANNELS[0];
     }
 
-    _densityProbe(histograms, channel) {
+    // The hovered pixel on the curve (user request, 2026-11-23: "hover a spot
+    // in the clouds, see where those clouds are on the curves tool"): a line
+    // across the plot at its density, a dot where the curve sends it, and
+    // the densities in and out, above film base.
+    _densityProbe(histograms, channel, points) {
       const probe = this.services.readDensityProbe(this.model);
-      const values = histograms?.[channel];
-      if (!Array.isArray(probe) || !values) return null;
+      if (!Array.isArray(probe) || !Array.isArray(points)) return null;
       const index = DENSITY_CHANNELS.indexOf(channel);
-      const x = clamp01(Number(probe[index]));
-      const value = this._histogramValueAt(values, x);
-      return {
+      const raw = Number(probe[index]);
+      if (!Number.isFinite(raw)) return null;
+      const x = clamp01(raw);
+      const y = clamp01(this._evaluateCurve(points, x));
+      const bounds = this._densityBounds?.[index];
+      const color = DENSITY_COLORS[channel];
+      const result = {
         cx: densityX(x),
-        cy: densityY(value * 0.9),
-        radius: 5,
-        color: DENSITY_COLORS[channel],
+        cy: densityY(y),
+        radius: 4,
+        color,
+        line: [densityX(x), densityY(1), densityX(x), densityY(0)],
         title: `Hovered pixel: ${Math.round(x * 1000) / 10}% of the density range`,
       };
+      if (Array.isArray(bounds) && bounds[1] > bounds[0]) {
+        const span = bounds[1] - bounds[0];
+        const input = (bounds[0] + x * span).toFixed(2);
+        const output = (bounds[0] + y * span).toFixed(2);
+        result.title = `Hovered pixel: density ${input} above film base; the curve sends it to ${output}`;
+        result.label = {
+          x: x > 0.6 ? densityX(x) - 5 : densityX(x) + 5,
+          y: densityY(1) + 12,
+          anchor: x > 0.6 ? 'end' : 'start',
+          text: `${input} → ${output}`,
+        };
+      }
+      return result;
     }
 
     _updateDensityUndo() {
@@ -977,7 +1080,7 @@
         this._densityHistogramView.draw({
           channel,
           histograms,
-          probe: this._densityProbe(histograms, channel),
+          probe: this._densityProbe(histograms, channel, points),
         });
       } else {
         this._densityHistogramView.clear();
@@ -1101,6 +1204,111 @@
     // Replace the density curves of the channels in ``curves`` (red, green,
     // blue point lists) as one edit. Each channel can be undone on its own.
     // The roll grey-scale analysis supplies these (2026-10-29).
+    /** The grey dropper (user request, 2026-11-23: "add a grey dropper to
+     * the tool. if there are lots of overcast frames, easy to just override
+     * what the algo puts out"). While it is on, a click on a card makes that
+     * spot grey: it adds a red and a blue point to the density curves, so the
+     * spot leaves on Nikon's grey line, as Neutralize aims its greys. */
+    setGreyDropper(enabled) {
+      this._greyDropper = Boolean(enabled) && Boolean(this.services.requestPrecalPoint);
+      this.grid.classList.toggle('grey-dropper', this._greyDropper);
+      this._densityElements?.dropper?.setAttribute('aria-pressed', this._greyDropper ? 'true' : 'false');
+      return this._greyDropper;
+    }
+
+    // Where a pointer event falls on a card's picture, as 0 to 1 of the
+    // picture (the card shows the frame with its crop and turns, fitted
+    // inside the card), or null outside it.
+    _cardPoint(event) {
+      const card = event?.target?.closest?.('[data-list-key]');
+      if (!card || !this.grid.contains(card)) return null;
+      const view = this._controllers.get(card.dataset.listKey)?.item;
+      const image = card.querySelector('img');
+      if (!view || view.captureId === undefined || view.captureId === null || !image) return null;
+      const naturalWidth = image.naturalWidth, naturalHeight = image.naturalHeight;
+      if (!(naturalWidth > 0) || !(naturalHeight > 0)) return null;
+      const box = image.getBoundingClientRect();
+      const scale = Math.min(box.width / naturalWidth, box.height / naturalHeight);
+      if (!(scale > 0)) return null;
+      const width = naturalWidth * scale, height = naturalHeight * scale;
+      const x = (event.clientX - (box.left + (box.width - width) / 2)) / width;
+      const y = (event.clientY - (box.top + (box.height - height) / 2)) / height;
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return null;
+      return {captureId: String(view.captureId), point: [x, y]};
+    }
+
+    _hoverCard(event) {
+      if (this.disposed || !this._densityEnabled || !this._isEnabled()) return;
+      const spot = this._cardPoint(event);
+      if (!spot || !this._densityBounds) {
+        this._clearCardProbe();
+        return;
+      }
+      // Read the spot once the pointer rests, so a pass over the roll does
+      // not open every frame on the server
+      root.clearTimeout(this._pointTimer);
+      const sequence = ++this._pointSequence;
+      this._pointTimer = root.setTimeout(() => {
+        this._pointTimer = 0;
+        this._pointPending = {...spot, bounds: this._densityBounds, sequence};
+        this._runPoint();
+      }, CARD_PROBE_REST_MS);
+    }
+
+    async _runPoint() {
+      if (this._pointActive || !this._pointPending || this.disposed) return;
+      const request = this._pointPending;
+      this._pointPending = null;
+      this._pointActive = true;
+      try {
+        const result = await this.services.requestPrecalPoint({
+          capture_id: request.captureId, point: request.point, density_bounds: request.bounds,
+        });
+        if (!this.disposed && request.sequence === this._pointSequence && Array.isArray(result?.density)) {
+          this._cardProbeShown = true;
+          this.setDensityProbe(result.density);
+        }
+      } catch (_) {
+        // A hover readout must not interrupt the work
+      } finally {
+        this._pointActive = false;
+        if (this._pointPending) this._runPoint();
+      }
+    }
+
+    _clearCardProbe() {
+      this._pointSequence += 1;
+      this._pointPending = null;
+      root.clearTimeout(this._pointTimer);
+      this._pointTimer = 0;
+      if (this._cardProbeShown) {
+        this._cardProbeShown = false;
+        this.setDensityProbe(null);
+      }
+    }
+
+    /** Make the clicked spot of a card grey. Returns the new red and blue
+     * curves, or null when nothing changed. */
+    async dropGrey(event) {
+      const spot = this._cardPoint(event);
+      const bounds = this._densityBounds;
+      if (!spot || !bounds || !this.services.requestPrecalPoint) return null;
+      const result = await this.services.requestPrecalPoint({
+        capture_id: spot.captureId, point: spot.point, density_bounds: bounds, grey: true,
+      });
+      if (this.disposed || !Array.isArray(result?.density) || !result.grey) return null;
+      const curves = greyDropperCurves(
+        result.density,
+        result.grey,
+        name => this.services.readDensityCurve(name, this.model) || identityCurve(),
+        this._evaluateCurve,
+      );
+      if (!curves) return null;
+      this._cardProbeShown = true;
+      this.setDensityProbe(result.density);
+      return this.applyDensityCurves(curves) ? curves : null;
+    }
+
     /**
      * The "Identify test charts" mode (user direction, 2026-10-30): hovering a
      * card shows ``label``; a click goes to ``identifyFrame``.
@@ -1772,6 +1980,11 @@
         this._densityElements.reset.onclick = null;
         this._densityElements.channel.onchange = null;
         this._densityElements.popout.onclick = null;
+        if (this._densityElements.dropper) this._densityElements.dropper.onclick = null;
+        this.grid.removeEventListener('pointermove', this._cardMove);
+        this.grid.removeEventListener('pointerleave', this._cardLeave);
+        this.grid.ownerDocument?.removeEventListener('keydown', this._dropperKey);
+        root.clearTimeout(this._pointTimer);
         this.clearDensityHistory();
       }
       if (this._matrixEnabled) {
@@ -1810,5 +2023,5 @@
     }
   }
 
-  root.NkcolorPrecalibrationFeature = Object.freeze({PrecalibrationFeature});
+  root.NkcolorPrecalibrationFeature = Object.freeze({PrecalibrationFeature, greyDropperCurves});
 })(typeof globalThis === 'undefined' ? this : globalThis);

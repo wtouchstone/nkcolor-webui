@@ -437,14 +437,18 @@ class FileEditSession:
             payload[name] = (shown / shown.max() if shown.max() else shown).tolist()
         return payload
 
-    def density_at(self, x: float, y: float, density_bounds) -> list[float]:
-        """Return one editor-preview pixel on the shared density axis."""
+    def density_at(self, x: float, y: float, density_bounds, radius: int = 0) -> list[float]:
+        """Return one editor-preview pixel on the shared density axis;
+        ``radius`` > 0 gives the median of the square around it, as the
+        Nikon editor does."""
         source = self.sources["editor"]
         height, width = source.shape[:2]
         column = min(width - 1, max(0, int(float(x) * width)))
         row = min(height - 1, max(0, int(float(y) * height)))
-        linear = source[row, column].astype(np.float32) / np.float32(FS16)
-        density = to_density(linear, effective_bits=self.layout.effective_bits)
+        size = max(0, int(radius))
+        patch = source[max(0, row - size) : row + size + 1, max(0, column - size) : column + size + 1]
+        linear = patch.reshape(-1, patch.shape[-1])[:, :3].astype(np.float32) / np.float32(FS16)
+        density = np.median(to_density(linear, effective_bits=self.layout.effective_bits), axis=0)
         self._ensure_density_coordinate()
         density -= self._density_reference
         bounds = np.asarray(density_bounds, dtype=np.float32).reshape(3, 2)

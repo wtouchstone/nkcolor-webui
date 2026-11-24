@@ -204,6 +204,17 @@ class RollAnalysisService:
             value = (self._record or {}).get("slope_factors")
         return None if value is None else tuple(float(v) for v in value)
 
+    def saved_line_base(self) -> Optional[list]:
+        """The film base the last saved Neutralize aimed its greys from, in
+        the builder's density scale, or None (the grey dropper, 2026-11-23)."""
+        with self._lock:
+            result = (self._record or {}).get("neutralize") or self._last_result or {}
+            value = result.get("line_base")
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            return None
+        values = [float(v) for v in value]
+        return values if all(np.isfinite(values)) else None
+
     def frame_light(self, path: Path) -> Optional[str]:
         """One frame's saved light (the user's override first), or None.
 

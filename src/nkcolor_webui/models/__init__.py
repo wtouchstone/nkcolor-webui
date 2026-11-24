@@ -71,6 +71,7 @@ from .requests import (
     EditInput,
     LevelRequest,
     PixelProbeRequest,
+    PrecalPointRequest,
     RenderRequest,
 )
 from .route_responses import (
@@ -81,6 +82,7 @@ from .route_responses import (
     GeometryResult,
     LevelResponse,
     PixelProbeResponse,
+    PrecalPointResponse,
     PrecalPresetItem,
     PrecalPresetListResponse,
     ScanPresetItem,
@@ -173,10 +175,12 @@ __all__ = [
     "EditInput",
     "RenderRequest",
     "PixelProbeRequest",
+    "PrecalPointRequest",
     "BuilderViewRequest",
     "LevelRequest",
     "GeometryResult",
     "PixelProbeResponse",
+    "PrecalPointResponse",
     "BuilderViewResponse",
     "LevelResponse",
     "PrecalPresetItem",

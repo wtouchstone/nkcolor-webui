@@ -68,19 +68,21 @@ EXPECTED_STYLE_HASHES = {
     # Then the Edit histogram stays pinned at the top of the Edit bar, with
     # a Log / Linear button (wide layout only); Preferences gained "Show
     # histogram".
+    # 2026-11-23: the density curve gained the Grey dropper button, so every
+    # later element moves.
     (1280, 900): {
-        "scan": "fcab211e5e50c497f247c16985f3470ff66c43c5fb5ad1ce893d02942ba09a0f",
-        "precalibration": "e003177279c6d2eb7316d76db5c3f6a1c81775775cbf34e742f7776389f9fd92",
-        "edit": "7e211d0cc75fff042362d0019a393017b2f002eb3ce2afc7e6f356578462e6a8",
-        "export": "499db1fb5ac0f62e5ce9dc2ca34e253c4ed97d430181fb0bb1943c8cdf98c479",
-        "viewer": "4915948b8ca75b0e73aec6bfa75b89a37f48f9b2871dcedefae476d711fced11",
+        "scan": "7346255b3704c089177cdd49c19f9056f78c3bf970c043283f142df207f37848",
+        "precalibration": "7de8ba65fbe52361a206b07981b53b80bdb33b11ab404c2e72b0c92430641b2e",
+        "edit": "999a7cea63c89e8f42927dfa24c79d3de302d6a14bd79ff16c6f1e5c5d1e5fdf",
+        "export": "eaafe033563579ef3bf704a136b16d06bb4f89652bc8fbcd69ab87e035233c26",
+        "viewer": "86365da9387c0b9c3e7cccce40ab472c2ac7a9734a22ccc850bd03abc8aa093a",
     },
     (780, 700): {
-        "scan": "f96f655a29c086699a4782b9cf21234ea297b2b7d9d7026efafb0f65e16650cf",
-        "precalibration": "ae319245e294c0afbde2cc29f3d4b40149eef311ca5c5ab433a16d1a9374cae0",
-        "edit": "8fa9edace33496226f0084be5dd8a9b4cbb66310cbf5736c3e2f52048cded797",
-        "export": "56db945bbc57e04a160e56a581fbb4749139a1e036b3ab45946675c436e0e629",
-        "viewer": "380064aae6d1c8294e762ad3cbcb6f33ec78024cc57bc6b3fa86269a10ecf968",
+        "scan": "362de08a5e777bc4bbed93ac4d0b5575fc6b5857b8b7eddcccbf5429e08bf962",
+        "precalibration": "b253f72931506aa7d008175fd6deead869d2d996772adc95096c0afba8bfbd8e",
+        "edit": "3b86a5570a2229ca13c68cc76dd2a7d19ca94a9d653d42005c101dc0abe3f16c",
+        "export": "433d3a6a263ed04dd5b452f29ea09f89f70fbecbfab6394aec919c8d53d70929",
+        "viewer": "bffd0076692788c663f078dfa9d6b92568296b1ce3fb4643ff9ab0a887863434",
     },
 }
 
@@ -136,7 +138,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_636_unique_rules():
+def test_split_contains_640_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -177,10 +179,12 @@ def test_split_contains_636_unique_rules():
     # Then +5: the flash, overcast and exclude light badge colours and the
     # test chart flag on a card (633). Then +3: the pinned Edit histogram,
     # its scale button and its hover (636).
+    # 2026-11-23: +4: the grey dropper's card cursor and pressed button, the
+    # hover line and label on the density curve (640).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 636
-    assert len(proposed) == 636
+    assert sum(proposed.values()) == 640
+    assert len(proposed) == 640
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

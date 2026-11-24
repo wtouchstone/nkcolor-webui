@@ -111,6 +111,47 @@ class GeometryResult:
 
 
 @dataclass(frozen=True)
+class PrecalPointResponse:
+    """``density``: the point on the density curve's input axis, per
+    channel (0 to 1 over the density bounds), after the frame's light and
+    film process correction. ``grey`` (dropper only): Nikon's grey line on
+    the curves' axes; for each green output, the red and blue outputs a grey
+    needs."""
+
+    capture_id: str
+    density: Tuple[float, float, float]
+    grey: Optional[Mapping[str, Tuple[float, ...]]] = None
+    extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "PrecalPointResponse":
+        data = require_mapping(value, "pre-calibration point response")
+        if "capture_id" not in data or "density" not in data:
+            raise ValueError("pre-calibration point response needs capture_id and density")
+        grey = data.get("grey")
+        if grey is not None:
+            grey_map = require_mapping(grey, "pre-calibration grey line")
+            lines = {name: _finite_values(grey_map.get(name), f"grey line {name}") for name in ("green", "red", "blue")}
+            if len({len(line) for line in lines.values()}) != 1 or len(lines["green"]) < 2:
+                raise ValueError("the grey line needs equal lists of at least two values")
+            grey = lines
+        return cls(
+            capture_id=text(data["capture_id"], "pre-calibration point capture id", empty=False),
+            density=_finite_values(data["density"], "pre-calibration point density", 3),  # type: ignore[arg-type]
+            grey=grey,
+            extra_fields=extras_from(data, ("capture_id", "density", "grey")),
+        )
+
+    def to_mapping(self) -> dict:
+        result = thaw_json(self.extra_fields)
+        assert isinstance(result, dict)
+        result.update({"capture_id": self.capture_id, "density": list(self.density)})
+        if self.grey is not None:
+            result["grey"] = {name: list(values) for name, values in self.grey.items()}
+        return result
+
+
+@dataclass(frozen=True)
 class PixelProbeResponse:
     capture_id: str
     density: Tuple[float, float, float]

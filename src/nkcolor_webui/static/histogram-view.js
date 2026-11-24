@@ -267,6 +267,22 @@
       this.probeTarget.replaceChildren();
       if (!probe) return;
       const document = this.probeTarget.ownerDocument;
+      // A probe with a line also marks its place across the plot, and a
+      // label shows its value (the Pre-calibration curve, 2026-11-23)
+      if (Array.isArray(probe.line) && probe.line.length === 4) {
+        const [x1, y1, x2, y2] = probe.line;
+        this.probeTarget.append(svgElement(document, 'line', {
+          x1, y1, x2, y2, stroke: probe.color, class: 'pixel-probe-line',
+        }));
+      }
+      if (probe.label) {
+        const label = svgElement(document, 'text', {
+          x: probe.label.x, y: probe.label.y, fill: probe.color, class: 'pixel-probe-label',
+          'text-anchor': probe.label.anchor || 'start',
+        });
+        label.textContent = probe.label.text;
+        this.probeTarget.append(label);
+      }
       const circle = svgElement(document, 'circle', {
         cx: probe.cx,
         cy: probe.cy,
