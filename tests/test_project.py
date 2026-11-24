@@ -785,9 +785,38 @@ def test_a_slow_raw_negative_logs_each_step(tmp_path, monkeypatch, caplog):
         assert cache.get()[:2] == b"\xff\xd8"
     line = next(r.getMessage() for r in caplog.records if "NKCOLOR_RAW_NEGATIVE" in r.getMessage())
     fields = json.loads(line.split(" ", 1)[1])
-    for name in ("total_ms", "key_ms", "saved_path_ms", "editor_source_ms", "read_ms", "resize_ms", "encode_ms"):
+    for name in ("total_ms", "key_ms", "saved_path_ms", "editor_shape_ms", "read_ms", "resize_ms", "encode_ms"):
         assert name in fields
-    assert fields["memmap"] == 1.0 and fields["channels"] == 3.0
+    assert fields["memmap"] == 1.0 and fields["kept"] == 0.0
+
+
+def test_the_raw_negative_uses_the_kept_scan_and_reads_no_file(tmp_path, monkeypatch):
+    """User report, 2026-11-23: "47 seconds is insane". When the frame's
+    full read kept the stored scan at the editor size, the Raw negative uses
+    it and does not open the scan file."""
+    import tifffile
+    from nkcolor_webui import app as app_module
+    path = tmp_path / "scan.tiff"
+    tifffile.imwrite(path, np.full((64, 96, 3), 1000, dtype=np.uint16))
+    kept = np.zeros((32, 48, 3), dtype=np.uint16)
+    kept[:, 24:] = 60000
+
+    class Editor:
+        sources = {"editor": np.full((32, 48, 3), 30000, dtype=np.uint16)}
+
+        def editor_shape(self):
+            return (32, 48, 3)
+
+        def raw_preview(self):
+            return kept
+
+    def no_read(*_args, **_kwargs):
+        raise AssertionError("the scan file was read")
+
+    monkeypatch.setattr(app_module.tifffile, "memmap", no_read)
+    monkeypatch.setattr(app_module.tifffile, "imread", no_read)
+    decoded = cv2.imdecode(np.frombuffer(RawPreviewCache(Editor(), path).get(), np.uint8), cv2.IMREAD_GRAYSCALE)
+    assert decoded[:, :20].mean() < 30 and decoded[:, 28:].mean() > 200
 
 
 def test_density_histogram_keeps_the_shared_folder_scale(tmp_path):

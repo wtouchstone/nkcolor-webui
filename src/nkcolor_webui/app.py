@@ -40,7 +40,7 @@ from nkcolor.nikon import (
     NikonFrameContext,
 )
 from nkcolor.nikon import ls5000_black
-from nkcolor.nikon.edit import full_base_metadata
+from nkcolor.nikon.edit import DISK_READS, full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
     supports_scanner_model,
@@ -1336,8 +1336,19 @@ class RawPreviewCache:
             stat = self.source_path.stat()
         except OSError:
             return None
-        height, width = self.editor.sources["editor"].shape[:2]
+        height, width = self._editor_shape()[:2]
         return self.cache_folder / f"raw-negative-{stat.st_size}-{stat.st_mtime_ns}-{width}x{height}.jpg"
+
+    def _editor_shape(self) -> Tuple[int, ...]:
+        """The editor source's shape, without reading its pixels."""
+        shape = getattr(self.editor, "editor_shape", None)
+        known = shape() if callable(shape) else None
+        if known is not None:
+            return tuple(known)
+        sources = self.editor.sources
+        if isinstance(sources, LazySources):
+            return tuple(sources.shape("editor"))
+        return tuple(np.asarray(sources["editor"]).shape)
 
     def get(self) -> bytes:
         started = time.perf_counter()
@@ -1382,30 +1393,46 @@ class RawPreviewCache:
     def _encode(self, steps: Optional[Dict[str, float]] = None) -> bytes:
         steps = {} if steps is None else steps
         mark = time.perf_counter()
-        source = self.editor.sources["editor"]
-        steps["editor_source_ms"] = (time.perf_counter() - mark) * 1000.0
-        if self.source_path is not None:
+        target_height, target_width = self._editor_shape()[:2]
+        steps["editor_shape_ms"] = (time.perf_counter() - mark) * 1000.0
+        kept = getattr(self.editor, "raw_preview", None)
+        kept = kept() if callable(kept) else None
+        if kept is not None:
+            # The frame's full read kept the stored scan at this size: no
+            # second read of the scan file
+            steps["kept"] = 1.0
+            source = kept
+        elif self.source_path is not None:
+            steps["kept"] = 0.0
             mark = time.perf_counter()
-            try:
-                raw = np.asarray(tifffile.memmap(self.source_path, mode="r"))
-                steps["memmap"] = 1.0
-            except (OSError, ValueError):
-                raw = np.asarray(tifffile.imread(self.source_path))
-                steps["memmap"] = 0.0
+            # One straight read into memory, with the other scan readers.
+            # The area reduction on the mapped file read its pages from many
+            # threads at once: 40-48 s on the Windows server (2026-11-23),
+            # where the full-detail read of the same file takes 3-6 s.
+            with DISK_READS:
+                try:
+                    mapped = tifffile.memmap(self.source_path, mode="r")
+                    raw = np.array(mapped[..., :3], order="C")
+                    del mapped
+                    steps["memmap"] = 1.0
+                except (OSError, ValueError):
+                    raw = np.asarray(tifffile.imread(self.source_path))[..., :3]
+                    steps["memmap"] = 0.0
             steps["read_ms"] = (time.perf_counter() - mark) * 1000.0
-            steps["channels"] = float(raw.shape[-1]) if raw.ndim == 3 else 1.0
-            raw = raw[..., :3]
             if raw.dtype != np.uint16:
                 maximum = np.iinfo(raw.dtype).max
                 raw = np.rint(
                     raw.astype(np.float64) * 65535.0 / maximum
                 ).astype(np.uint16)
-            target_height, target_width = source.shape[:2]
             mark = time.perf_counter()
             if raw.shape[:2] != (target_height, target_width):
                 raw = native_codecs.resize_area(raw, (target_width, target_height))
             steps["resize_ms"] = (time.perf_counter() - mark) * 1000.0
             source = raw
+        else:
+            mark = time.perf_counter()
+            source = self.editor.sources["editor"]
+            steps["editor_source_ms"] = (time.perf_counter() - mark) * 1000.0
         mark = time.perf_counter()
         shown = rgb16_to_rgb8(source)
         value = encode_jpeg(shown)
