@@ -1513,3 +1513,26 @@ def test_the_raw_negative_is_saved_and_read_back_without_the_scan(tmp_path, monk
     monkeypatch.setattr(app_module.tifffile, "memmap", lambda *a, **k: reads.append(1))
     again = app_module.RawPreviewCache(editor, scan, tmp_path / "meta").get()
     assert again == first and reads == []
+
+
+def test_project_density_bounds_grow_to_hold_the_shared_density_curves(tmp_path):
+    """User direction, 2026-11-23: curves that reach the top of the axis
+    before its end clip the clouds. The render range grows to the curves'
+    highest output."""
+    path = tmp_path / "negative.tiff"
+    _write_packed(path, (1.0, 0.55, 0.35))
+    state = State(None, str(tmp_path / "missing-nkscan"), tmp_path)
+    saved = state.shared_state_service.snapshot().to_mapping()["state"]
+    saved.setdefault("preferences", {}).setdefault("experimental", {})["precalibration"] = True
+    state.shared_state_service.replace(saved, author="test", sanitize=False)
+    measured = state.measured_density_bounds()
+    low, high = float(measured[0, 0]), float(measured[0, 1])
+    saved["edit"] = {**dict(saved.get("edit") or {}), "density_curves": {
+        "blue": [[low, low], [high, high + 0.4]]}}
+    state.shared_state_service.replace(saved, author="test", sanitize=False)
+
+    bounds = state.project_density_bounds()
+
+    assert np.allclose(bounds[:, 0], measured[:, 0])
+    assert np.allclose(bounds[:, 1], high + 0.4, atol=1e-5)
+    assert np.allclose(state.measured_density_bounds(), measured)

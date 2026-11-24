@@ -698,7 +698,8 @@ rollAnalysisFeature=new RollAnalysisFeature({
     onPickingChanged:enabled=>{precalibrationFeature.setGreyDropper(enabled)},
     onIdentifyChanged:enabled=>{precalibrationFeature.setIdentifyMode(enabled,globalThis.NkcolorRollAnalysisFeature.COPY.identifyHover)},
     // Neutralize sends its curves in density above film base too
-    applyCurves:(curves,densityCurves)=>{const bounds=currentDensityBounds();precalibrationFeature.applyDensityCurves(densityCurves&&Array.isArray(bounds)?DensityCurves.unitCurves(densityCurves,bounds):curves)},
+    // A result's curves may pass the old top of the range: its bounds come first (2026-11-23)
+    applyCurves:(curves,densityCurves,resultBounds)=>{if(densityCurves&&Array.isArray(resultBounds))precalibrationFeature.setDensityBounds(resultBounds);const bounds=currentDensityBounds();precalibrationFeature.applyDensityCurves(densityCurves&&Array.isArray(bounds)?DensityCurves.unitCurves(densityCurves,bounds):curves)},
     onSourcesChanged:sources=>precalibrationFeature.setDensitySources(sources),
     onFramesChanged:()=>{frameLists?.render({sections:['precalibration','edit'],force:true})},
     onError:error=>{setRenderStatus(error.message)},

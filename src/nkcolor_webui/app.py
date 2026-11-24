@@ -47,7 +47,7 @@ from nkcolor.nikon.pipeline import (
 )
 from nkcolor.packed_reader import PackedTiffReader
 from nkcolor.packed_tiff import is_packed_tiff, reduce_packed_tiff
-from nkcolor import test_chart
+from nkcolor import density_curves, test_chart
 from nkcolor import banding_frame
 from nkcolor.banding import CcdGeometry
 
@@ -3453,7 +3453,7 @@ class State:
                 )
             result = self.roll_analysis_service.neutralize(
                 frames,
-                self.project_density_bounds(),
+                self.measured_density_bounds(),
                 open_editor=self._converted_roll_editor,
                 precalibration=shared.get("pre_calibration", {}),
                 charts=measured,
@@ -3843,9 +3843,28 @@ class State:
         self._prepared_density_bounds()
 
     def project_density_bounds(self) -> np.ndarray:
-        """Return one per-channel density range for all negative images.
+        """Return one per-channel density range for all negative images: the
+        measured range, its top raised to the shared density curves' highest
+        output (user direction, 2026-11-23: a curve clipped at the top of its
+        axis flattened 014's clouds; ``density_curves.room_for_curves``).
 
         With pre-calibration off nothing is measured: the unused axis.
+        """
+        measured = self.measured_density_bounds()
+        if not self.precalibration_enabled():
+            return measured
+        state = self.shared_state_service.snapshot().state or {}
+        edit = state.get("edit") if isinstance(state, Mapping) else None
+        curves = edit.get("density_curves") if isinstance(edit, Mapping) else None
+        if not isinstance(curves, Mapping) or not curves:
+            return measured
+        return density_curves.room_for_curves(measured, curves).astype(np.float32)
+
+    def measured_density_bounds(self) -> np.ndarray:
+        """The density range the negative images' pixels span: the lowest
+        and highest measured point of any image, one range for all
+        channels. With pre-calibration off nothing is measured: the unused
+        axis.
         """
         if not self.precalibration_enabled():
             return np.asarray(NIKON_ONLY_DENSITY_BOUNDS, dtype=np.float32)

@@ -1253,6 +1253,14 @@
       return this._identifying;
     }
 
+    /** Take new density bounds before curves drawn over them arrive (a
+     * Neutralize result whose curves pass the old top, 2026-11-23). */
+    setDensityBounds(bounds) {
+      if (!Array.isArray(bounds) || bounds.length !== 3) return false;
+      this._densityBounds = bounds.map(pair => [Number(pair[0]), Number(pair[1])]);
+      return true;
+    }
+
     applyDensityCurves(curves = {}) {
       if (!this._densityEnabled || !curves || typeof curves !== 'object') return false;
       let changed = false;

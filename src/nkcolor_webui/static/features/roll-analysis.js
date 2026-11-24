@@ -105,9 +105,16 @@
       ? Object.fromEntries(CHANNELS.filter(name => Array.isArray(value.density_curves[name]))
         .map(name => [name, value.density_curves[name].map(point => point.map(Number))]))
       : null;
+    // The bounds the curves are drawn over: the measured range with room for
+    // the curves' output (2026-11-23)
+    const bounds = Array.isArray(value.bounds) && value.bounds.length === 3
+      && value.bounds.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite)
+        && pair[1] > pair[0])
+      ? value.bounds.map(pair => pair.map(Number)) : null;
     return {
       curves,
       densityCurves,
+      bounds,
       sources: normalizedSources(value.sources),
       frameCount: Math.max(0, Number(value.frame_count) || 0),
       source: String(value.source || ''),
@@ -369,7 +376,8 @@
       if (this._applyNext && !this._busy()) {
         this._applyNext = false;
         if (this.value.state !== 'failed' && this.value.result?.curves) {
-          this.services.applyCurves(this.value.result.curves, this.value.result.densityCurves);
+          this.services.applyCurves(this.value.result.curves, this.value.result.densityCurves,
+            this.value.result.bounds);
         }
       }
       const charts = [...this.value.testCharts.keys()].sort().join('\0');

@@ -574,14 +574,22 @@ class RollAnalysisService:
             master, templates, line_base, population=scale, chart=chart,
             light=light if chart is not None else None, picks=pick_densities or None,
         )
-        result["curves"] = roll_grey.neutralizing_curves(
+        unclipped = roll_grey.neutralizing_curves(
             points, bounds[:, 0], bounds[:, 1], goal=points["goal"],
             knots=points["greys"] if points.get("greys") is not None and np.size(points["greys"]) else None,
+            clip=False,
         )
-        # The saved form: density above film base, which no crop moves (2026-11-18)
-        result["density_curves"] = density_curves.density_curves(result["curves"], bounds)
-        result["sources"] = curve_sources(points, bounds)
-        result["bounds"] = bounds.tolist()
+        # The saved form: density above film base, which no crop moves
+        # (2026-11-18). Its outputs may pass the top of the measured range;
+        # the render range grows to hold them (user direction, 2026-11-23:
+        # a curve clipped at the top of its axis flattened 014's clouds).
+        result["density_curves"] = density_curves.density_curves(unclipped, bounds)
+        render_bounds = density_curves.room_for_curves(bounds, result["density_curves"])
+        result["curves"] = density_curves.unit_curves(result["density_curves"], render_bounds)
+        result["sources"] = curve_sources(points, render_bounds)
+        # The bounds the curves above are drawn over: the measured range
+        # with room for the curves' output
+        result["bounds"] = render_bounds.tolist()
         result["line_base"] = [float(v) for v in line_base]
         if chart is not None:
             result["chart"] = chart.to_mapping()

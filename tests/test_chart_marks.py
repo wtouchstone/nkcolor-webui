@@ -187,7 +187,11 @@ def test_patches_are_measured_saved_and_used_for_the_grey_scale(service, tmp_pat
     light = process_correction.chart_light_change("flash", "daylight")
     result = RollAnalysisService.neutralize([], bounds, open_editor=None, charts=measured, light=light)
     # The chart greys go into the density curves: one curve per channel
-    assert result["chart"]["patches"] == 6 and result["curves"]["green"] == [[0.0, 0.0], [1.0, 1.0]]
+    # Green stays straight; the range's top may grow to hold the red and
+    # blue curves' output (2026-11-23)
+    assert result["chart"]["patches"] == 6
+    assert all(abs(x - y) < 1e-9 for x, y in result["curves"]["green"])
+    assert result["bounds"][0][1] >= 2.0
     assert result["curves"]["red"] != [[0.0, 0.0], [1.0, 1.0]]
     # The charts decide one stretch of each curve; the rest is extended
     for name in ("red", "green", "blue"):
@@ -590,6 +594,7 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
 
     monkeypatch.setattr(state, "_converted_roll_editor", _converted_roll_editor, raising=False)
     state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
+    state.measured_density_bounds = state.project_density_bounds
     monkeypatch.setattr(state, "_rebuild_derived_pixels", lambda generation: calls.append("rebuild"), raising=False)
     return state, calls
 
@@ -652,6 +657,7 @@ def test_charts_alone_need_no_analysis_and_meet_the_film_base(tmp_path, monkeypa
 def test_roll_frames_alone_analyze_first_then_fit_the_curves(tmp_path, monkeypatch):
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
     state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
+    state.measured_density_bounds = state.project_density_bounds
     seen = []
 
     def neutralize(frames, bounds, **kw):
@@ -701,6 +707,7 @@ def test_every_analysis_run_measures_the_film_base_first(tmp_path, monkeypatch, 
     step of an analysis run, and never on open."""
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
     state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)
+    state.measured_density_bounds = state.project_density_bounds
     monkeypatch.setattr(state.roll_analysis_service, "neutralize",
                         lambda frames, bounds, **kw: calls.append("neutralize") or {"curves": {}})
     measured = _unmeasured(state, calls)

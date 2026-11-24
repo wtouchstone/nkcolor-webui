@@ -275,8 +275,14 @@ def test_the_amsterdam_daylight_curves_add_less_blue_to_the_shadows(tmp_path):
     expected = roll_grey.neutralizing_curves(
         scale, low, high,
         target=lambda g: grey_line.line_above_base(master, templates, daylight["line_base"], g),
+        clip=False,
     )
-    assert daylight["curves"] == expected
+    # Saved in density, with outputs past the measured top kept (2026-11-23)
+    from nkcolor import density_curves as dc
+    saved = dc.density_curves(expected, np.asarray(bounds))
+    for name in ("red", "green", "blue"):
+        assert np.allclose(daylight["density_curves"][name], saved[name], atol=1e-6)
+    assert daylight["bounds"] == dc.room_for_curves(np.asarray(bounds), saved).tolist()
     assert daylight["curves"] != roll_grey.neutralizing_curves(scale, low, high)
     # A smaller blue density on the grey scale means more blue is added.
     assert blue_offset(daylight) - blue_offset(every) > 0.05
