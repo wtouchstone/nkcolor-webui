@@ -369,6 +369,7 @@
         ),
         commitBatchEdits: optionalFunction(services.commitBatchEdits, 'commitBatchEdits'),
         onMatrixDrag: optionalFunction(services.onMatrixDrag, 'onMatrixDrag'),
+        onDensityDrag: optionalFunction(services.onDensityDrag, 'onDensityDrag'),
         requestPresetList: presetEnabled
           ? requireFunction(services.requestPresetList, 'requestPresetList')
           : optionalFunction(services.requestPresetList, 'requestPresetList'),
@@ -537,6 +538,8 @@
           },
           draw: () => this.drawDensity(),
           commit: detail => this._commitDensity(detail),
+          // A shared state from the server waits until the drag ends
+          dragging: value => this.services.onDensityDrag(value),
         });
         densityElements.add.onclick = () => this._densityCurveTool.addAtLargestGap();
         densityElements.undo.onclick = () => this._undoDensity();
@@ -949,7 +952,12 @@
     drawDensity() {
       if (!this._densityEnabled || this.disposed || !this._isEnabled()) return false;
       const channel = this._densityChannel();
-      const points = this.services.readDensityCurve(channel, this.model) || identityCurve();
+      // During a drag, the dragged points: the saved curve is read as a copy
+      // and changes only when the drag ends (user report, 2026-11-23: the
+      // point did not follow the pointer until the images had rendered)
+      const live = this._densityCurveTool?.liveSelection();
+      const points = (live?.key === channel ? live.points : null)
+        || this.services.readDensityCurve(channel, this.model) || identityCurve();
       const histograms = this.services.readDensityHistograms(this.model);
       if (histograms?.bounds) this.services.writeDensityBounds(histograms.bounds, this.model);
       this._densityElements.line.setAttribute(
@@ -1060,6 +1068,8 @@
       this._rememberDensity(selection.key, before);
       this.services.writeDensityCurve(selection.key, points, this.model);
       this.services.markDensityCustom(this.model);
+      // The curve shows its new points now; the images follow when they render
+      this.drawDensity();
       if (!this._densityCurvesEqual(before, points)) this.services.rebuild(this.model);
     }
 

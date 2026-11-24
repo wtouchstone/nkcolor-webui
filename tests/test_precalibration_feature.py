@@ -1319,6 +1319,56 @@ def test_density_edit_delete_undo_reset_and_channel_histories_are_separate(brows
     assert result["cappedHistory"] == 100
 
 
+def test_density_point_follows_the_pointer_when_the_curve_is_read_as_a_copy(browser):
+    """User report, 2026-11-23: the pre-calibration curve point did not
+    follow the mouse; it moved only after the images rendered. The app reads
+    the density curves as a copy (density_curves, 2026-11-18), so the drag
+    must draw its own points. Nothing is saved or rebuilt mid-drag, and a
+    shared state from the server waits until the drag ends."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const guard=[];
+          const made=makeDensityFeatureFixture({services:{
+            readDensityCurve:name=>JSON.parse(JSON.stringify(state.curves[name])),
+            onDensityDrag:value=>guard.push(value)}});
+          const {controller,calls,elements}=made;
+          var state=made.state;
+          controller.drawDensity();
+          const at=(x,y)=>({clientX:18+x*268,clientY:18+(1-y)*184});
+          const dot=()=>{const node=elements.handles.querySelector('.curve-handle-dot:nth-of-type(4)')
+            ||elements.handles.querySelectorAll('.curve-handle-dot')[1];
+            return [+(+node.getAttribute('cx')).toFixed(3),+(+node.getAttribute('cy')).toFixed(3)]};
+          elements.plot.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:7,...at(.5,.5)}));
+          const afterPress={dot:dot(),writes:calls.writes.length,rebuild:calls.rebuild};
+          elements.plot.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,button:0,pointerId:7,...at(.5,.8)}));
+          const afterMove={dot:dot(),line:elements.line.getAttribute('d'),writes:calls.writes.length,
+            rebuild:calls.rebuild,guard:[...guard]};
+          // Another redraw mid-drag (a histogram or probe) keeps the dragged point
+          controller.setDensityProbe([.4,.4,.4]);
+          const afterRedraw=dot();
+          elements.plot.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,pointerId:7,...at(.5,.8)}));
+          const afterRelease={dot:dot(),points:state.curves.red,writes:calls.writes.length,
+            rebuild:calls.rebuild,guard:[...guard]};
+          controller.dispose();elements.panel.remove();
+          return{afterPress,afterMove,afterRedraw,afterRelease};
+        })()
+        """
+    )
+    pressed, moved = result["afterPress"], result["afterMove"]
+    assert pressed["writes"] == 0 and pressed["rebuild"] == 0
+    assert moved["dot"][0] == pressed["dot"][0]
+    assert moved["dot"][1] < pressed["dot"][1] - 40
+    assert moved["writes"] == 0 and moved["rebuild"] == 0
+    assert moved["guard"] == [True]
+    assert result["afterRedraw"] == moved["dot"]
+    released = result["afterRelease"]
+    assert released["dot"] == moved["dot"]
+    assert released["points"] == [[0, 0], [0.5, 0.8], [1, 1]]
+    assert released["writes"] == 1 and released["rebuild"] == 1
+    assert released["guard"] == [True, False]
+
+
 def test_supplied_curves_replace_the_density_curves_as_one_undoable_edit(browser):
     """2026-10-29: Auto neutralize supplies the pre-calibration curve points."""
     result = browser.evaluate(

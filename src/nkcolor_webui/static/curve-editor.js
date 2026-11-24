@@ -308,8 +308,16 @@
       );
     }
 
+    // The curve a drag is changing, or null. A feature that reads its curve
+    // as a copy (the pre-calibration density curves, 2026-11-18) draws this
+    // during a drag, so the point follows the pointer before anything is
+    // saved (user report, 2026-11-23).
+    liveSelection() {
+      return this.drag?.selection || null;
+    }
+
     changed() {
-      const selection = this.selection();
+      const selection = this.liveSelection() || this.selection();
       this.options.draw(selection);
       this.options.histogram?.(selection);
       this.options.probe?.(selection);
@@ -330,6 +338,7 @@
         // A control that is not a curve point, such as Nikon's grey
         // triangle. It changes its own value and adds no point.
         this.drag = {pointerId: event.pointerId, selection, points, handle: special.handle};
+        this.options.dragging?.(true);
         this.activeIndex = null;
         try { this.plot.setPointerCapture(event.pointerId); } catch {}
         event.preventDefault();
@@ -386,6 +395,7 @@
         added,
       };
       this.activeIndex = index;
+      this.options.dragging?.(true);
       if (added) this.changed();
       try { this.plot.setPointerCapture(event.pointerId); } catch {}
       event.preventDefault();
@@ -470,6 +480,7 @@
       const drag = this.drag;
       if (!drag || event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
       this.drag = null;
+      this.options.dragging?.(false);
       if (drag.handle) {
         drag.handle.finish?.();
         try {
