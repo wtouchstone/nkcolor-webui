@@ -39,7 +39,7 @@ from nkcolor.nikon import (
     NikonEditSession,
     NikonFrameContext,
 )
-from nkcolor.nikon import grey_line, ls5000_black
+from nkcolor.nikon import ls5000_black
 from nkcolor.nikon.edit import full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
@@ -159,6 +159,7 @@ from .scanner import DirectNkscan, NkscanCli, frame_table_base_density, log_runn
 from .services.editor_service import EditorService, context_key
 from .services.banding_record_service import BandingRecordService
 from .services.chart_mark_service import ChartMarkService
+from .services.grey_pick_service import GreyPickService
 from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
 from .services.export_service import ExportService, write_export_image
@@ -700,8 +701,6 @@ def recovery_raw_bounds(data: Dict[str, object], detected_raw, full_raw_shape):
 #: A Pre-calibration point reads the median of a square of 2 r + 1 editor
 #: pixels; one pixel carries grain (grey dropper, 2026-11-23).
 PRECAL_POINT_RADIUS = 2
-#: Samples of Nikon's grey line the grey dropper gets.
-PRECAL_GREY_SAMPLES = 129
 
 
 def displayed_point_to_raw(point, data: Dict[str, object], detected_raw, full_raw_shape):
@@ -1959,6 +1958,8 @@ class State:
         self.roll_negative_service = RollNegativeService()
         self.roll_analysis_service = RollAnalysisService()
         self.chart_mark_service = ChartMarkService()
+        # The user's picked greys, a Neutralize input (2026-11-23)
+        self.grey_pick_service = GreyPickService()
         # The test chart window's one open frame: (path, size, mtime), session
         self._test_chart_session = None
         self._test_chart_lock = threading.Lock()
@@ -2967,6 +2968,7 @@ class State:
                 project.sidecar, analyzed=self.roll_analysis_service.has_record()
             )
             self.chart_mark_service.bind(project.sidecar)
+            self.grey_pick_service.bind(project.sidecar)
             self.persisted_image_signatures.clear()
             self.thumbnail_service.clear()
             self.scan_service.clear_associations()
@@ -3254,7 +3256,37 @@ class State:
         ]
         # An excluded chart frame's greys do not count toward Neutralize
         status["chart_greys"] = self.chart_mark_service.grey_count(self.roll_analysis_service.without_excluded(paths))
+        # Picks on an excluded frame do not count either (2026-11-23)
+        status["grey_picks"] = self.grey_pick_service.count(self.roll_analysis_service.without_excluded(paths))
         return status
+
+    def add_grey_pick(self, capture_id: str, point) -> Dict[str, object]:
+        """Mark one spot of a Pre-calibration card as grey (user direction,
+        2026-11-23). ``point`` is on the card, which shows the frame's saved
+        crop and turns; the spot is saved on the uncropped scan with its scan
+        codes (the median of a small square, before any conversion), so a
+        later crop or light change does not lose it."""
+        self.require_precalibration()
+        path = self._roll_analysis_capture_path(capture_id)
+        context = self._prepare_capture_context(str(capture_id))
+        editor, autocrop = context["editor"], context["autocrop"]
+        geometry = {**self._saved_geometry(str(capture_id)), "debug_crop": False}
+        raw_x, raw_y = displayed_point_to_raw(point, geometry, autocrop.bounds, editor.full_source_shape)
+        source = editor.sources["editor"]
+        height, width = source.shape[:2]
+        row = min(height - 1, max(0, int(raw_y * height)))
+        column = min(width - 1, max(0, int(raw_x * width)))
+        size = PRECAL_POINT_RADIUS
+        patch = source[max(0, row - size):row + size + 1, max(0, column - size):column + size + 1]
+        codes = np.median(patch.reshape(-1, patch.shape[-1])[:, :3].astype(np.float64), axis=0)
+        self.grey_pick_service.add(path, (raw_x, raw_y), codes)
+        return self.roll_analysis_status()
+
+    def clear_grey_picks(self) -> Dict[str, object]:
+        """Remove every picked grey of the roll."""
+        self.require_precalibration()
+        self.grey_pick_service.clear_picks()
+        return self.roll_analysis_status()
 
     def _roll_analysis_editor(self, path: Path):
         # No preview size is built until a step reads one (2026-11-03). No
@@ -3368,7 +3400,7 @@ class State:
 
     def queue_roll_neutralize(
         self, daylight: bool = True, tungsten: bool = False, charts: bool = True,
-        flash: bool = False, overcast: bool = False,
+        flash: bool = False, overcast: bool = False, greys: bool = False,
     ) -> Dict[str, object]:
         """Auto neutralize from the inputs the user checks (user direction,
         2026-11-03: "everything auto neutralization in one spot ... check
@@ -3390,11 +3422,13 @@ class State:
         eligible = self._roll_analysis_paths()
         checked = (("daylight", daylight), ("tungsten", tungsten), ("flash", flash), ("overcast", overcast))
         lights = [light for light, on in checked if on]
-        if not lights and not charts:
+        if not lights and not charts and not greys:
             raise ValueError("select what to neutralize from")
         chart_frames = self.roll_analysis_service.without_excluded(eligible)
         if charts and self.chart_mark_service.grey_count(chart_frames) < 2:
             raise ValueError("mark at least two grey patches")
+        if greys and not self.grey_pick_service.count(chart_frames):
+            raise ValueError("pick at least one grey")
         collect = bool(lights) and not self.roll_analysis_service.status(eligible)["analyzed"]
         chart_marks = self.chart_mark_service.status(chart_frames) if charts else []
 
@@ -3410,19 +3444,29 @@ class State:
                     self.roll_analysis_service.without_excluded(eligible),
                     open_editor=self._converted_roll_editor,
                 )
+            picked = None
+            if greys:
+                # Each frame's own light and film process correction (2026-11-23)
+                picked = self.grey_pick_service.densities(
+                    self.roll_analysis_service.without_excluded(eligible),
+                    open_editor=self._converted_roll_editor,
+                )
             result = self.roll_analysis_service.neutralize(
                 frames,
                 self.project_density_bounds(),
                 open_editor=self._converted_roll_editor,
                 precalibration=shared.get("pre_calibration", {}),
                 charts=measured,
+                picks=picked,
             )
-            result["inputs"] = {**{light: bool(on) for light, on in checked}, "charts": bool(charts)}
+            result["inputs"] = {**{light: bool(on) for light, on in checked}, "charts": bool(charts),
+                                "greys": bool(greys)}
             result["frame_count"] = len(frames) + sum(
                 any(p["kind"] == "grey" for p in c["patches"]) for c in chart_marks
             )
             result["source"] = " and ".join(
-                name for name, used in (("test charts", charts), ("roll frames", bool(lights))) if used
+                name for name, used in (("test charts", charts), ("picked greys", bool(greys)),
+                                        ("roll frames", bool(lights))) if used
             )
             with self.capture_lock:
                 if generation != self.project_generation:
@@ -3971,17 +4015,13 @@ class State:
     def precalibration_point(self, payload: Dict[str, object]) -> Dict[str, object]:
         """One point of a Pre-calibration card (user request, 2026-11-23:
         "hover a spot in the clouds, see where those clouds are on the curves
-        tool"; "add a grey dropper"; "make sure the droppers are temp
-        adjusted").
+        tool"; "make sure the droppers are temp adjusted").
 
         The point is read in the frame's own editor, which carries the
         frame's roll conversion: its light and film process correction, as
         Neutralize reads its frames. ``point`` is on the card, which shows
         the frame's saved crop and turns. The density is the median of a
-        small square (``PRECAL_POINT_RADIUS``). With ``grey``, the answer
-        also gives Nikon's grey line on the curves' axes: the outputs a grey
-        needs (``nkcolor.nikon.grey_line.line_above_base``, from the roll's
-        film base on Nikon's curves, as Neutralize aims its greys).
+        small square (``PRECAL_POINT_RADIUS``).
         """
         capture_id = str(payload["capture_id"])
         bounds = np.asarray(payload["density_bounds"], dtype=np.float64).reshape(3, 2)
@@ -3991,32 +4031,9 @@ class State:
         raw_x, raw_y = displayed_point_to_raw(
             payload["point"], geometry, autocrop.bounds, editor.full_source_shape
         )
-        result: Dict[str, object] = {
+        return {
             "capture_id": capture_id,
             "density": editor.density_at(raw_x, raw_y, bounds, radius=PRECAL_POINT_RADIUS),
-        }
-        if payload.get("grey"):
-            result["grey"] = self._precalibration_grey_line(editor, bounds)
-        return result
-
-    def _precalibration_grey_line(self, editor, bounds: np.ndarray) -> Dict[str, list]:
-        """Nikon's grey line on the curves' axes: for each green output from
-        0 to 1, the red and blue outputs. The line starts at the roll's film
-        base from the last Neutralize, else at this frame's."""
-        assets = getattr(getattr(editor, "precalibration_builder", None), "assets", None)
-        if assets is None:
-            raise ValueError("this image has no Nikon frame setup for the grey dropper")
-        line_base = self.roll_analysis_service.saved_line_base()
-        if line_base is None:
-            line_base = editor.converted_builder_base()
-        span = np.maximum(bounds[:, 1] - bounds[:, 0], 1e-9)
-        green_out = np.linspace(0.0, 1.0, PRECAL_GREY_SAMPLES)
-        green = np.maximum(bounds[1, 0] + green_out * span[1], 0.0)
-        goal = grey_line.line_above_base(assets.master, assets.templates, line_base, green)
-        return {
-            "green": green_out.tolist(),
-            "red": ((goal[0] - bounds[0, 0]) / span[0]).tolist(),
-            "blue": ((goal[2] - bounds[2, 0]) / span[2]).tolist(),
         }
 
     def scanner_strip_thumbnail(self) -> Optional[bytes]:

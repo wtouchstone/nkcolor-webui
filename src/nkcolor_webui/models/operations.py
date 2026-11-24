@@ -33,7 +33,7 @@ from ..presets import SCAN_SETTING_KEYS as SCAN_PRESET_SETTING_KEYS  # noqa: E40
 #: from Neutralize.
 FRAME_LIGHTS = ("daylight", "tungsten", "flash", "overcast", "exclude")
 #: The lights Neutralize can take frames from.
-NEUTRALIZE_INPUTS = ("daylight", "tungsten", "flash", "overcast", "charts")
+NEUTRALIZE_INPUTS = ("daylight", "tungsten", "flash", "overcast", "charts", "greys")
 
 
 @dataclass(frozen=True)
@@ -85,6 +85,31 @@ class RollFrameLightRequest:
 
 
 @dataclass(frozen=True)
+class GreyPickRequest:
+    """One spot of a Pre-calibration card the user marks as grey (user
+    direction, 2026-11-23): 0 to 1 of the card's picture."""
+
+    capture_id: str
+    point: Tuple[float, float]
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "GreyPickRequest":
+        data = require_mapping(value, "picked grey request")
+        if "capture_id" not in data or "point" not in data:
+            raise ValueError("picked grey request needs capture_id and point")
+        point = data["point"]
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise ValueError("picked grey point must contain x and y")
+        x, y = (finite_float(item, "picked grey point") for item in point)
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            raise ValueError("picked grey point must be inside the image")
+        return cls(capture_id=text(data["capture_id"], "picked grey capture id"), point=(x, y))
+
+    def to_mapping(self) -> dict:
+        return {"capture_id": self.capture_id, "point": list(self.point)}
+
+
+@dataclass(frozen=True)
 class BandingCorrectionRequest:
     """Switch per-frame banding correction for one image (Edit tab, 2026-11-03)."""
 
@@ -128,13 +153,14 @@ class BandingCorrectionResponse:
 class NeutralizeRequest:
     """What goes into Auto neutralize (user direction, 2026-11-03): the roll's
     frames by light (daylight, tungsten, flash, overcast; 2026-11-18), and
-    its test chart greys."""
+    its test chart greys, and the user's picked greys (2026-11-23)."""
 
     daylight: bool = True
     tungsten: bool = False
     charts: bool = True
     flash: bool = False
     overcast: bool = False
+    greys: bool = False
 
     @classmethod
     def from_mapping(cls, value: object) -> "NeutralizeRequest":

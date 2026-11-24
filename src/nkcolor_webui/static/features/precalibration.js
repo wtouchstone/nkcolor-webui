@@ -17,8 +17,12 @@
   // potential issue is"): test chart greys, the roll's frames, or nothing
   // (the curve is extended there).
   // The key under the curve names each colour (user request, 2026-11-18).
+  // Picked greys (user direction, 2026-11-23: "make roll frames orange on
+  // the pre-cal backdrop and roll picked greys yellow"); the label waits for
+  // the user's approval.
   const DENSITY_SOURCE_LABELS = Object.freeze({
     charts: 'Test chart greys',
+    greys: 'Picked greys',
     roll: 'Roll frames',
     none: 'No data (extended)',
   });
@@ -122,54 +126,6 @@
 
   //: How long the pointer rests on a card before its pixel is read.
   const CARD_PROBE_REST_MS = 120;
-  //: A dropped point replaces curve points closer than this on the input axis.
-  const GREY_DROP_MERGE = 0.02;
-
-  function interpolate(x, xs, ys) {
-    if (x <= xs[0]) return ys[0];
-    const last = xs.length - 1;
-    if (x >= xs[last]) return ys[last];
-    let index = 1;
-    while (xs[index] < x) index += 1;
-    const t = (x - xs[index - 1]) / Math.max(xs[index] - xs[index - 1], 1e-12);
-    return ys[index - 1] + t * (ys[index] - ys[index - 1]);
-  }
-
-  // One point added to a rising curve: points near it on the input axis go,
-  // and points that would make the curve fall are removed (an end point
-  // moves instead), so the curve keeps rising through the new point.
-  function curveWithPoint(points, point) {
-    const [x, y] = point;
-    const first = points[0], last = points[points.length - 1];
-    if (!(x > first[0] + 0.005 && x < last[0] - 0.005)) return null;
-    const inner = points.slice(1, -1).filter(item => Math.abs(item[0] - x) >= GREY_DROP_MERGE
-      && (item[0] < x ? item[1] <= y : item[1] >= y));
-    return [
-      [first[0], Math.min(first[1], y)],
-      ...inner.filter(item => item[0] < x),
-      [x, y],
-      ...inner.filter(item => item[0] > x),
-      [last[0], Math.max(last[1], y)],
-    ].map(item => [Math.round(item[0] * 1e6) / 1e6, Math.round(item[1] * 1e6) / 1e6]);
-  }
-
-  // The red and blue curves that send one spot to Nikon's grey line.
-  // ``density`` is the spot on the curves' input axis (R, G, B); ``grey``
-  // gives, for each green output, the red and blue outputs of a grey.
-  function greyDropperCurves(density, grey, readCurve, evaluateCurve) {
-    const values = density.map(Number);
-    if (!values.every(Number.isFinite) || values.some(value => value <= 0 || value >= 1)) return null;
-    const greenOut = clamp01(evaluateCurve(readCurve('green'), values[1]));
-    const result = {};
-    for (const [index, name] of [[0, 'red'], [2, 'blue']]) {
-      const target = clamp01(interpolate(greenOut, grey.green, grey[name]));
-      const next = curveWithPoint(readCurve(name), [values[index], target]);
-      if (!next) return null;
-      result[name] = next;
-    }
-    return result;
-  }
-
   function curvePointRadius(plot, pixels) {
     const box = plot.getBoundingClientRect();
     const view = plot.viewBox.baseVal;
@@ -239,8 +195,6 @@
         // Optional: the background that shows each curve stretch's source, and its key
         densityElements.sources = elements.densitySources || null;
         densityElements.sourceKey = elements.densitySourceKey || null;
-        // Optional: the grey dropper button (user request, 2026-11-23)
-        densityElements.dropper = elements.densityDropper || null;
         for (const name of [
           'CurveEditor',
           'evaluateCurve',
@@ -426,6 +380,11 @@
         // and film process correction: {capture_id, point, density_bounds,
         // grey} -> {density, grey} (user request, 2026-11-23)
         requestPrecalPoint: optionalFunction(services.requestPrecalPoint, 'requestPrecalPoint', null),
+        // With the grey dropper on, a card click marks that spot grey: the
+        // roll keeps it as a Neutralize input (user direction, 2026-11-23)
+        pickGrey: optionalFunction(services.pickGrey, 'pickGrey', null),
+        // Escape turns the dropper off where its switch lives
+        onDropperEscape: optionalFunction(services.onDropperEscape, 'onDropperEscape', () => this.setGreyDropper(false)),
         requestPresetList: presetEnabled
           ? requireFunction(services.requestPresetList, 'requestPresetList')
           : optionalFunction(services.requestPresetList, 'requestPresetList'),
@@ -548,7 +507,8 @@
           if (name === 'activate' && item.sourceItem) {
             if (this._identifying && this.services.identifyFrame(item.captureItem)) return;
             if (this._greyDropper && event) {
-              this.dropGrey(event);
+              const spot = this._cardPoint(event);
+              if (spot) this.services.pickGrey(spot.captureId, spot.point);
               return;
             }
             this.services.selectItem(item.sourceItem, false);
@@ -575,7 +535,7 @@
       this._cardMove = event => this._hoverCard(event);
       this._cardLeave = () => this._clearCardProbe();
       this._dropperKey = event => {
-        if (event.key === 'Escape' && this._greyDropper) this.setGreyDropper(false);
+        if (event.key === 'Escape' && this._greyDropper) this.services.onDropperEscape();
       };
       if (densityEnabled && this.services.requestPrecalPoint) {
         this.grid.addEventListener('pointermove', this._cardMove);
@@ -620,10 +580,6 @@
           dragging: value => this.services.onDensityDrag(value),
         });
         densityElements.add.onclick = () => this._densityCurveTool.addAtLargestGap();
-        if (densityElements.dropper) {
-          densityElements.dropper.setAttribute('aria-pressed', 'false');
-          densityElements.dropper.onclick = () => this.setGreyDropper(!this._greyDropper);
-        }
         densityElements.undo.onclick = () => this._undoDensity();
         densityElements.reset.onclick = () => this._resetDensity();
         densityElements.channel.onchange = () => this.drawDensity();
@@ -1204,15 +1160,14 @@
     // Replace the density curves of the channels in ``curves`` (red, green,
     // blue point lists) as one edit. Each channel can be undone on its own.
     // The roll grey-scale analysis supplies these (2026-10-29).
-    /** The grey dropper (user request, 2026-11-23: "add a grey dropper to
-     * the tool. if there are lots of overcast frames, easy to just override
-     * what the algo puts out"). While it is on, a click on a card makes that
-     * spot grey: it adds a red and a blue point to the density curves, so the
-     * spot leaves on Nikon's grey line, as Neutralize aims its greys. */
+    /** The grey dropper (user request, 2026-11-23: "add a grey dropper";
+     * "treat grey points as an input to neutralization"). While it is on, a
+     * click on a card marks that spot grey (``pickGrey``); the roll keeps
+     * the pick for the next Neutralize. The switch lives with "Identify test
+     * charts". */
     setGreyDropper(enabled) {
-      this._greyDropper = Boolean(enabled) && Boolean(this.services.requestPrecalPoint);
+      this._greyDropper = Boolean(enabled) && Boolean(this.services.pickGrey);
       this.grid.classList.toggle('grey-dropper', this._greyDropper);
-      this._densityElements?.dropper?.setAttribute('aria-pressed', this._greyDropper ? 'true' : 'false');
       return this._greyDropper;
     }
 
@@ -1285,28 +1240,6 @@
         this._cardProbeShown = false;
         this.setDensityProbe(null);
       }
-    }
-
-    /** Make the clicked spot of a card grey. Returns the new red and blue
-     * curves, or null when nothing changed. */
-    async dropGrey(event) {
-      const spot = this._cardPoint(event);
-      const bounds = this._densityBounds;
-      if (!spot || !bounds || !this.services.requestPrecalPoint) return null;
-      const result = await this.services.requestPrecalPoint({
-        capture_id: spot.captureId, point: spot.point, density_bounds: bounds, grey: true,
-      });
-      if (this.disposed || !Array.isArray(result?.density) || !result.grey) return null;
-      const curves = greyDropperCurves(
-        result.density,
-        result.grey,
-        name => this.services.readDensityCurve(name, this.model) || identityCurve(),
-        this._evaluateCurve,
-      );
-      if (!curves) return null;
-      this._cardProbeShown = true;
-      this.setDensityProbe(result.density);
-      return this.applyDensityCurves(curves) ? curves : null;
     }
 
     /**
@@ -1980,7 +1913,6 @@
         this._densityElements.reset.onclick = null;
         this._densityElements.channel.onchange = null;
         this._densityElements.popout.onclick = null;
-        if (this._densityElements.dropper) this._densityElements.dropper.onclick = null;
         this.grid.removeEventListener('pointermove', this._cardMove);
         this.grid.removeEventListener('pointerleave', this._cardLeave);
         this.grid.ownerDocument?.removeEventListener('keydown', this._dropperKey);
@@ -2023,5 +1955,5 @@
     }
   }
 
-  root.NkcolorPrecalibrationFeature = Object.freeze({PrecalibrationFeature, greyDropperCurves});
+  root.NkcolorPrecalibrationFeature = Object.freeze({PrecalibrationFeature});
 })(typeof globalThis === 'undefined' ? this : globalThis);

@@ -23,7 +23,7 @@
   const LIGHTS = ['daylight', 'tungsten', 'flash', 'overcast', 'exclude'];
   const FRAME_INPUTS = Object.freeze(['daylight', 'tungsten', 'flash', 'overcast']);
   const CHANNELS = Object.freeze(['red', 'green', 'blue']);
-  const SOURCES = Object.freeze(['charts', 'roll']);
+  const SOURCES = Object.freeze(['charts', 'greys', 'roll']);
   const COPY = Object.freeze({
     identify: 'Identify test charts',
     identifyHover: 'Identify test chart',
@@ -42,8 +42,15 @@
     chooseInput: 'Check at least one input.',
     noFrames: light => `No ${light} frames on this roll.`,
     chartNeedsGreys: 'Mark at least 2 grey patches.',
+    // Picked greys (user direction, 2026-11-23); wording waits for approval
+    greys: 'Picked greys',
+    greysNeedPicks: 'Pick a grey with the grey dropper first.',
+    dropper: 'Grey dropper',
+    clearGreys: 'Clear picked greys',
   });
-  const INPUTS = Object.freeze([...FRAME_INPUTS, 'charts']);
+  // "greys" is optional: a page without its check box has the others only
+  const INPUTS = Object.freeze([...FRAME_INPUTS, 'charts', 'greys']);
+  const OPTIONAL_INPUTS = Object.freeze(['greys']);
   const INPUT_STORAGE_KEY = 'nkcolor-neutralize-inputs';
   // The light hover text is the light's name only (user direction, 2026-11-18)
   const LIGHT_NAMES = Object.freeze({
@@ -136,6 +143,7 @@
       analyzed: Boolean(value.analyzed),
       testCharts,
       chartGreys: Math.max(0, Number(value.chart_greys) || 0),
+      greyPicks: Math.max(0, Number(value.grey_picks) || 0),
       frames,
       result: normalizedResult(value.result),
       message: String(value.message || ''),
@@ -183,11 +191,18 @@
       this.statusElement = requireElement(elements.status, 'status');
       // The inputs: a check box, its label, and its wrapper for hover text each.
       const inputs = elements.inputs || {};
-      this.inputs = Object.fromEntries(INPUTS.map(name => {
+      this.inputNames = INPUTS.filter(name => !OPTIONAL_INPUTS.includes(name) || inputs[name]?.box);
+      this.inputs = Object.fromEntries(this.inputNames.map(name => {
         const value = inputs[name] || {};
         const box = requireElement(value.box, `${name} check box`);
         return [name, {box, label: value.label || null, host: value.host || box}];
       }));
+      // Optional: the grey dropper switch and the button that clears the
+      // picks (user direction, 2026-11-23: "move it up into the top area
+      // near test charts")
+      this.dropperButton = elements.dropper || null;
+      this.clearGreysButton = elements.clearGreys || null;
+      this.picking = false;
       this.services = Object.freeze({
         requestStatus: requireFunction(services.requestStatus, 'requestStatus'),
         requestNeutralize: requireFunction(services.requestNeutralize, 'requestNeutralize'),
@@ -199,6 +214,9 @@
         onFrameConversionChanged: typeof services.onFrameConversionChanged === 'function'
           ? services.onFrameConversionChanged : null,
         onIdentifyChanged: typeof services.onIdentifyChanged === 'function' ? services.onIdentifyChanged : noAction,
+        onPickingChanged: typeof services.onPickingChanged === 'function' ? services.onPickingChanged : noAction,
+        requestGreyPick: typeof services.requestGreyPick === 'function' ? services.requestGreyPick : null,
+        requestClearGreys: typeof services.requestClearGreys === 'function' ? services.requestClearGreys : null,
         applyCurves: requireFunction(services.applyCurves, 'applyCurves'),
         // Which stretch of each density curve each input decides, or null
         onSourcesChanged: typeof services.onSourcesChanged === 'function' ? services.onSourcesChanged : noAction,
@@ -219,10 +237,14 @@
       this._applyNext = false;
       this._readInputs();
       this._inputChange = () => this._writeInputs();
-      for (const name of INPUTS) this.inputs[name].box.addEventListener('change', this._inputChange);
+      for (const name of this.inputNames) this.inputs[name].box.addEventListener('change', this._inputChange);
       this._neutralizeClick = () => this.neutralize();
       this._identifyClick = () => this.setIdentifying(!this.identifying);
       this.identifyButton?.addEventListener('click', this._identifyClick);
+      this._dropperClick = () => this.setPicking(!this.picking);
+      this._clearGreysClick = () => this.clearGreyPicks();
+      this.dropperButton?.addEventListener('click', this._dropperClick);
+      this.clearGreysButton?.addEventListener('click', this._clearGreysClick);
       this.neutralizeButton.addEventListener('click', this._neutralizeClick);
       // The curve sources as last sent; undefined until the first status.
       this._sourcesKey = undefined;
@@ -233,15 +255,15 @@
     _readInputs() {
       let saved = null;
       try { saved = JSON.parse(this.services.storage?.getItem(INPUT_STORAGE_KEY) || 'null'); } catch {}
-      for (const name of INPUTS) {
+      for (const name of this.inputNames) {
         if (typeof saved?.[name] === 'boolean') this.inputs[name].box.checked = saved[name];
       }
       // The user's choices; a box that cannot run shows unchecked without losing its choice
-      this._wanted = Object.fromEntries(INPUTS.map(name => [name, Boolean(this.inputs[name].box.checked)]));
+      this._wanted = Object.fromEntries(this.inputNames.map(name => [name, Boolean(this.inputs[name].box.checked)]));
     }
 
     _writeInputs() {
-      for (const name of INPUTS) {
+      for (const name of this.inputNames) {
         if (!this.inputs[name].box.disabled) this._wanted[name] = Boolean(this.inputs[name].box.checked);
       }
       try { this.services.storage?.setItem(INPUT_STORAGE_KEY, JSON.stringify(this._wanted)); } catch {}
@@ -250,7 +272,7 @@
 
     /** The checked inputs, as the neutralize request sends them. */
     checkedInputs() {
-      return Object.fromEntries(INPUTS.map(name => [name, Boolean(this._wanted[name])]));
+      return Object.fromEntries(this.inputNames.map(name => [name, Boolean(this._wanted[name])]));
     }
 
     /** True when the roll has enough marked chart greys to neutralize from. */
@@ -280,6 +302,9 @@
       const greys = this.value.chartGreys;
       states.charts = {usable: greys >= 2, why: greys >= 2 ? '' : COPY.chartNeedsGreys,
         label: greys ? COPY.counted(COPY.charts, greys) : COPY.charts};
+      const picks = this.value.greyPicks;
+      states.greys = {usable: picks >= 1, why: picks >= 1 ? '' : COPY.greysNeedPicks,
+        label: picks ? COPY.counted(COPY.greys, picks) : COPY.greys};
       return states;
     }
 
@@ -287,7 +312,7 @@
       const busy = this._busy();
       const states = this._inputStates();
       const checked = this.checkedInputs();
-      for (const name of INPUTS) {
+      for (const name of this.inputNames) {
         const {box, label, host} = this.inputs[name];
         box.disabled = !this.value.available || busy || !states[name].usable;
         // An input that cannot run shows unchecked; the saved choice comes back
@@ -296,7 +321,7 @@
         if (label) label.textContent = states[name].label;
         host.title = states[name].why;
       }
-      const chosen = INPUTS.filter(name => checked[name] && states[name].usable);
+      const chosen = this.inputNames.filter(name => checked[name] && states[name].usable);
       const rollChosen = chosen.some(name => FRAME_INPUTS.includes(name));
       const analyzeFirst = rollChosen && !this.value.analyzed;
       this.neutralizeButton.disabled = !this.value.available || this.value.image_count < 1 || busy || !chosen.length;
@@ -311,6 +336,18 @@
         this.identifyButton.textContent = COPY.identify;
         this.identifyButton.classList.toggle('active', this.identifying);
         this.identifyButton.setAttribute('aria-pressed', String(this.identifying));
+      }
+      if (this.dropperButton) {
+        this.dropperButton.disabled = !this.value.available || this.value.image_count < 1
+          || !this.services.requestGreyPick;
+        this.dropperButton.textContent = COPY.dropper;
+        this.dropperButton.classList.toggle('active', this.picking);
+        this.dropperButton.setAttribute('aria-pressed', String(this.picking));
+      }
+      if (this.clearGreysButton) {
+        this.clearGreysButton.disabled = !this.value.available || busy || this.value.greyPicks < 1
+          || !this.services.requestClearGreys;
+        this.clearGreysButton.textContent = COPY.clearGreys;
       }
       this.statusElement.textContent = this.value.message;
     }
@@ -349,10 +386,42 @@
       return true;
     }
 
+    /** Switch the grey dropper on or off. It and "Identify test charts"
+     * are never on together. */
+    setPicking(value) {
+      const next = Boolean(value) && Boolean(this.services.requestGreyPick);
+      if (next === this.picking) return false;
+      if (next && this.identifying) this.setIdentifying(false);
+      this.picking = next;
+      this._draw();
+      this.services.onPickingChanged(next);
+      return true;
+    }
+
+    /** Mark one spot of a card as grey; resolves when the status has the pick. */
+    async addGreyPick(captureId, point) {
+      if (!this.services.requestGreyPick || this.disposed) return false;
+      const requestVersion = ++this.requestVersion;
+      try {
+        return this._apply(await this.services.requestGreyPick({capture_id: String(captureId), point}),
+          requestVersion);
+      } catch (error) {
+        if (!this.disposed && requestVersion === this.requestVersion) this.services.onError(error);
+        return false;
+      }
+    }
+
+    /** Remove every picked grey of the roll. */
+    clearGreyPicks() {
+      if (!this.clearGreysButton || !this.services.requestClearGreys) return Promise.resolve(false);
+      return this._run(this.clearGreysButton, () => this.services.requestClearGreys(), false);
+    }
+
     /** Switch the "Identify test charts" mode on or off. */
     setIdentifying(value) {
       const next = Boolean(value);
       if (next === this.identifying) return false;
+      if (next && this.picking) this.setPicking(false);
       this.identifying = next;
       this._draw();
       this.services.onIdentifyChanged(next);
@@ -433,7 +502,7 @@
     neutralize() {
       const states = this._inputStates();
       const checked = this.checkedInputs();
-      const inputs = Object.fromEntries(INPUTS.map(name => [name, checked[name] && states[name].usable]));
+      const inputs = Object.fromEntries(this.inputNames.map(name => [name, checked[name] && states[name].usable]));
       return this._run(this.neutralizeButton, () => this.services.requestNeutralize(inputs), true);
     }
 
@@ -483,8 +552,10 @@
       this.disposed = true;
       this.requestVersion += 1;
       this._stopPolling();
-      for (const name of INPUTS) this.inputs[name].box.removeEventListener('change', this._inputChange);
+      for (const name of this.inputNames) this.inputs[name].box.removeEventListener('change', this._inputChange);
       this.identifyButton?.removeEventListener('click', this._identifyClick);
+      this.dropperButton?.removeEventListener('click', this._dropperClick);
+      this.clearGreysButton?.removeEventListener('click', this._clearGreysClick);
       this.neutralizeButton.removeEventListener('click', this._neutralizeClick);
     }
   }

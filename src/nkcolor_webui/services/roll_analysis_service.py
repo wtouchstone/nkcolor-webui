@@ -204,17 +204,6 @@ class RollAnalysisService:
             value = (self._record or {}).get("slope_factors")
         return None if value is None else tuple(float(v) for v in value)
 
-    def saved_line_base(self) -> Optional[list]:
-        """The film base the last saved Neutralize aimed its greys from, in
-        the builder's density scale, or None (the grey dropper, 2026-11-23)."""
-        with self._lock:
-            result = (self._record or {}).get("neutralize") or self._last_result or {}
-            value = result.get("line_base")
-        if not isinstance(value, (list, tuple)) or len(value) != 3:
-            return None
-        values = [float(v) for v in value]
-        return values if all(np.isfinite(values)) else None
-
     def frame_light(self, path: Path) -> Optional[str]:
         """One frame's saved light (the user's override first), or None.
 
@@ -491,7 +480,8 @@ class RollAnalysisService:
         )
 
     @staticmethod
-    def neutralize(frames, bounds, *, open_editor, precalibration=None, charts=None, light=None) -> dict:
+    def neutralize(frames, bounds, *, open_editor, precalibration=None, charts=None, light=None,
+                   picks=None) -> dict:
         """Make the roll's one neutralizing curve from every checked input.
 
         User direction (2026-11-18): one curve, from the checked inputs; a
@@ -509,15 +499,20 @@ class RollAnalysisService:
         (``roll_grey.nikon_neutral_mask``, user direction 2026-11-03), read
         after the roll conversion as Nikon reads its meter.
 
+        ``picks`` is the user's picked greys (``GreyPickService.densities``)
+        or None, read in each frame's own light (user direction, 2026-11-23).
+
         Chart greys decide between their thinnest and densest patch, the
-        roll's pixels outside it, and the rest is extended
+        roll's pixels outside it, moved to pass through each picked grey,
+        and the rest is extended
         (``nkcolor.nikon.grey_line.neutral_points``). ``sources`` gives,
         per channel, the stretch of the curve's input each one decides, from
         0 to 1 on the curve's axis.
         """
         bounds = np.asarray(bounds, dtype=np.float64).reshape(3, 2)
         frames = list(frames)
-        if not frames and charts is None:
+        pick_densities = None if picks is None else list(picks.get("densities", []))
+        if not frames and charts is None and not pick_densities:
             raise ValueError("select what to neutralize from")
         shared = dict(precalibration or {})
         settings = EditSettings.from_mapping({
@@ -570,13 +565,18 @@ class RollAnalysisService:
         # put red too dense and blue too thin for Nikon: its gate then kept
         # 6-36 % of the meter on 13 Berlin 500T frames
         # (diagnostics/berlin-nikon-balance/FINDINGS.md).
+        if pick_densities:
+            builder_bases.extend(picks.get("builder_bases", []))
+            if master is None:
+                master, templates = picks.get("master"), picks.get("templates")
         line_base = np.median(np.asarray(builder_bases, dtype=np.float64), axis=0)
         points = grey_line.neutral_points(
             master, templates, line_base, population=scale, chart=chart,
-            light=light if chart is not None else None,
+            light=light if chart is not None else None, picks=pick_densities or None,
         )
         result["curves"] = roll_grey.neutralizing_curves(
-            points, bounds[:, 0], bounds[:, 1], goal=points["goal"]
+            points, bounds[:, 0], bounds[:, 1], goal=points["goal"],
+            knots=points["greys"] if points.get("greys") is not None and np.size(points["greys"]) else None,
         )
         # The saved form: density above film base, which no crop moves (2026-11-18)
         result["density_curves"] = density_curves.density_curves(result["curves"], bounds)

@@ -165,6 +165,20 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST",
+        "/api/precalibration/grey-picks",
+        "GreyPickRequest",
+        "RollAnalysisStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/precalibration/grey-picks/clear",
+        "EmptyJsonRequest",
+        "RollAnalysisStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
         "/api/edit/banding",
         "BandingCorrectionRequest",
         "BandingCorrectionResponse",

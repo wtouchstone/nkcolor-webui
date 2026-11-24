@@ -13,8 +13,9 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-11-05: +1 for the roll's film settings.
     # 2026-11-07: +1 for the negative download.
     # 2026-11-10: +3 for the trace switch, the trace tail and the server log tail.
-    # 2026-11-23: +1 for the Pre-calibration card point (hover readout, grey dropper).
-    assert len(route_keys()) == len(ROUTES) == 70
+    # 2026-11-23: +1 for the Pre-calibration card point (hover readout), +2
+    # for picked greys (add one, clear all).
+    assert len(route_keys()) == len(ROUTES) == 72
 
 
 def test_dispatch_table_assigns_each_path_once():

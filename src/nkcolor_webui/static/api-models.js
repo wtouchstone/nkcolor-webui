@@ -483,10 +483,9 @@
     return adaptPixelProbeRequest(value);
   }
 
-  const PRECAL_POINT_FIELDS = ['capture_id', 'point', 'density_bounds', 'grey'];
+  const PRECAL_POINT_FIELDS = ['capture_id', 'point', 'density_bounds'];
 
-  // One point of a Pre-calibration card: the hover readout and the grey
-  // dropper (2026-11-23)
+  // One point of a Pre-calibration card: the hover readout (2026-11-23)
   function adaptPrecalPointRequest(value) {
     const source = record(value, 'pre-calibration point request');
     if (typeof source.capture_id !== 'string' || !source.capture_id) {
@@ -496,20 +495,29 @@
     if (source.density_bounds === undefined) {
       throw new RangeError('pre-calibration point request needs density bounds');
     }
-    if (source.grey !== undefined && typeof source.grey !== 'boolean') {
-      throw new TypeError('pre-calibration point grey must be true or false');
-    }
     return {
       ...extraFields(source, PRECAL_POINT_FIELDS),
       capture_id: source.capture_id,
       point: normalizedPoint(source.point, 'pre-calibration point'),
       density_bounds: densityBounds(source.density_bounds, true),
-      grey: source.grey === true,
     };
   }
 
   function serializePrecalPointRequest(value) {
     return adaptPrecalPointRequest(value);
+  }
+
+  // One spot a user marks as grey (2026-11-23)
+  function adaptGreyPickRequest(value) {
+    const source = record(value, 'picked grey request');
+    if (typeof source.capture_id !== 'string' || !source.capture_id) {
+      throw new RangeError('picked grey request needs capture id');
+    }
+    return {capture_id: source.capture_id, point: normalizedPoint(source.point, 'picked grey point')};
+  }
+
+  function serializeGreyPickRequest(value) {
+    return adaptGreyPickRequest(value);
   }
 
   function adaptBuilderViewRequest(value) {
@@ -600,6 +608,11 @@
     for (const name of ['daylight', 'tungsten', 'flash', 'overcast', 'charts']) {
       if (typeof source[name] !== 'boolean') throw new TypeError(`neutralize request needs ${name}: true or false`);
       result[name] = source[name];
+    }
+    // Picked greys (2026-11-23): sent when the page has the check box
+    if (source.greys !== undefined) {
+      if (typeof source.greys !== 'boolean') throw new TypeError('neutralize request greys must be true or false');
+      result.greys = source.greys;
     }
     return result;
   }
@@ -1104,6 +1117,8 @@
     serializePixelProbeRequest,
     adaptPrecalPointRequest,
     serializePrecalPointRequest,
+    adaptGreyPickRequest,
+    serializeGreyPickRequest,
     adaptBuilderViewRequest,
     serializeBuilderViewRequest,
     adaptLevelRequest,

@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is r
 
 SOURCES = {
     "red": [{"source": "roll", "range": [0.05, 0.2]}, {"source": "charts", "range": [0.2, 0.45]},
-            {"source": "roll", "range": [0.45, 0.7]}],
+            {"source": "roll", "range": [0.45, 0.6]}, {"source": "greys", "range": [0.6, 0.7]}],
     "green": [{"source": "charts", "range": [0.1, 0.3]}],
     "blue": [],
 }
@@ -61,16 +61,19 @@ def test_the_density_curve_fills_each_stretch_by_its_source():
     assert result["before"] == [] and result["cleared"] == []
     parts = [(item["source"], item["start"], item["end"]) for item in result["red"]]
     assert parts == [("none", 0.0, 0.05), ("roll", 0.05, 0.2), ("charts", 0.2, 0.45),
-                     ("roll", 0.45, 0.7), ("none", 0.7, 1.0)]
+                     ("roll", 0.45, 0.6), ("greys", 0.6, 0.7), ("none", 0.7, 1.0)]
     # The key names each colour, in the same colours, only while there are sources
     assert result["keyBefore"]["hidden"] is True and result["keyCleared"]["hidden"] is True
     assert result["keyShown"]["hidden"] is False
     assert [(item["source"], item["label"]) for item in result["keyShown"]["items"]] == [
-        ("charts", "Test chart greys"), ("roll", "Roll frames"), ("none", "No data (extended)")]
+        ("charts", "Test chart greys"), ("greys", "Picked greys"), ("roll", "Roll frames"),
+        ("none", "No data (extended)")]
+    # Roll frames orange, picked greys yellow (user direction, 2026-11-23)
     assert [item["swatch"] for item in result["keyShown"]["items"]] == [
-        "rgb(103, 211, 145)", "rgb(233, 174, 72)", "rgb(237, 102, 102)"]
+        "rgb(103, 211, 145)", "rgb(255, 225, 77)", "rgb(240, 138, 36)", "rgb(237, 102, 102)"]
     fills = {item["source"]: item["fill"] for item in result["red"]}
-    assert fills == {"charts": "rgb(103, 211, 145)", "roll": "rgb(233, 174, 72)", "none": "rgb(237, 102, 102)"}
+    assert fills == {"charts": "rgb(103, 211, 145)", "greys": "rgb(255, 225, 77)", "roll": "rgb(240, 138, 36)",
+                     "none": "rgb(237, 102, 102)"}
     assert [(item["source"], item["start"], item["end"]) for item in result["green"]] == [
         ("none", 0.0, 0.1), ("charts", 0.1, 0.3), ("none", 0.3, 1.0)]
     # A channel no input decided is extended everywhere

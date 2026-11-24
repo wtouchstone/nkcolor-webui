@@ -63,6 +63,8 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/geometry": editor.post,
     "/api/pixel-probe": editor.post,
     "/api/precalibration/point": editor.post,
+    "/api/precalibration/grey-picks": editor.post,
+    "/api/precalibration/grey-picks/clear": editor.post,
     "/api/builder": editor.post,
     "/api/level": editor.post,
     "/api/presets": editor.post,

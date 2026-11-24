@@ -574,6 +574,8 @@ def _chain_state(tmp_path, monkeypatch, *, analyzed):
     state = object.__new__(State)
     state.__dict__.update(
         chart_mark_service=charts, roll_analysis_service=analysis, roll_negative_service=negative,
+        # No picked greys on these rolls (2026-11-23)
+        grey_pick_service=SimpleNamespace(count=lambda eligible: 0),
         shared_state_service=SimpleNamespace(snapshot=lambda: SimpleNamespace(state={})),
         work_queue=_ImmediateQueue(),
     )
@@ -643,7 +645,7 @@ def test_charts_alone_need_no_analysis_and_meet_the_film_base(tmp_path, monkeypa
     assert ("fit", "neutralize", False, 0, True, None) in calls
     assert state.work_queue.labels == ["Auto neutralize roll"]
     assert status["result"]["inputs"] == {"daylight": False, "tungsten": False, "flash": False, "overcast": False,
-                                          "charts": True}
+                                          "charts": True, "greys": False}
     assert status["result"]["source"] == "test charts"
 
 
@@ -661,7 +663,7 @@ def test_roll_frames_alone_analyze_first_then_fit_the_curves(tmp_path, monkeypat
     assert calls[0] == ("collect", "running") and seen == [(2, "neutralize")]
     assert state.work_queue.labels == ["Analyze roll, then neutralize"]
     assert status["result"]["inputs"] == {"daylight": True, "tungsten": False, "flash": False, "overcast": False,
-                                          "charts": False}
+                                          "charts": False, "greys": False}
     with pytest.raises(ValueError, match="No tungsten images"):
         state.queue_roll_neutralize(daylight=False, tungsten=True, charts=False)
     with pytest.raises(ValueError, match="select what to neutralize from"):

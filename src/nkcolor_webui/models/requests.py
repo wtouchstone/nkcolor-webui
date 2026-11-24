@@ -142,13 +142,12 @@ def _density_bounds(value: object) -> Tuple[Tuple[float, float], ...]:
 
 @dataclass(frozen=True)
 class PrecalPointRequest:
-    """One point of a Pre-calibration card (user request, 2026-11-23): the
-    hover readout on the density curve, and the grey dropper (``grey``)."""
+    """One point of a Pre-calibration card: the hover readout on the
+    density curve (user request, 2026-11-23)."""
 
     capture_id: str
     point: Tuple[float, float]
     density_bounds: Tuple[Tuple[float, float], ...]
-    grey: bool = False
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
 
     @classmethod
@@ -157,9 +156,6 @@ class PrecalPointRequest:
         for name in ("capture_id", "point", "density_bounds"):
             if name not in data:
                 raise ValueError(f"pre-calibration point request needs {name.replace('_', ' ')}")
-        grey = data.get("grey", False)
-        if not isinstance(grey, bool):
-            raise ValueError("pre-calibration point grey must be true or false")
         capture_id = data["capture_id"]
         if not isinstance(capture_id, str) or not capture_id:
             raise ValueError("pre-calibration point request needs capture id")
@@ -167,8 +163,7 @@ class PrecalPointRequest:
             capture_id=capture_id,
             point=_point(data["point"], "pre-calibration point"),
             density_bounds=_density_bounds(data["density_bounds"]),
-            grey=grey,
-            extra_fields=extras_from(data, ("capture_id", "point", "density_bounds", "grey")),
+            extra_fields=extras_from(data, ("capture_id", "point", "density_bounds")),
         )
 
     def to_mapping(self) -> dict:
@@ -178,7 +173,6 @@ class PrecalPointRequest:
             "capture_id": self.capture_id,
             "point": list(self.point),
             "density_bounds": [list(pair) for pair in self.density_bounds],
-            "grey": self.grey,
         })
         return result
 

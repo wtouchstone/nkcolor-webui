@@ -71,7 +71,7 @@ def test_the_models_check_states_lights_and_results():
              "test_charts": [{"capture_id": "a", "corners": [[0, 0], [1, 0], [1, 1], [0, 1]],
                               "transform": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                               "patches": [{"id": "g", "kind": "grey", "rect": [0, 0, 0.1, 0.1], "density": [1, 1, 1]}]}],
-             "chart_greys": 1, "from_charts": False}
+             "chart_greys": 1, "grey_picks": 2, "from_charts": False}
     assert RollAnalysisStatusResponse.from_mapping(value).to_mapping() == value
     for bad in ({"state": "ready"}, {"task": "grey"}, {"result": {**RESULT, "red": "x"}},
                 {"frames": [{**frames[0], "light": "moonlight"}]},
@@ -574,3 +574,48 @@ def test_a_frame_light_rebuilds_that_frame_only(tmp_path, monkeypatch):
     assert [label for label, _key, _run in queued] == ["Prepare a.tiff"]
     queued[0][2](None)
     assert prepared == ["a"] and events[-1] == "publish"
+
+
+@needs_chrome
+def test_picked_greys_are_an_input_with_a_dropper_and_a_clear_button(page):
+    """User direction (2026-11-23): "treat grey points as an input to
+    neutralization. let's move it up into the top area near test charts"."""
+    result = page.evaluate(
+        "(async()=>{" + SETUP +
+        "inputs.greys={box:box(true),label:make('span'),host:make('label')};"
+        "const dropper=make('button'),clear=make('button');"
+        "let saved={available:true,state:'idle',task:'',image_count:2,analyzed:true,frames:[],result:null,message:'',chart_greys:0,grey_picks:0};"
+        "const calls=[],picking=[];"
+        "const feature=new NkcolorRollAnalysisFeature.RollAnalysisFeature({"
+        "elements:{neutralize,neutralizeHost:host,status,identify,dropper,clearGreys:clear,inputs},"
+        "services:{requestStatus:async()=>saved,storage,"
+        "requestNeutralize:async(inputs)=>{calls.push(inputs);return saved},"
+        "requestLight:async()=>saved,applyCurves:()=>{},"
+        "requestGreyPick:async pick=>{calls.push(pick);saved={...saved,grey_picks:saved.grey_picks+1};return saved},"
+        "requestClearGreys:async()=>{calls.push('clear');saved={...saved,grey_picks:0};return saved},"
+        "onPickingChanged:value=>picking.push(value),onIdentifyChanged:()=>{},"
+        "schedule:()=>0,cancel:()=>{}}});"
+        "await feature.refresh();const none={...look(),clearDisabled:clear.disabled,dropperText:dropper.textContent};"
+        "dropper.click();const on={pressed:dropper.getAttribute('aria-pressed'),picking:picking.slice()};"
+        "identify.click();const swapped={dropper:dropper.getAttribute('aria-pressed'),picking:picking.slice()};"
+        "feature.setPicking(true);"
+        "await feature.addGreyPick('frame-1',[0.25,0.5]);await feature.addGreyPick('frame-2',[0.5,0.5]);"
+        "const two={...look(),clearDisabled:clear.disabled};"
+        "neutralize.click();await new Promise(r=>setTimeout(r,0));"
+        "clear.click();await new Promise(r=>setTimeout(r,0));const cleared=look();"
+        "feature.dispose();[host,status].forEach(n=>n.remove());"
+        "return {none,on,swapped,two,cleared,calls};})()"
+    )
+    assert result["none"]["labels"]["greys"] == "Picked greys"
+    assert result["none"]["usable"]["greys"] is False and result["none"]["clearDisabled"] is True
+    assert result["none"]["dropperText"] == "Grey dropper"
+    assert result["on"] == {"pressed": "true", "picking": [True]}
+    # The dropper and "Identify test charts" are never on together
+    assert result["swapped"] == {"dropper": "false", "picking": [True, False]}
+    assert result["two"]["labels"]["greys"] == "Picked greys (2)"
+    assert result["two"]["usable"]["greys"] is True and result["two"]["checked"]["greys"] is True
+    assert result["two"]["clearDisabled"] is False
+    assert result["calls"][0] == {"capture_id": "frame-1", "point": [0.25, 0.5]}
+    assert result["calls"][2]["greys"] is True
+    assert result["calls"][3] == "clear"
+    assert result["cleared"]["labels"]["greys"] == "Picked greys"
