@@ -1305,6 +1305,10 @@ class EditorPreviewCache:
         return self.values.get_or_create(key, build_output).value
 
 
+#: A Raw negative load slower than this logs each step's time
+RAW_NEGATIVE_SLOW_MS = 1000.0
+
+
 class RawPreviewCache:
     """Cache a direct 8-bit view of the unprocessed scanner pixels.
 
@@ -1336,17 +1340,23 @@ class RawPreviewCache:
         return self.cache_folder / f"raw-negative-{stat.st_size}-{stat.st_mtime_ns}-{width}x{height}.jpg"
 
     def get(self) -> bytes:
+        started = time.perf_counter()
+        steps: Dict[str, float] = {}
         key = _source_key(self.editor, "editor")
+        steps["key_ms"] = (time.perf_counter() - started) * 1000.0
 
         def build():
+            mark = time.perf_counter()
             saved = self._saved_path()
+            steps["saved_path_ms"] = (time.perf_counter() - mark) * 1000.0
             if saved is not None:
                 try:
                     value = saved.read_bytes()
+                    steps["saved_read"] = 1.0
                     return _CachedStageValue(value, len(value))
                 except OSError:
                     pass
-            value = self._encode()
+            value = self._encode(steps)
             if saved is not None:
                 try:
                     saved.parent.mkdir(parents=True, exist_ok=True)
@@ -1359,15 +1369,31 @@ class RawPreviewCache:
                     LOGGER.warning("raw negative not saved: %s", error)
             return _CachedStageValue(value, len(value))
 
-        return self.cache.get_or_create(key, build).value
+        value = self.cache.get_or_create(key, build).value
+        total = (time.perf_counter() - started) * 1000.0
+        if total >= RAW_NEGATIVE_SLOW_MS:
+            # 2026-11-23: 40-48 s first loads on the Windows server, 0.09 s
+            # on the Mac with a full-size scan. Each step's time, to find it
+            LOGGER.info("NKCOLOR_RAW_NEGATIVE %s", json.dumps(
+                {"total_ms": round(total, 1), **{k: round(v, 1) for k, v in steps.items()}},
+                sort_keys=True))
+        return value
 
-    def _encode(self) -> bytes:
+    def _encode(self, steps: Optional[Dict[str, float]] = None) -> bytes:
+        steps = {} if steps is None else steps
+        mark = time.perf_counter()
         source = self.editor.sources["editor"]
+        steps["editor_source_ms"] = (time.perf_counter() - mark) * 1000.0
         if self.source_path is not None:
+            mark = time.perf_counter()
             try:
                 raw = np.asarray(tifffile.memmap(self.source_path, mode="r"))
+                steps["memmap"] = 1.0
             except (OSError, ValueError):
                 raw = np.asarray(tifffile.imread(self.source_path))
+                steps["memmap"] = 0.0
+            steps["read_ms"] = (time.perf_counter() - mark) * 1000.0
+            steps["channels"] = float(raw.shape[-1]) if raw.ndim == 3 else 1.0
             raw = raw[..., :3]
             if raw.dtype != np.uint16:
                 maximum = np.iinfo(raw.dtype).max
@@ -1375,11 +1401,16 @@ class RawPreviewCache:
                     raw.astype(np.float64) * 65535.0 / maximum
                 ).astype(np.uint16)
             target_height, target_width = source.shape[:2]
+            mark = time.perf_counter()
             if raw.shape[:2] != (target_height, target_width):
                 raw = native_codecs.resize_area(raw, (target_width, target_height))
+            steps["resize_ms"] = (time.perf_counter() - mark) * 1000.0
             source = raw
+        mark = time.perf_counter()
         shown = rgb16_to_rgb8(source)
-        return encode_jpeg(shown)
+        value = encode_jpeg(shown)
+        steps["encode_ms"] = (time.perf_counter() - mark) * 1000.0
+        return value
 
 
 # Full detail travels over a home network, where size costs little. Quality 95

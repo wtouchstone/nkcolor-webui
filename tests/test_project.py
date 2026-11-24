@@ -770,6 +770,26 @@ def test_raw_preview_keeps_the_scanner_tone_direction():
     assert float(rgb[:, 32:64].mean()) < float(rgb[:, 64:].mean())
 
 
+def test_a_slow_raw_negative_logs_each_step(tmp_path, monkeypatch, caplog):
+    """2026-11-23: the Raw negative took 40-48 s on the Windows server and
+    0.09 s on the Mac. A slow load logs each step's time."""
+    import logging
+    import tifffile
+    from nkcolor_webui import app as app_module
+    path = tmp_path / "scan.tiff"
+    tifffile.imwrite(path, np.full((64, 96, 3), 30000, dtype=np.uint16))
+    source = np.full((32, 48, 3), 30000, dtype=np.uint16)
+    cache = RawPreviewCache(type("Editor", (), {"sources": {"editor": source}})(), path)
+    monkeypatch.setattr(app_module, "RAW_NEGATIVE_SLOW_MS", 0.0)
+    with caplog.at_level(logging.INFO, logger="nkcolor.webui"):
+        assert cache.get()[:2] == b"\xff\xd8"
+    line = next(r.getMessage() for r in caplog.records if "NKCOLOR_RAW_NEGATIVE" in r.getMessage())
+    fields = json.loads(line.split(" ", 1)[1])
+    for name in ("total_ms", "key_ms", "saved_path_ms", "editor_source_ms", "read_ms", "resize_ms", "encode_ms"):
+        assert name in fields
+    assert fields["memmap"] == 1.0 and fields["channels"] == 3.0
+
+
 def test_density_histogram_keeps_the_shared_folder_scale(tmp_path):
     path = tmp_path / "negative.tiff"
     _write(path, (1.0, 0.55, 0.35))
