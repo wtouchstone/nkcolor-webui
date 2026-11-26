@@ -439,7 +439,14 @@ class RollAnalysisStatusResponse:
         result = data["result"]
         if result is not None:
             source = require_mapping(result, "roll analysis result")
+            # The roll's grey path is absent when no frame went into the
+            # Neutralize (only picked greys or test chart greys): the curves
+            # come from those greys alone. A status that rejected that result
+            # never reached the browser, so the Neutralize never finished
+            # there (2026-11-25, one picked grey on the 500T London roll).
             for name in ("green", "red", "blue", "share"):
+                if name not in source:
+                    continue
                 values = source.get(name)
                 if not isinstance(values, (list, tuple)):
                     raise ValueError(f"roll analysis {name} must be a list")

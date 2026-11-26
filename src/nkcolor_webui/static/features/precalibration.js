@@ -107,6 +107,17 @@
     return frame?.queued ? 'Queued' : 'Not queued';
   }
 
+  // A short, stable key of a card's edit (FNV-1a of its JSON).
+  function editHash(value) {
+    const text = JSON.stringify(value === undefined ? null : value);
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(36);
+  }
+
   function frameKey(item, logical) {
     if (Number.isInteger(logical?.index)) return `frame:${logical.index}`;
     if (logical?.frame !== undefined && logical?.frame !== null) {
@@ -676,7 +687,7 @@
       this.services.saveAnalysisRect(this._activeAnalysisRect(), this.model);
       this.services.updateExactMode(this.model);
       this.services.scheduleSharedState(this.model);
-      this.services.rebuild(this.model);
+      this._rebuild();
     }
 
     _cancelAnalysisRequest() {
@@ -1129,7 +1140,7 @@
       this.services.markDensityCustom(this.model);
       // The curve shows its new points now; the images follow when they render
       this.drawDensity();
-      if (!this._densityCurvesEqual(before, points)) this.services.rebuild(this.model);
+      if (!this._densityCurvesEqual(before, points)) this._rebuild();
     }
 
     _undoDensity() {
@@ -1140,7 +1151,7 @@
       this.services.writeDensityCurve(channel, cloneCurve(previous), this.model);
       this.services.markDensityCustom(this.model);
       this.drawDensity();
-      if (!this._densityCurvesEqual(current, previous)) this.services.rebuild(this.model);
+      if (!this._densityCurvesEqual(current, previous)) this._rebuild();
       return true;
     }
 
@@ -1153,7 +1164,7 @@
       this.services.writeDensityCurve(channel, reset, this.model);
       this.services.markDensityCustom(this.model);
       this.drawDensity();
-      if (!this._densityCurvesEqual(before, reset)) this.services.rebuild(this.model);
+      if (!this._densityCurvesEqual(before, reset)) this._rebuild();
       return true;
     }
 
@@ -1276,7 +1287,7 @@
       if (!changed) return false;
       this.services.markDensityCustom(this.model);
       this.drawDensity();
-      this.services.rebuild(this.model);
+      this._rebuild();
       return true;
     }
 
@@ -1381,7 +1392,7 @@
       const after = Number(this.services.readMatrix(this.model)[entry.row][entry.column]);
       if (Object.is(before, after)) return false;
       this.services.markDensityCustom(this.model);
-      this.services.rebuild(this.model);
+      this._rebuild();
       return true;
     }
 
@@ -1431,7 +1442,7 @@
       this.services.writeShadowRolloff(value, this.model);
       this.services.updateExactMode(this.model);
       this.services.markDensityCustom(this.model);
-      this.services.rebuild(this.model);
+      this._rebuild();
       return true;
     }
 
@@ -1486,7 +1497,7 @@
       this.services.drawDensity();
       this.services.commitBatchEdits(this.model);
       this.services.scheduleSharedState(this.model);
-      this.services.rebuild(this.model);
+      this._rebuild();
       return true;
     }
 
@@ -1624,10 +1635,15 @@
       const serverSource = this.services.thumbnailSource(item, this.model);
       if (this.services.clientEligible(item, clientEdit, context.clientEnabled, this.model)) {
         const captureVersion = this._captureVersions.get(String(item.id)) || 0;
+        // The edit is part of the key: a curve, matrix or frame edit change
+        // draws the card again. Before, the card kept its first render until
+        // a roll or light change, so it differed from the Edit thumbnail
+        // (user report, 2026-11-25, 500T London roll).
+        const editKey = editHash(clientEdit);
         view.image = {
-          source: `client-precal:${item.id}:${context.generation}:${captureVersion}`,
+          source: `client-precal:${item.id}:${context.generation}:${captureVersion}:${editKey}`,
           alt: name,
-          version: `${item.id}:${context.generation}:${captureVersion}`,
+          version: `${item.id}:${context.generation}:${captureVersion}:${editKey}`,
         };
         view.clientEdit = clientEdit;
         view.clientGeneration = context.generation;
@@ -1779,6 +1795,13 @@
       if (!controller) return;
       this._controllers.delete(String(key));
       controller.dispose();
+    }
+
+    // Render again with the changed settings: the open image, then the
+    // cards, whose keys hold their edit.
+    _rebuild() {
+      this.services.rebuild(this.model);
+      this.refresh();
     }
 
     refresh() {

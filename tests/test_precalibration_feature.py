@@ -324,6 +324,48 @@ def test_one_frame_redraws_without_the_others(browser):
     assert result == {"aSame": True, "bChanged": True}
 
 
+def test_a_curve_change_draws_the_cards_again(browser):
+    """Defect, 2026-11-25 (500T London roll): "precal thumbnails not matching
+    edit tab thumbnails". A card's key held no part of its edit, so a curve
+    change left the card on its first render while the Edit thumbnail
+    followed the edit."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const panel=document.createElement('aside'),controls=document.createElement('section');
+          const grid=document.createElement('div'),status=document.createElement('span');
+          const toggle=document.createElement('input');toggle.type='checkbox';document.body.append(panel);
+          let curve=[[0,0],[1,1]],rebuilds=0;
+          const controller=makePrecalibrationFeature({
+            elements:{panel,controls,grid,status,clientToggle:toggle},
+            services:{
+              captureForFrame:(frame,model)=>model.libraryItems.find(item=>item.id===frame.captureId),
+              clientEdit:item=>({capture:item.id,curve}),
+              clientEligible:()=>true,
+              thumbnailSource:item=>`server:${item.id}`,
+              renderClientThumbnail:async item=>`client:${item.id}`,
+              selectItem:()=>{},loadHistogram:()=>{},
+              rebuild:()=>{rebuilds+=1},
+            },initialClientEnabled:true,
+          });
+          controller.update({scanFrames:[],libraryItems:[
+            {id:'a',process:'ready',cache_ready:true},{id:'b',process:'ready',cache_ready:true}]});
+          controller.setActive(true);
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const sources=()=>Object.fromEntries(controller.refresh().map(view=>[view.captureId,view.image.source]));
+          const before=sources(),same=sources();
+          curve=[[0,0],[.5,.6],[1,1]];
+          controller._rebuild();
+          const after=sources();
+          controller.dispose();panel.remove();
+          return {stable:before.a===same.a&&before.b===same.b,
+            aChanged:before.a!==after.a,bChanged:before.b!==after.b,rebuilds};
+        })()
+        """
+    )
+    assert result == {"stable": True, "aChanged": True, "bChanged": True, "rebuilds": 1}
+
+
 def test_client_toggle_persists_clears_sources_and_refreshes_cards(browser):
     result = browser.evaluate(
         """

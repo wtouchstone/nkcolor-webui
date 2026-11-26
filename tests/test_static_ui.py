@@ -104,7 +104,8 @@ def test_density_edits_wait_for_pointer_release_before_rebuild():
     shared = (STATIC / "curve-editor.js").read_text()
     curve_move = shared.split("    move(event) {", 1)[1].split("    finish(event) {", 1)[0]
     assert "rebuildNikon" not in curve_move
-    assert "if (!this._densityCurvesEqual(before, points)) this.services.rebuild(this.model)" in feature
+    assert "if (!this._densityCurvesEqual(before, points)) this._rebuild()" in feature
+    assert "this.services.rebuild(this.model);\n      this.refresh();" in feature
 
 
 def test_density_curve_has_per_channel_undo_for_completed_actions():
@@ -1016,7 +1017,7 @@ def test_crosstalk_slider_updates_only_after_the_drag_ends():
     assert "markDensityCustom" not in live
     assert "rebuild" not in live
     assert "markDensityCustom" in finish
-    assert "services.rebuild" in finish
+    assert "this._rebuild()" in finish
     assert "this._setMatrixDrag(true)" in feature
 
 

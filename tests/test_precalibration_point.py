@@ -149,3 +149,26 @@ def test_neutralize_uses_the_averaged_picks():
     # The two nearby picks are one grey, their mean
     expected = grey_line.average_picks(picks["densities"])
     assert len(expected) == 2 and np.allclose(expected[1], [0.82, 1.01, 1.11])
+
+
+def test_a_neutralize_from_one_picked_grey_reaches_the_browser():
+    """User, 2026-11-25: "neutralization is extremely slow after picking ONE
+    grey and having that the only thing go into it". The Neutralize took
+    0.6 s; its result had no roll grey path, the status route rejected it
+    on every poll, and the browser waited for ever."""
+    from nkcolor.nikon import assets, builder
+    from nkcolor_webui.services.roll_analysis_service import RollAnalysisService
+
+    master, templates = builder.load_characteristic_resource(assets.ASSETS / "md3-resource-0x100CE578.bin")
+    picks = {"densities": [[0.80, 1.00, 1.10]], "builder_bases": [builder.DEFAULT_DENSITIES + 0.15],
+             "master": master, "templates": templates}
+    result = RollAnalysisService.neutralize([], [[-0.1, 2.0]] * 3, open_editor=None, picks=picks)
+    assert "green" not in result
+    status = RollAnalysisStatusResponse.from_mapping(
+        {**STATUS, "analyzed": True, "result": json.loads(json.dumps(result))}
+    ).to_mapping()
+    assert status["result"]["curves"] == json.loads(json.dumps(result["curves"]))
+    # A grey path that is present must still be a list of numbers
+    for bad in ({"green": 1.0}, {"green": [float("nan")]}):
+        with pytest.raises((TypeError, ValueError)):
+            RollAnalysisStatusResponse.from_mapping({**STATUS, "result": {**result, **bad}})
