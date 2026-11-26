@@ -140,6 +140,14 @@ class EditorService:
             if self._active is not None and self._active.capture_id == key:
                 self._active = None
 
+    def remove_context_key(self, key, context) -> None:
+        """Forget one cached context if it is still ``context``."""
+        with self._active_lock:
+            if self._editor_contexts.get(key) is context:
+                self._editor_contexts.remove(key)
+            if self._active is not None and getattr(self._active, "context", None) is context:
+                self._active = None
+
     def clear_contexts(self) -> None:
         with self._active_lock:
             self._editor_contexts.clear()

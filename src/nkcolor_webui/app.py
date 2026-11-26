@@ -2776,6 +2776,11 @@ class State:
             return None
         return self._frame_conversion(Path(str(item["path"])))
 
+    def _conversion_fingerprint(self, item: Mapping[str, object]) -> Optional[str]:
+        """The fingerprint of one frame's roll conversion, or None."""
+        conversion = self._roll_conversion_for_item(item)
+        return None if conversion is None else conversion.fingerprint()
+
     def _frame_conversion(self, path: Path):
         """One frame's roll conversion: the roll's film settings, the frame's
         light and the roll's measured slope factors (2026-11-12)."""
@@ -4765,6 +4770,11 @@ class State:
             active_id = self.active_capture_id
             project = self.project
             prepared_store, prepared_key = self._prepared_store_for(item)
+        # The frame's light decides its conversion. A light change during
+        # this preparation clears the frame's contexts; the context built
+        # here must not be stored over it (user report, 2026-11-25: 02-3
+        # went back to its old light in the Edit tab).
+        built_conversion = self._conversion_fingerprint(item)
         image = Path(item["image"])
         capture = Path(item["path"])
         if operation_id:
@@ -4927,14 +4937,30 @@ class State:
                 raise ValueError("the scan is no longer available")
             if Path(current["image"]) != Path(item["image"]):
                 raise StaleProjectError("the scan changed during image preparation")
-            current["render_warning"] = render_warning
-            current["prepared"] = True
-            current["cache_ready"] = True
-            current["density_bounds"] = density_bounds.tolist()
-            current["scan_hash"] = scan_hash
+            conversion_changed = self._conversion_fingerprint(current) != built_conversion
+            if not conversion_changed:
+                current["render_warning"] = render_warning
+                current["prepared"] = True
+                current["cache_ready"] = True
+                current["density_bounds"] = density_bounds.tolist()
+                current["scan_hash"] = scan_hash
+        if conversion_changed:
+            # Build again with the frame's new conversion
+            return self._prepare_capture_context_locked(
+                capture_id, generation, cache_key, wants_banding,
+                prepared_editor=None, operation_id=operation_id,
+            )
         self._prepared_density_bounds()
         self._restore_prepared_renders(item, context)
         self.editor_service.put_context(cache_key, context)
+        if self._conversion_fingerprint(item) != built_conversion:
+            # The light changed between the check above and the store, and
+            # its clearing may have run first: take this context out again
+            self.editor_service.remove_context_key(cache_key, context)
+            return self._prepare_capture_context_locked(
+                capture_id, generation, cache_key, wants_banding,
+                prepared_editor=None, operation_id=operation_id,
+            )
         if operation_id:
             log_status(
                 LOGGER, "NKCOLOR_IMAGE_OPEN", "context-ready",

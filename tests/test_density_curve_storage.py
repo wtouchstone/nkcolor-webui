@@ -19,6 +19,9 @@ CASES = [
     ([[0.0, 0.0], [0.3, 0.22], [0.6, 0.58], [1.0, 1.0]], (-0.04, 2.2), (-0.10, 3.4)),
     ([[0.5, 0.4], [1.5, 1.6]], (0.0, 2.0), (0.0, 2.0)),
     ([[0.0, 0.1], [0.2, 0.15], [0.9, 1.4], [2.1, 2.0]], (-0.2, 2.5), (0.1, 1.8)),
+    # End points moved inward along the top and the bottom (2026-11-25)
+    ([[-0.04, -0.04], [1.752, 2.2]], (-0.04, 2.2), (-0.04, 2.2)),
+    ([[0.408, -0.04], [2.2, 2.2]], (-0.04, 2.2), (-0.04, 2.2)),
 ]
 
 
@@ -59,3 +62,23 @@ def test_wider_bounds_keep_the_saved_curve_at_its_densities():
     for name in ("red", "green", "blue"):
         want = [v for p in to_unit(result["migrated"][name], -0.1, 3.4) for v in p]
         assert [v for p in result["curves"][name] for v in p] == pytest.approx(want, abs=1e-9)
+
+
+def test_a_white_point_moved_left_comes_back_as_one_point():
+    """User report, 2026-11-25: the white point dragged left along the top of
+    the pre-calibration curves looked right during the drag and spawned an
+    extra point after the release. The release saves the curve in density
+    and the curve editor reads it back."""
+    with running_browser() as page:
+        result = page.evaluate(
+            """
+            (()=>{
+              const D=NkcolorDensityCurves,b=[-0.04,2.2];
+              const white=[[0,0],[0.8,1]],black=[[0.2,0],[1,1]];
+              const back=c=>D.toUnit(D.toDensity(c,b[0],b[1]),b[0],b[1]);
+              return {white:back(white),black:back(black)};
+            })()
+            """
+        )
+    assert [v for p in result["white"] for v in p] == pytest.approx([0, 0, 0.8, 1], abs=1e-9)
+    assert [v for p in result["black"] for v in p] == pytest.approx([0.2, 0, 1, 1], abs=1e-9)

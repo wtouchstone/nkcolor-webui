@@ -146,3 +146,54 @@ def test_a_banding_corrected_frame_opens_from_its_saved_previews(tmp_path, monke
         assert editor._headroom_grid is not None
     finally:
         second_state.close()
+
+
+@pytest.mark.skipif(not LONDON.exists(), reason="the London 250D roll is not present")
+def test_a_light_change_during_preparation_is_not_lost(tmp_path, monkeypatch):
+    """User report, 2026-11-25: "i clicked the light toggle on 02-3. it
+    switched to looking kinda neutral, i go to edit. i watch it flash back to
+    SUPER WARM". A preparation that started before a light change stored
+    its context, built with the old light, after the change had cleared the
+    frame's contexts. The frame then rendered with the old light."""
+    import numpy as np
+    from nkcolor.nikon import process_correction
+    from nkcolor.nikon.roll_negative import RollConversion
+
+    roll = tmp_path / "roll"
+    roll.mkdir()
+    frame = sorted(LONDON.glob("*.tiff"))[0]
+    try:
+        os.link(frame, roll / frame.name)
+    except OSError:
+        shutil.copy2(frame, roll / frame.name)
+    light = {"value": "daylight"}
+
+    def conversion(_item):
+        return RollConversion(base=np.full(3, np.nan), process=process_correction.for_frame(
+            "ecn2", False, "tungsten", light["value"]))
+
+    original = nikon_edit.NikonEditSession.density_bounds_for_crop
+    changed = []
+
+    def change_light_once(self, crop_bounds):
+        # The user changes the frame's light while it is being prepared
+        if not changed:
+            changed.append(True)
+            light["value"] = "tungsten"
+        return original(self, crop_bounds)
+
+    monkeypatch.setattr(nikon_edit.NikonEditSession, "density_bounds_for_crop", change_light_once)
+    state = _state(tmp_path)
+    try:
+        _precalibration_on(state)
+        state.open_project(roll, select_first=False)
+        monkeypatch.setattr(state, "_roll_conversion_for_item", conversion)
+        item = next(entry for entry in state.library_items() if entry.get("nikon_available"))
+        state.editor_service.remove_context(item["id"])
+        context = state._prepare_capture_context(item["id"], banding=False)
+        assert changed
+        assert context["editor"].roll_conversion.fingerprint() == conversion(item).fingerprint()
+        stored = state.editor_service.get_context(app.context_key(item["id"]) if hasattr(app, "context_key") else item["id"])
+        assert stored is context
+    finally:
+        state.close()

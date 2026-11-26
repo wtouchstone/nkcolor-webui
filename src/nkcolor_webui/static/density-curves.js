@@ -67,10 +67,18 @@
     x.forEach((value, index) => { if (value > EDGE && value < 1 - EDGE) result.push([value, y[index]]); });
     result.push([1, valueAt(x, y, m, 1)]);
     let floor = 0;
-    return result.map(([a, b]) => {
+    const curve = result.map(([a, b]) => {
       floor = Math.max(floor, Math.min(1, Math.max(0, b)));
       return [round9(a), round9(floor)];
     });
+    // An added end point that repeats its neighbour's value changes nothing:
+    // a 0 to 1 curve is flat past its first and last points. Left in, it
+    // became a new point in the curve editor after the release (user report,
+    // 2026-11-25: a white point dragged left along the top). The same rule
+    // as nkcolor/density_curves.py.
+    if (curve.length > 2 && x[x.length - 1] < 1 - EDGE && curve[curve.length - 1][1] === curve[curve.length - 2][1]) curve.pop();
+    if (curve.length > 2 && x[0] > EDGE && curve[0][1] === curve[1][1]) curve.shift();
+    return curve;
   }
 
   /** One 0 to 1 curve over low to high, in density above base. */
