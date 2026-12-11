@@ -5,6 +5,8 @@ import threading
 
 import cv2
 
+import pytest
+
 from nkcolor_webui import app
 from saved_records import saved_settings
 
@@ -69,7 +71,7 @@ def test_precalibration_state_is_saved_in_the_shared_data_folder(tmp_path):
 
     assert result["state"]["edit"]["curves"]["red"][1] == [1, 1]
     second = app.State(None, "missing-nkscan", tmp_path)
-    assert second.shared_ui_state()["state"]["edit"] == result["state"]["edit"]
+    assert second.shared_ui_state()["state"]["edit"]["curves"]["red"] == result["state"]["edit"]["curves"]["red"]
 
 
 def test_unchanged_shared_state_does_not_create_a_new_revision(tmp_path):
@@ -575,3 +577,99 @@ def test_preferences_keep_the_open_zoom_and_hotkeys_the_browser_saves(tmp_path):
     assert rejected["showHistogram"] is True and rejected["histogramScale"] == "log"
     assert rejected["hotkeys"] == {"b": "B"}
     state.close()
+
+
+def test_precalibration_is_saved_per_roll_folder_and_never_leaks_across_folders(tmp_path):
+    """Per-roll pre-calibration lives in each folder's SQLite DB, not global
+    settings. Manual changes follow only that roll and reset on a new folder."""
+    from nkcolor_webui.edit_repository import ROLL_PRECALIBRATION_KEY, SETTINGS_KEY
+
+    roll_a = tmp_path / "roll-a"
+    roll_b = tmp_path / "roll-b"
+    roll_a.mkdir()
+    roll_b.mkdir()
+    app_data = tmp_path / "app-data"
+    state = app.State(None, "missing-nkscan", app_data, open_library_project=False)
+
+    state.open_project(roll_a, select_first=False, as_scan_folder=True)
+    custom_curves = {
+        "red": [[0.0, 0.0], [0.5, 0.62], [1.0, 1.0]],
+        "green": [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]],
+        "blue": [[0.0, 0.0], [0.5, 0.41], [1.0, 1.0]],
+    }
+    custom_matrix = [[1.0, 0.05, 0.0], [0.0, 1.0, -0.04], [0.0, 0.0, 1.0]]
+    current = state.shared_ui_state()
+    state.update_shared_ui_state({
+        "author": "browser",
+        "base_revision": current["revision"],
+        "base_state": current["state"],
+        "state": {
+            **current["state"],
+            "edit": {
+                **current["state"].get("edit", {}),
+                "curves": custom_curves,
+                "matrix": custom_matrix,
+                "shadow_rolloff": True,
+            },
+            "pre_calibration": {
+                "curves": custom_curves,
+                "matrix": custom_matrix,
+                "shadow_rolloff": True,
+            },
+        },
+    })
+
+    # Verify roll-a's SQLite DB has the record indexed by folder and global settings do not.
+    roll_a_record = state._project_repository(state.project).get(ROLL_PRECALIBRATION_KEY)
+    assert roll_a_record is not None
+    assert roll_a_record["folder"] == str(roll_a.resolve())
+    assert roll_a_record["curves"]["red"][1] == [0.5, 0.62]
+    assert roll_a_record["shadow_rolloff"] is True
+    global_record = state.settings_repository.get(SETTINGS_KEY)
+    assert "pre_calibration" not in global_record.get("state", {})
+    assert "edit" not in global_record.get("state", {})
+
+    # Opening roll-b must NOT inherit roll-a's manual pre-calibration edits.
+    state.open_project(roll_b, select_first=False, as_scan_folder=True)
+    roll_b_state = state.shared_ui_state()["state"]
+    assert roll_b_state["edit"]["curves"] == app.DEFAULT_ROLL_PRECALIBRATION["curves"]
+    assert roll_b_state["edit"]["matrix"] == app.DEFAULT_ROLL_PRECALIBRATION["matrix"]
+    assert roll_b_state["edit"]["shadow_rolloff"] is False
+    assert state._project_repository(state.project).get(ROLL_PRECALIBRATION_KEY) is None
+
+    # Reopening roll-a restores roll-a's saved pre-calibration from SQLite.
+    state.open_project(roll_a, select_first=False, as_scan_folder=True)
+    restored = state.shared_ui_state()["state"]
+    assert restored["edit"]["curves"]["red"][1] == [0.5, 0.62]
+    assert restored["edit"]["matrix"] == custom_matrix
+    assert restored["edit"]["shadow_rolloff"] is True
+    state.close()
+
+
+def test_precalibration_presets_save_shadow_rolloff_and_delete(tmp_path):
+    from nkcolor_webui.presets import PresetStore
+
+    store = PresetStore(tmp_path / "presets")
+    saved = store.save({
+        "stock": "Vision3 250D",
+        "development": "ECN-2",
+        "curves": {
+            "red": [[0.0, 0.0], [0.5, 0.55], [1.0, 1.0]],
+            "green": [[0.0, 0.0], [1.0, 1.0]],
+            "blue": [[0.0, 0.0], [1.0, 1.0]],
+        },
+        "matrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "shadow_rolloff": True,
+    })
+    assert saved["id"] == "vision3-250d-ecn-2"
+    assert saved["shadow_rolloff"] is True
+    listed = store.list()
+    assert [item["id"] for item in listed] == ["neutral", "vision3-250d-ecn-2"]
+    assert listed[1]["shadow_rolloff"] is True
+
+    with pytest.raises(ValueError, match="neutral"):
+        store.delete("neutral")
+
+    remaining = store.delete("vision3-250d-ecn-2")
+    assert [item["id"] for item in remaining] == ["neutral"]
+

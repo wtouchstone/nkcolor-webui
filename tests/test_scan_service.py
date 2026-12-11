@@ -1376,3 +1376,27 @@ def test_capabilities_never_open_the_unit_while_a_scan_runs():
     job.value = {"state": "complete", "log": [], "items": []}
     service.capabilities("usb:1")
     assert direct.capability_calls == 2
+
+
+def test_nkscan_version_retries_after_timeout(monkeypatch):
+    """A first-run Defender scan timeout must not permanently cache None."""
+    import subprocess
+    from nkcolor_webui.scanner import NkscanCli
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return subprocess.CompletedProcess(command, 0, stdout="nkscan 0.21.1\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    cli = NkscanCli("/bin/nkscan")
+
+    assert cli.version() is None
+    assert cli.version() == "nkscan 0.21.1"
+    assert cli.version() == "nkscan 0.21.1"
+    assert len(calls) == 2
+    assert calls[0][1]["timeout"] == 15
+

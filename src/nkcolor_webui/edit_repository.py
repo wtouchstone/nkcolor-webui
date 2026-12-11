@@ -42,6 +42,8 @@ LOGGER = logging.getLogger("nkcolor_webui.edit_repository")
 SCHEMA = 1
 #: The shared settings' key in the settings database
 SETTINGS_KEY = "shared-settings"
+#: One roll's pre-calibration key in its project database (indexed by folder)
+ROLL_PRECALIBRATION_KEY = "roll-precalibration"
 HISTORY_KEEP = 1000
 BACKUP_KEEP = 14
 
@@ -251,4 +253,12 @@ class EditRepository:
 
 
 
-__all__ = ("BACKUP_KEEP", "EditRepository", "HISTORY_KEEP", "SETTINGS_KEY", "canonical", "image_edit_key")
+__all__ = (
+    "BACKUP_KEEP",
+    "EditRepository",
+    "HISTORY_KEEP",
+    "ROLL_PRECALIBRATION_KEY",
+    "SETTINGS_KEY",
+    "canonical",
+    "image_edit_key",
+)

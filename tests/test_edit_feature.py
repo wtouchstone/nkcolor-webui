@@ -609,3 +609,45 @@ def test_fast_arrow_moves_count_from_the_image_being_opened(browser):
     )
 
     assert result == {"requested": ["c", "d"], "target": True, "active": "d"}
+
+
+def test_selecting_in_precalibration_then_entering_edit_renders_and_reveals_sidebar(browser):
+    """Selecting a frame in Pre-calibration and switching to Edit must render
+    it in the previewer and scroll the Edit sidebar to that frame."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          let precalActive = true;
+          const renders = [], reveals = [], precalRenders = [];
+          const controller = new NkcolorEditFeature.EditFeature({services:{
+            selectImage: async item => ({
+              active_capture_id: item.id,
+              library: [{id: 'a'}, {id: 'b'}, {id: 'c'}],
+              nikon_available: true,
+              cms_supported: true,
+            }),
+            beginSelection: () => {},
+            leaveCurrent: () => {},
+            acceptSelection: () => {},
+            renderCurrent: ctx => { renders.push([ctx.reason, ctx.activeId]); return true; },
+            renderFrames: () => {},
+            renderPrecalibration: ctx => { precalRenders.push(ctx.activeId); },
+            isPrecalibrationActive: () => precalActive,
+            revealSelection: item => { reveals.push(item.id); },
+          }});
+          // User clicks frame 'c' while in Pre-calibration tab.
+          await controller.select({id: 'c'}, false);
+          const beforeEdit = {renders: [...renders], reveals: [...reveals], precalRenders: [...precalRenders]};
+          // User switches to Edit tab.
+          precalActive = false;
+          await controller.setActive(true);
+          return {beforeEdit, afterEdit: {renders, reveals}};
+        })()
+        """
+    )
+
+    assert result == {
+        "beforeEdit": {"renders": [], "reveals": [], "precalRenders": ["c"]},
+        "afterEdit": {"renders": [["pending-rebuild", "c"]], "reveals": ["c"]},
+    }
+

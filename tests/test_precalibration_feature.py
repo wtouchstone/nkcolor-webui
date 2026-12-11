@@ -1760,6 +1760,7 @@ def test_preset_list_application_and_save_preserve_payloads_and_one_rebuild(brow
                 "blue": [[0, 0.3], [1, 0.7]],
             },
             "matrix": [[1.1, 0.1, 0.2], [0.3, 1.2, 0.4], [0.5, 0.6, 1.3]],
+            "shadow_rolloff": False,
         },
         "wire": {"wire": {
             "stock": "Portra 400",
@@ -1770,6 +1771,7 @@ def test_preset_list_application_and_save_preserve_payloads_and_one_rebuild(brow
                 "blue": [[0, 0.3], [1, 0.7]],
             },
             "matrix": [[1.1, 0.1, 0.2], [0.3, 1.2, 0.4], [0.5, 0.6, 1.3]],
+            "shadow_rolloff": False,
         }},
         "list": 2,
         "selected": "saved",

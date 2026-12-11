@@ -325,6 +325,7 @@
       if (!controller || !rail) return false;
       const railBounds = rail.getBoundingClientRect();
       const cardBounds = controller.element.getBoundingClientRect();
+      if (railBounds.height <= 0 || cardBounds.height <= 0) return false;
       if (cardBounds.top < railBounds.top) {
         rail.scrollTop += cardBounds.top - railBounds.top;
       } else if (cardBounds.bottom > railBounds.bottom) {

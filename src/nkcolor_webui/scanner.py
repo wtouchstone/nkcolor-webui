@@ -371,19 +371,43 @@ class NkscanCli:
 
     def version(self) -> Optional[str]:
         with self._version_lock:
-            if self._version_checked:
+            if self._version is not None:
                 return self._version
-            self._version_checked = True
             try:
                 result = subprocess.run(
-                    [self.executable, "--version"], capture_output=True, text=True, timeout=5
+                    [self.executable, "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    creationflags=_quiet_flags(),
                 )
-            except (OSError, subprocess.TimeoutExpired):
-                self._version = None
+            except subprocess.TimeoutExpired:
+                # A freshly extracted Windows binary can stall in Defender's
+                # first-run scan past a short timeout. Never cache a timeout as
+                # a missing executable; let the next status request retry.
+                LOGGER.warning(
+                    "scanner lifecycle: nkscan --version timed out after 15 s: %s",
+                    self.executable,
+                )
+                return None
+            except OSError as error:
+                LOGGER.warning(
+                    "scanner lifecycle: nkscan --version could not start: %s: %s",
+                    self.executable,
+                    error,
+                )
                 return None
             lines = result.stdout.strip().splitlines()
-            self._version = lines[0] if result.returncode == 0 and lines else None
-            return self._version
+            if result.returncode == 0 and lines:
+                self._version = lines[0]
+                self._version_checked = True
+                return self._version
+            LOGGER.warning(
+                "scanner lifecycle: nkscan --version failed code=%s: %s",
+                result.returncode,
+                self.executable,
+            )
+            return None
 
     def devices(self) -> List[Dict[str, str]]:
         try:

@@ -261,6 +261,13 @@ ROUTES = (
         "POST", "/api/presets", "SavePrecalPresetRequest", "PrecalPresetItem", "json"
     ),
     RouteBoundary(
+        "POST",
+        "/api/presets/delete",
+        "DeletePrecalPresetRequest",
+        "PrecalPresetListResponse",
+        "json",
+    ),
+    RouteBoundary(
         "POST", "/api/scan-presets", "SaveScanPresetRequest", "ScanPresetItem", "json"
     ),
     RouteBoundary(

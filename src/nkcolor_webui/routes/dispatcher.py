@@ -68,6 +68,7 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/builder": editor.post,
     "/api/level": editor.post,
     "/api/presets": editor.post,
+    "/api/presets/delete": editor.post,
     "/api/scan-presets": scanner.post,
     "/api/ui-state": status.post,
     "/api/debug-log": status.post,
@@ -98,6 +99,7 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
 PRECALIBRATION_PATHS = frozenset({
     "/api/histograms",
     "/api/presets",
+    "/api/presets/delete",
     "/api/precalibration/roll-negative",
     "/api/precalibration/roll-analysis",
     "/api/precalibration/roll-analysis/collect",

@@ -62,3 +62,14 @@ The release executables are portable and don't need installing. It will create a
 ## LLM Disclaimer
 
 Creation of this program heavily leveraged LLMs.
+
+## Acknowledgements
+
+- **[nkscan](https://github.com/activexray/nkscan)** by activexray (MIT / Apache-2.0) — the Nikon Coolscan scanner driver, Python bindings, and infrared dust removal that power all hardware scanning (used via our fork at [wtouchstone/nkscan](https://github.com/wtouchstone/nkscan)).
+- **[NegPy](https://github.com/marcinz606/NegPy)** (GPL-3.0) — the automatic film-border crop detector (`src/nkcolor_webui/autocrop.py`, adapted from commit `ed7cc6fc9cf510c71e451e7fcc81bc167c436298`) and film-process detection (`src/nkcolor_webui/project.py`). See [THIRD_PARTY.md](THIRD_PARTY.md).
+- **[imagecodecs](https://github.com/cgohlke/imagecodecs)** and **[tifffile](https://github.com/cgohlke/tifffile)** by Christoph Gohlke — JPEG XL and AVIF export and TIFF support.
+- **[OpenCV](https://opencv.org/)** (`opencv-python-headless`) and **[NumPy](https://numpy.org/)** — geometry detection and array processing.
+- **[Immich](https://immich.app/)** — optional direct export integration.
+- **[nkcolor](https://github.com/wtouchstone/nkcolor)** — the Rust and Python colour pipeline and bundled native image codecs (`libwebp`, `zlib`, `libdeflate`, `Zstandard`, `wgpu`, `rayon`).
+- **Nikon data files:** Nikon Scan lookup tables and colour-management profiles bundled via `nkcolor` are proprietary data belonging to Nikon Corporation and are not covered by this repository's GPL-3.0 licence.
+

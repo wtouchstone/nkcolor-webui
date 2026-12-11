@@ -1,0 +1,169 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach assets to (e.g. v0.1.0)
+        required: true
+      nkcolor_ref:
+        description: Git ref of wtouchstone/nkcolor to bundle
+        default: main
+        required: false
+      nkscan_ref:
+        description: Git ref of wtouchstone/nkscan to bundle
+        default: main
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Tag matches pyproject.toml
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout nkcolor-webui
+        uses: actions/checkout@v7
+
+      - name: Compare tag with pyproject.toml
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib, sys
+          tag = os.environ["RELEASE_TAG"].lstrip("v")
+          match = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path("pyproject.toml").read_text(), re.M)
+          version = match.group(1) if match else ""
+          print(f"tag={tag} pyproject.toml={version}")
+          if version != tag:
+              print(f"::error::tag v{tag} does not match pyproject.toml version {version}")
+              sys.exit(1)
+          PY
+
+  standalone:
+    name: Standalone (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows-x86_64
+          - runner: macos-latest
+            platform: macos-arm64
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+    steps:
+      - name: Checkout nkcolor-webui
+        uses: actions/checkout@v7
+        with:
+          path: nkcolor-webui
+
+      - name: Checkout nkcolor
+        uses: actions/checkout@v7
+        with:
+          repository: wtouchstone/nkcolor
+          ref: ${{ inputs.nkcolor_ref || 'main' }}
+          path: nkcolor
+
+      - name: Checkout nkscan
+        uses: actions/checkout@v7
+        with:
+          repository: wtouchstone/nkscan
+          ref: ${{ inputs.nkscan_ref || 'main' }}
+          path: nkscan
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            nkcolor/native -> target
+            nkscan -> target
+          key: standalone-${{ matrix.platform }}
+
+      - name: Build standalone package
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          python nkcolor-webui/tools/build_standalone.py
+
+      - name: Stage release artifacts
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          SRC="nkcolor-webui/dist/nkcolor-server-${PLATFORM}.zip"
+          DST="release-assets/nkcolor-server-${RELEASE_TAG}-${PLATFORM}.zip"
+          cp "${SRC}" "${DST}"
+
+      - name: Upload standalone artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-assets/*
+
+  package:
+    name: Python wheel & sdist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout nkcolor-webui
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir release-assets
+
+      - name: Upload Python distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-python
+          path: release-assets/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [version, standalone, package]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Write SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*

@@ -241,6 +241,11 @@
       });
       const source = this.complete(saved);
       for (const key of DOCUMENT_KEYS) this.state[key] = clone(source[key]);
+      // A folder without saved analyzed density curves must clear any previous
+      // roll's density_curves so manual edits do not bleed across folders.
+      if (!saved || typeof saved !== 'object' || !('density_curves' in saved) || !saved.density_curves) {
+        this.state.density_curves = null;
+      }
       // Always true or false: a page with it unset and a page with false
       // never matched the saved state, so one of them saved again on every
       // change (Windows trace, 2026-11-18: 577 identical saves in a minute)

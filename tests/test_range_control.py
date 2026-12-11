@@ -147,20 +147,20 @@ def test_destroy_removes_input_and_change_listeners(browser):
             "input",
             "change",
             "pointerdown",
+            "mousedown",
             "pointerup",
             "pointerup",
             "pointercancel",
-            "lostpointercapture",
             "dblclick",
         ],
         "removed": [
             "input",
             "change",
             "pointerdown",
+            "mousedown",
             "pointerup",
             "pointerup",
             "pointercancel",
-            "lostpointercapture",
             "dblclick",
         ],
         "calls": [],
@@ -196,34 +196,37 @@ def test_100_event_drag_has_fixed_listeners_and_one_commit(browser):
     }
 
 
-def test_pointer_drag_keeps_capture_and_ignores_an_early_change(browser):
+def test_pointer_drag_tracks_release_on_window_without_pointer_capture(browser):
+    """Never call setPointerCapture on native <input type='range'>: in Safari,
+    capturing the input leaves WebKit's SliderThumbElement stuck in drag mode
+    so hovering moves the thumb without a click."""
     result = browser.evaluate(
         """
         (()=>{
           const input=document.createElement('input'),output=document.createElement('output');
           input.type='range';input.min='0';input.max='100';input.value='0';document.body.append(input);
-          const commits=[],captures=[];let captured=null;
-          input.setPointerCapture=id=>{captured=id;captures.push(['set',id])};
-          input.hasPointerCapture=id=>captured===id;
-          input.releasePointerCapture=id=>{captures.push(['release',id]);captured=null};
+          const commits=[],captures=[];
+          input.setPointerCapture=id=>{captures.push(['set',id])};
+          input.releasePointerCapture=id=>{captures.push(['release',id])};
           const control=new NkcolorRangeControl.RangeControl({
             input,output,read:()=>0,write:()=>{},preview:()=>{},commit:value=>commits.push(value),
           });
           input.dispatchEvent(new PointerEvent('pointerdown',{pointerId:7,bubbles:true}));
           input.value='43';input.dispatchEvent(new Event('input'));
           input.dispatchEvent(new Event('change'));
-          const during={commits:[...commits],captured:input.hasPointerCapture(7)};
-          input.dispatchEvent(new PointerEvent('pointerup',{pointerId:7,bubbles:true}));
-          const after={commits:[...commits],captured:input.hasPointerCapture(7)};
+          const during={commits:[...commits],active:control.active};
+          // Release outside the slider on window (like dragging off the track).
+          window.dispatchEvent(new PointerEvent('pointerup',{pointerId:7,bubbles:true}));
+          const after={commits:[...commits],active:control.active};
           control.destroy();input.remove();return{during,after,captures};
         })()
         """
     )
 
     assert result == {
-        "during": {"commits": [], "captured": True},
-        "after": {"commits": [43], "captured": False},
-        "captures": [["set", 7], ["release", 7]],
+        "during": {"commits": [], "active": True},
+        "after": {"commits": [43], "active": False},
+        "captures": [],
     }
 
 

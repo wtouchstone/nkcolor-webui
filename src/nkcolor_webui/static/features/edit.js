@@ -271,6 +271,7 @@
       this.active = false;
       this.available = false;
       this.activeId = null;
+      this._renderedId = null;
       this.libraryItems = [];
       this.pendingRebuild = false;
       this.selectionVersion = 0;
@@ -331,9 +332,22 @@
       this.services.onActiveChange(active, this._context('tab'));
       if (!active) return true;
       this.services.renderFrames(this._context('tab'));
-      if (this.pendingRebuild && this.available) {
+      if (this.activeId) {
+        this.services.revealSelection({id: this.activeId});
+      }
+      if (
+        this.available
+        && this.activeId
+        && (this.pendingRebuild || this._renderedId !== this.activeId)
+      ) {
         this.pendingRebuild = false;
-        await this._renderCurrent('pending-rebuild');
+        const context = this._context('tab');
+        const rendered = this.services.isCropOpen()
+          ? await this.services.openCropEditor(context)
+          : await this._renderCurrent('pending-rebuild');
+        if (rendered !== false && this.activeId) {
+          this._renderedId = this.activeId;
+        }
       }
       return true;
     }
@@ -343,7 +357,10 @@
       this.pendingRebuild = true;
       if (!this.active || !this.available) return Promise.resolve(false);
       this.pendingRebuild = false;
-      return Promise.resolve(this._renderCurrent('rebuild')).then(() => true);
+      return Promise.resolve(this._renderCurrent('rebuild')).then(rendered => {
+        if (rendered !== false && this.activeId) this._renderedId = this.activeId;
+        return true;
+      });
     }
 
     select(item, showEditor = true, options = {}) {
@@ -409,6 +426,7 @@
       }
       this.available = false;
       this.activeId = null;
+      this._renderedId = null;
       this.libraryItems = [];
       this.pendingRebuild = false;
       this.services.clearEditor(this._context('clear'));
@@ -426,6 +444,7 @@
       }
       this.available = false;
       this.activeId = null;
+      this._renderedId = null;
       this.libraryItems = [];
       this.pendingRebuild = false;
       this.services.clearEditor(this._context('dispose'));
@@ -473,6 +492,7 @@
           });
           if (!this._current(version)) return false;
           this.activeId = result.active_capture_id;
+          this._renderedId = null;
           if (Array.isArray(result.library)) this.libraryItems = result.library.slice();
           this.available = true;
           const activeItem = this.libraryItems.find(entry => entry.id === this.activeId) || item;
@@ -497,11 +517,15 @@
           this.services.syncControls(context);
           if (this.services.isPrecalibrationActive()) this.services.loadAnalysis(context);
           this.services.renderFrames(context);
+          if (this.active && this.activeId) {
+            this.services.revealSelection({id: this.activeId});
+          }
           this.services.scheduleState(context);
         }
         if (!this._current(version)) return false;
         const context = this._context('selection', {item, version});
         if (!showEditor && this.services.isPrecalibrationActive()) {
+          this.pendingRebuild = true;
           this.services.setProcessing(false, '');
           await this.services.renderPrecalibration(context);
           return true;
@@ -512,6 +536,9 @@
           ? await this.services.openCropEditor(context)
           : await this._renderCurrent('selection');
         const current = this._current(version) && rendered !== false;
+        if (current && this.activeId) {
+          this._renderedId = this.activeId;
+        }
         this.services.report('image.open.browser', {
           stage: current ? 'ready' : (this._current(version) ? 'preview-failed' : 'stale'),
           operation_id: operationId,

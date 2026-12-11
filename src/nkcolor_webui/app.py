@@ -112,6 +112,7 @@ from .models import (
     ScannerStatusResponse,
     ScannerStatusQuery,
     ScannerStripThumbnailQuery,
+    RollPrecalibrationRecord,
     ScanJobState,
     ScanSettings,
     SharedStateEnvelope,
@@ -186,7 +187,12 @@ from .services.scan_naming import (
 )
 from .services.shared_state_service import SharedStateService
 from .services.thumbnail_service import ThumbnailService
-from .edit_repository import SETTINGS_KEY, EditRepository, image_edit_key
+from .edit_repository import (
+    ROLL_PRECALIBRATION_KEY,
+    SETTINGS_KEY,
+    EditRepository,
+    image_edit_key,
+)
 from .json_migration import migrate_json
 from .state_store import AtomicJsonStore
 from .stage_slot import StageSlotGroup
@@ -250,6 +256,15 @@ PRECALIBRATION_KEYS = ("curves", "density_curves", "matrix", "density_bounds", "
 #: "density_curves" is the curves in density above film base (2026-11-18);
 #: a render changes them to 0 to 1 over its own density bounds.
 SHARED_EDIT_KEYS = ("curves", "density_curves", "matrix", "shadow_rolloff")
+DEFAULT_ROLL_PRECALIBRATION = {
+    "curves": {
+        "red": [[0.0, 0.0], [1.0, 1.0]],
+        "green": [[0.0, 0.0], [1.0, 1.0]],
+        "blue": [[0.0, 0.0], [1.0, 1.0]],
+    },
+    "matrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    "shadow_rolloff": False,
+}
 #: The density axis an image gets when pre-calibration is off. Nothing reads
 #: it: with no pre-calibration curves or matrix the axis has no effect. It is
 #: saved under its own method name, so it is never taken for a measured axis.
@@ -2026,6 +2041,7 @@ class State:
         except Exception:
             LOGGER.exception("could not move the saved JSON edits and settings to SQLite")
         self.persisted_scanner_signature: Optional[str] = None
+        self.persisted_roll_precal_signature: Optional[str] = None
         self.persisted_image_signatures: Dict[str, str] = {}
         initial_ui_state = self._load_global_state()
         self.shared_state_service = SharedStateService(
@@ -2777,13 +2793,10 @@ class State:
             if not raw:
                 return {}
             state = sanitize_shared_state(raw)
-            edit = state.get("edit")
-            if isinstance(edit, dict):
-                state["edit"] = {
-                    key: json.loads(json.dumps(edit[key]))
-                    for key in SHARED_EDIT_KEYS
-                    if key in edit
-                }
+            # Pre-calibration belongs to one roll folder's SQLite database, not
+            # global settings. Ignore any legacy global pre-calibration fields.
+            state.pop("edit", None)
+            state.pop("pre_calibration", None)
             state.pop("frame_edits", None)
             state.pop("geometry_drafts", None)
             return state
@@ -2858,6 +2871,67 @@ class State:
             self.roll_analysis_service.frame_light(Path(path)),
             self.roll_analysis_service.slope_factors(),
         )
+
+    def _default_roll_precalibration(self) -> Dict[str, object]:
+        return _clone_json(DEFAULT_ROLL_PRECALIBRATION)
+
+    def _extract_roll_precalibration(self, saved: Mapping[str, object]) -> Dict[str, object]:
+        result = self._default_roll_precalibration()
+        edit = saved.get("edit")
+        precal = saved.get("pre_calibration")
+        source: Dict[str, object] = {}
+        if isinstance(precal, Mapping):
+            source.update(precal)
+        if isinstance(edit, Mapping):
+            for key in SHARED_EDIT_KEYS:
+                if key in edit:
+                    source[key] = edit[key]
+        if isinstance(source.get("curves"), Mapping):
+            result["curves"] = _clone_json(source["curves"])
+        if isinstance(source.get("density_curves"), Mapping):
+            result["density_curves"] = _clone_json(source["density_curves"])
+        if isinstance(source.get("matrix"), (list, tuple)):
+            result["matrix"] = _clone_json(source["matrix"])
+        result["shadow_rolloff"] = source.get("shadow_rolloff") is True
+        return result
+
+    def _roll_precalibration_record(
+        self, project: Project, roll_precal: Mapping[str, object]
+    ) -> Dict[str, object]:
+        raw = {
+            "format": "nkcolor-roll-precalibration-v1",
+            "folder": str(project.root),
+            **roll_precal,
+        }
+        return RollPrecalibrationRecord.from_mapping(raw).to_mapping()
+
+    def _load_roll_precalibration(self, project: Project) -> Dict[str, object]:
+        """Load one roll's saved pre-calibration from its folder SQLite DB.
+
+        A folder without a saved record starts at neutral defaults so manual
+        modifications from another roll never leak across folders.
+        """
+        repository = self._project_repository(project)
+        saved = None if repository is None else repository.get(ROLL_PRECALIBRATION_KEY)
+        if saved is not None:
+            try:
+                record = RollPrecalibrationRecord.from_mapping(saved).to_mapping()
+                self.persisted_roll_precal_signature = json.dumps(
+                    record, sort_keys=True, separators=(",", ":")
+                )
+                return self._extract_roll_precalibration({"pre_calibration": record})
+            except (OSError, ValueError, TypeError) as error:
+                LOGGER.error(
+                    "saved roll pre-calibration could not be read folder=%s error=%s",
+                    project.root,
+                    error,
+                )
+        defaults = self._default_roll_precalibration()
+        default_record = self._roll_precalibration_record(project, defaults)
+        self.persisted_roll_precal_signature = json.dumps(
+            default_record, sort_keys=True, separators=(",", ":")
+        )
+        return defaults
 
     def _load_image_edits(self) -> Dict[str, object]:
         # A record saved before 2026-12-07 can hold an unapplied crop
@@ -2957,17 +3031,9 @@ class State:
                 }
             project = self.project
             if check_shared:
-                edit = saved.get("edit", {})
-                shared_edit = {
-                    key: _clone_json(edit[key])
-                    for key in SHARED_EDIT_KEYS
-                    if isinstance(edit, Mapping) and key in edit
-                }
                 shared_value = SharedStateFileRecord(
                     state={
                         "schema": SHARED_STATE_SCHEMA,
-                        "edit": shared_edit,
-                        "pre_calibration": saved.get("pre_calibration", {}),
                         "scanner": saved.get("scanner", {}),
                         "scan_frames": saved.get("scan_frames", []),
                         "preferences": saved.get("preferences", DEFAULT_PREFERENCES),
@@ -2981,6 +3047,34 @@ class State:
                     if scanner_written:
                         total_bytes += len(signature)
                     self.persisted_scanner_signature = signature
+                if project is not None and (
+                    isinstance(saved.get("edit"), Mapping)
+                    or isinstance(saved.get("pre_calibration"), Mapping)
+                ):
+                    roll_precal = self._extract_roll_precalibration(saved)
+                    roll_record = self._roll_precalibration_record(project, roll_precal)
+                    roll_signature = json.dumps(
+                        roll_record, sort_keys=True, separators=(",", ":")
+                    )
+                    default_signature = json.dumps(
+                        self._roll_precalibration_record(
+                            project, self._default_roll_precalibration()
+                        ),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    if self.persisted_roll_precal_signature is None and roll_signature == default_signature:
+                        self.persisted_roll_precal_signature = roll_signature
+                    elif roll_signature != self.persisted_roll_precal_signature:
+                        repository = self._project_repository(project)
+                        if repository.put(
+                            ROLL_PRECALIBRATION_KEY,
+                            roll_record,
+                            author=str(current.author or ""),
+                        ):
+                            total_bytes += len(roll_signature)
+                            project_written = True
+                        self.persisted_roll_precal_signature = roll_signature
             frame_edits = saved.get("frame_edits", {})
             if project is not None and isinstance(frame_edits, Mapping):
                 changed = {}
@@ -3166,19 +3260,28 @@ class State:
             )
             self.chart_mark_service.bind(project.sidecar)
             self.grey_pick_service.bind(project.sidecar)
+            self.persisted_roll_precal_signature = None
             self.persisted_image_signatures.clear()
             self.thumbnail_service.clear()
             self.scan_service.clear_associations()
             if not background:
                 self.add_debug_event("project.discovered", project.last_discovery_stats, source="server")
+            had_global_state = bool(stored_state)
+            roll_precal = self._load_roll_precalibration(project)
             image_edits = self._load_image_edits()
             stored_state.pop("frame_edits", None)
             stored_state.pop("geometry_drafts", None)
+            current_edit = dict(stored_state.get("edit", {})) if isinstance(stored_state.get("edit"), Mapping) else {}
+            for key in SHARED_EDIT_KEYS:
+                current_edit.pop(key, None)
+            current_edit.update(_clone_json(roll_precal))
+            stored_state["edit"] = current_edit
+            stored_state["pre_calibration"] = _clone_json(roll_precal)
             if image_edits:
                 stored_state["frame_edits"] = image_edits
             first = next((item["id"] for item in self.captures.values() if item["process"] not in ("pending", "unreadable")), None)
         replaced = self.shared_state_service.replace(
-            stored_state, author="server", sanitize=bool(stored_state)
+            stored_state, author="server", sanitize=had_global_state
         )
         revision = replaced.revision
         saved = replaced.to_mapping()["state"]

@@ -586,6 +586,17 @@
     return adaptSavePrecalPresetRequest(value);
   }
 
+  function adaptDeletePrecalPresetRequest(value) {
+    const source = record(value, 'delete pre-calibration preset request');
+    const id = string(source.id === undefined ? '' : source.id, 'preset id').trim();
+    if (!id) throw new RangeError('preset id must not be blank');
+    return {id};
+  }
+
+  function serializeDeletePrecalPresetRequest(value) {
+    return adaptDeletePrecalPresetRequest(value);
+  }
+
   function serializeRollFrameLightRequest(value) {
     const source = record(value, 'roll frame light request');
     const light = String(source.light || '');
@@ -1129,6 +1140,8 @@
     serializeLevelRequest,
     adaptSavePrecalPresetRequest,
     serializeSavePrecalPresetRequest,
+    adaptDeletePrecalPresetRequest,
+    serializeDeletePrecalPresetRequest,
     serializeRollFilmRequest,
     serializeRollFrameLightRequest,
     serializeNeutralizeRequest,

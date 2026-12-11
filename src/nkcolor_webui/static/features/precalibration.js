@@ -401,6 +401,20 @@
         requestPresetSave: presetEnabled
           ? requireFunction(services.requestPresetSave, 'requestPresetSave')
           : optionalFunction(services.requestPresetSave, 'requestPresetSave'),
+        serializePresetDelete: optionalFunction(
+          services.serializePresetDelete,
+          'serializePresetDelete',
+          value => value,
+        ),
+        requestPresetDelete: optionalFunction(
+          services.requestPresetDelete,
+          'requestPresetDelete',
+          null,
+        ),
+        onPresetsChanged: optionalFunction(
+          services.onPresetsChanged,
+          'onPresetsChanged',
+        ),
         hasHistogram: optionalFunction(
           services.hasHistogram,
           'hasHistogram',
@@ -1442,7 +1456,45 @@
       return true;
     }
 
-    async loadPresets(selected = 'custom') {
+    get presets() {
+      return [...this._presetValues];
+    }
+
+    _matchesPreset(preset) {
+      if (!preset) return false;
+      const rollShadow = Boolean(this.services.readShadowRolloff(this.model));
+      const presetShadow = Boolean(preset.shadow_rolloff);
+      if (rollShadow !== presetShadow) return false;
+      const matrix = this._matrixSnapshot();
+      const targetMatrix = Array.isArray(preset.matrix) ? preset.matrix : identityMatrix();
+      for (let r = 0; r < 3; r += 1) {
+        for (let c = 0; c < 3; c += 1) {
+          if (Math.abs(Number(matrix[r]?.[c] ?? 0) - Number(targetMatrix[r]?.[c] ?? 0)) > 1e-4) {
+            return false;
+          }
+        }
+      }
+      for (const channel of DENSITY_CHANNELS) {
+        const current = cloneCurve(this.services.readDensityCurve(channel, this.model));
+        const target = (preset.curves?.[channel] || identityCurve()).map(
+          point => [Number(point[0]), Number(point[1])],
+        );
+        if (!this.components.curveFunctionsEqual(current, target)) return false;
+      }
+      return true;
+    }
+
+    syncPresetSelection() {
+      if (!this._presetEnabled || this.disposed) return 'custom';
+      const matched = this._presetValues.find(preset => this._matchesPreset(preset));
+      const next = matched ? String(matched.id) : 'custom';
+      if (this._presetElements.select.value !== next) {
+        this._presetElements.select.value = next;
+      }
+      return next;
+    }
+
+    async loadPresets(selected = null) {
       if (!this._presetEnabled || this.disposed || !this._isEnabled()) return [];
       const version = ++this._presetRequestVersion;
       try {
@@ -1461,7 +1513,12 @@
           options.push(option);
         }
         this._presetElements.select.replaceChildren(...options);
-        this._presetElements.select.value = selected;
+        if (selected !== null && selected !== undefined) {
+          this._presetElements.select.value = selected;
+        } else {
+          this.syncPresetSelection();
+        }
+        this.services.onPresetsChanged([...this._presetValues]);
         return [...this._presetValues];
       } catch (error) {
         if (!this.disposed && version === this._presetRequestVersion) {
@@ -1471,12 +1528,13 @@
       }
     }
 
-    _applySelectedPreset() {
+    applyPreset(presetId) {
       if (!this._presetEnabled || this.disposed) return false;
       const preset = this._presetValues.find(
-        candidate => String(candidate.id) === this._presetElements.select.value,
+        candidate => String(candidate.id) === String(presetId),
       );
       if (!preset) return false;
+      this._presetElements.select.value = String(preset.id);
       for (const channel of DENSITY_CHANNELS) {
         const points = (preset.curves?.[channel] || identityCurve()).map(
           point => [Number(point[0]), Number(point[1])],
@@ -1485,6 +1543,7 @@
       }
       this.services.clearDensityHistory();
       this.services.writeMatrix(preset.matrix.map(row => row.map(Number)), this.model);
+      this.services.writeShadowRolloff(Boolean(preset.shadow_rolloff), this.model);
       this._presetElements.stock.value = preset.stock === 'Any stock' ? '' : preset.stock;
       this._presetElements.development.value = (
         preset.development === 'No pre-calibration' ? '' : preset.development
@@ -1497,28 +1556,59 @@
       return true;
     }
 
-    _presetSnapshot() {
+    _applySelectedPreset() {
+      if (!this._presetEnabled || this.disposed) return false;
+      return this.applyPreset(this._presetElements.select.value);
+    }
+
+    _presetSnapshot(stockOverride = null, developmentOverride = null) {
       return {
-        stock: this._presetElements.stock.value,
-        development: this._presetElements.development.value,
+        stock: stockOverride === null ? this._presetElements.stock.value : String(stockOverride),
+        development: (
+          developmentOverride === null
+            ? this._presetElements.development.value
+            : String(developmentOverride)
+        ),
         curves: Object.fromEntries(DENSITY_CHANNELS.map(channel => [
           channel,
           cloneCurve(this.services.readDensityCurve(channel, this.model)),
         ])),
         matrix: this._matrixSnapshot(),
+        shadow_rolloff: Boolean(this.services.readShadowRolloff(this.model)),
       };
+    }
+
+    async saveNamedPreset(stock, development) {
+      if (!this._presetEnabled || this.disposed) return null;
+      const payload = this.services.serializePreset(this._presetSnapshot(stock, development));
+      const saved = await this.services.requestPresetSave(payload);
+      if (this.disposed) return null;
+      await this.loadPresets(saved.id);
+      if (this.disposed) return null;
+      this.services.setStatus(`Saved ${saved.stock} / ${saved.development}.`);
+      return saved;
+    }
+
+    async deletePreset(presetId) {
+      if (!this._presetEnabled || this.disposed || !this.services.requestPresetDelete) return false;
+      const payload = this.services.serializePresetDelete({id: String(presetId)});
+      const data = await this.services.requestPresetDelete(payload);
+      if (this.disposed) return false;
+      if (Array.isArray(data?.presets)) {
+        this._presetValues = data.presets;
+      }
+      await this.loadPresets();
+      return true;
     }
 
     async _savePreset() {
       if (!this._presetEnabled || this.disposed) return false;
       try {
-        const payload = this.services.serializePreset(this._presetSnapshot());
-        const saved = await this.services.requestPresetSave(payload);
-        if (this.disposed) return false;
-        await this.loadPresets(saved.id);
-        if (this.disposed) return false;
-        this.services.setStatus(`Saved ${saved.stock} / ${saved.development}.`);
-        return true;
+        const saved = await this.saveNamedPreset(
+          this._presetElements.stock.value,
+          this._presetElements.development.value,
+        );
+        return Boolean(saved);
       } catch (error) {
         if (!this.disposed) this.services.setStatus(error.message);
         return false;

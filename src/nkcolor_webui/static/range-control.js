@@ -103,9 +103,12 @@
       // keeps resetting while i'm dragging").
       this._press = null;
       this._pressDragged = [false, false];
+      this._suppressMouseDown = false;
+      this._windowListening = false;
       this._input = () => this._onInput();
       this._change = () => this._onChange();
       this._pointerDown = event => this._onPointerDown(event);
+      this._mouseDown = event => this._onMouseDown(event);
       this._pointerEnd = event => this._onPointerEnd(event);
       this._pointerUp = event => this._onPointerUp(event);
       this._doubleClick = event => this._onDoubleClick(event);
@@ -114,10 +117,10 @@
       this.input.addEventListener('input', this._input);
       this.input.addEventListener('change', this._change);
       this.input.addEventListener('pointerdown', this._pointerDown);
+      this.input.addEventListener('mousedown', this._mouseDown);
       this.input.addEventListener('pointerup', this._pointerEnd);
       this.input.addEventListener('pointerup', this._pointerUp);
       this.input.addEventListener('pointercancel', this._pointerEnd);
-      this.input.addEventListener('lostpointercapture', this._pointerEnd);
       this.input.addEventListener('dblclick', this._doubleClick);
       // A double-click on the slider's label resets it too (user direction,
       // 2026-10-29). The second press of a double-click must not select the
@@ -186,13 +189,14 @@
 
     destroy() {
       if (this._destroyed) return;
+      this._detachWindowListeners();
       this.input.removeEventListener('input', this._input);
       this.input.removeEventListener('change', this._change);
       this.input.removeEventListener('pointerdown', this._pointerDown);
+      this.input.removeEventListener('mousedown', this._mouseDown);
       this.input.removeEventListener('pointerup', this._pointerEnd);
       this.input.removeEventListener('pointerup', this._pointerUp);
       this.input.removeEventListener('pointercancel', this._pointerEnd);
-      this.input.removeEventListener('lostpointercapture', this._pointerEnd);
       this.input.removeEventListener('dblclick', this._doubleClick);
       for (const label of this._labels) {
         label.removeEventListener('dblclick', this._labelDoubleClick);
@@ -252,13 +256,50 @@
       return Math.max(minimum, Math.min(maximum, value + Math.sign(distance) * amount));
     }
 
+    _windowTarget() {
+      return this.input.ownerDocument?.defaultView || root;
+    }
+
+    _attachWindowListeners() {
+      if (this._windowListening) return;
+      const target = this._windowTarget();
+      if (!target || typeof target.addEventListener !== 'function') return;
+      this._windowListening = true;
+      target.addEventListener('pointerup', this._pointerEnd, true);
+      target.addEventListener('pointerup', this._pointerUp, true);
+      target.addEventListener('pointercancel', this._pointerEnd, true);
+      target.addEventListener('blur', this._pointerEnd);
+    }
+
+    _detachWindowListeners() {
+      if (!this._windowListening) return;
+      this._windowListening = false;
+      const target = this._windowTarget();
+      if (!target || typeof target.removeEventListener !== 'function') return;
+      target.removeEventListener('pointerup', this._pointerEnd, true);
+      target.removeEventListener('pointerup', this._pointerUp, true);
+      target.removeEventListener('pointercancel', this._pointerEnd, true);
+      target.removeEventListener('blur', this._pointerEnd);
+    }
+
+    _onMouseDown(event) {
+      if (!this._suppressMouseDown) return;
+      this._suppressMouseDown = false;
+      // In WebKit/Safari, preventDefault on pointerdown does not stop the
+      // native range thumb from starting a drag on mousedown; suppress the
+      // paired mousedown too so a step click never leaves the thumb dragging.
+      event.preventDefault();
+    }
+
     _onPointerDown(event) {
       if (this._destroyed || this.disabled || event.button !== 0) return;
+      this._suppressMouseDown = false;
       this._press = {x: event.clientX, y: event.clientY};
       this._pressDragged = [this._pressDragged[1], false];
       const target = this.stepTarget(event.clientX, event.clientY);
       if (target !== null) {
         // Stop the browser from moving the handle to the press.
+        this._suppressMouseDown = true;
         event.preventDefault();
         this.input.focus?.({preventScroll: true});
         this._start(finiteValue(this.input.value));
@@ -267,16 +308,18 @@
       }
       this._pointerId = event.pointerId;
       this._start(finiteValue(this.input.value));
-      try { this.input.setPointerCapture(event.pointerId); } catch {}
+      // Do not call setPointerCapture on a native <input type="range">: in
+      // Safari/WebKit, capturing the host input causes SliderThumbElement to
+      // miss mouseup and stay stuck in drag mode, making the thumb follow
+      // mouse hover without a click. Track drag release on window instead.
+      this._attachWindowListeners();
     }
 
     _onPointerEnd(event) {
-      if (this._destroyed || event.pointerId !== this._pointerId) return;
-      const pointerId = this._pointerId;
+      if (this._destroyed || this._pointerId === null) return;
+      if (event && event.type !== 'blur' && event.pointerId !== this._pointerId) return;
       this._pointerId = null;
-      try {
-        if (this.input.hasPointerCapture(pointerId)) this.input.releasePointerCapture(pointerId);
-      } catch {}
+      this._detachWindowListeners();
       const value = finiteValue(this.input.value);
       const changed = this._dirty && !this.disabled;
       this._dirty = false;

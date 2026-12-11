@@ -19,6 +19,7 @@ from .requests import EditInput
 
 IMAGE_EDIT_FORMAT = "nkcolor-image-edits-v1"
 PRECAL_PRESET_FORMAT = "nkcolor-precalibration-v1"
+ROLL_PRECALIBRATION_FORMAT = "nkcolor-roll-precalibration-v1"
 SCAN_PRESET_FORMAT = "nkcolor-scan-preset-v1"
 
 
@@ -201,4 +202,38 @@ class ScanPresetFileRecord:
                 "settings": thaw_json(self.settings),
             }
         )
+        return result
+
+
+@dataclass(frozen=True)
+class RollPrecalibrationRecord:
+    """One roll's pre-calibration settings, indexed by its project folder."""
+
+    folder: str
+    edit: EditInput
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "RollPrecalibrationRecord":
+        data = require_mapping(value, "roll pre-calibration record")
+        if data.get("format") != ROLL_PRECALIBRATION_FORMAT:
+            raise ValueError("unsupported roll pre-calibration format")
+        folder = text(data.get("folder", ""), "roll pre-calibration folder").strip()
+        if not folder:
+            raise ValueError("roll pre-calibration folder must not be blank")
+        edit_fields = {
+            key: item
+            for key, item in data.items()
+            if key not in ("format", "folder")
+        }
+        return cls(
+            folder=folder,
+            edit=EditInput.from_mapping(edit_fields),
+        )
+
+    def to_mapping(self) -> dict:
+        result = {
+            "format": ROLL_PRECALIBRATION_FORMAT,
+            "folder": self.folder,
+        }
+        result.update(self.edit.to_mapping())
         return result

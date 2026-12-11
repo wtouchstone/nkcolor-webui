@@ -33,6 +33,7 @@ from nkcolor_webui.models import (
     ClientPrecalModelRequest,
     ClientPrecalReferenceRequest,
     ClientPrecalSourceRequest,
+    DeletePrecalPresetRequest,
     EmptyJsonRequest,
     EmptyRequest,
     GeometryResult,
@@ -728,5 +729,12 @@ def post(
             state.presets.save(model.to_mapping())
         ).to_mapping()
         return HttpResponse.json_response(value, status=201)
+
+    if request.path == "/api/presets/delete":
+        model = DeletePrecalPresetRequest.from_mapping(data)
+        value = PrecalPresetListResponse.from_mapping(
+            {"presets": state.presets.delete(model.id)}
+        ).to_mapping()
+        return HttpResponse.json_response(value)
 
     return None

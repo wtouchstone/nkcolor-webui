@@ -272,6 +272,22 @@ class SavePrecalPresetRequest:
 
 
 @dataclass(frozen=True)
+class DeletePrecalPresetRequest:
+    id: str
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "DeletePrecalPresetRequest":
+        data = require_mapping(value, "delete pre-calibration preset request")
+        preset_id = text(data.get("id", ""), "preset id", empty=False).strip()
+        if not preset_id:
+            raise ValueError("preset id must not be blank")
+        return cls(id=preset_id)
+
+    def to_mapping(self) -> dict:
+        return {"id": self.id}
+
+
+@dataclass(frozen=True)
 class SaveScanPresetRequest:
     name: str
     settings: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)

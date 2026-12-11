@@ -59,6 +59,7 @@ class PresetStore:
                 "development": "No pre-calibration",
                 "curves": {},
                 "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "shadow_rolloff": False,
                 "built_in": True,
             }
         ]
@@ -67,6 +68,7 @@ class PresetStore:
                 value = PrecalPresetFileRecord.from_mapping(
                     json.loads(path.read_text())
                 ).to_mapping()
+                value.setdefault("shadow_rolloff", False)
                 result.append({**value, "id": path.stem, "built_in": False})
             except (OSError, ValueError, TypeError, json.JSONDecodeError):
                 continue
@@ -81,7 +83,7 @@ class PresetStore:
         slug = re.sub(r"[^a-z0-9]+", "-", f"{stock}-{development}".lower()).strip("-")
         if not slug:
             raise ValueError("the preset name has no usable characters")
-        value = {
+        value: Dict[str, object] = {
             "format": "nkcolor-precalibration-v1",
             "stock": stock,
             "development": development,
@@ -90,10 +92,25 @@ class PresetStore:
                 for index, name in enumerate(("red", "green", "blue"))
             },
             "matrix": settings.matrix.tolist(),
+            "shadow_rolloff": bool(settings.shadow_rolloff),
         }
+        if isinstance(data.get("density_curves"), Mapping):
+            value["density_curves"] = data["density_curves"]
         value = PrecalPresetFileRecord.from_mapping(value).to_mapping()
         write_durable(self.root / f"{slug}.json", json.dumps(value, indent=2) + "\n")
         return {**value, "id": slug, "built_in": False}
+
+    def delete(self, preset_id: str) -> List[Dict[str, object]]:
+        slug = str(preset_id or "").strip()
+        if not slug or "/" in slug or "\\" in slug or ".." in slug:
+            raise ValueError("invalid preset id")
+        if slug == "neutral":
+            raise ValueError("the built-in neutral preset cannot be deleted")
+        target = self.root / f"{slug}.json"
+        if not target.is_file():
+            raise ValueError("unknown preset")
+        target.unlink()
+        return self.list()
 
 
 class ScanPresetStore:

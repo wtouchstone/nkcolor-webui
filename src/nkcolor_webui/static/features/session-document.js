@@ -68,9 +68,15 @@
         'write',
         'apply',
       ]);
-      this._precalibration = serviceGroup(options.precalibration, 'precalibration', [
-        'clearDensityHistory',
-      ]);
+      this._precalibration = {
+        ...serviceGroup(options.precalibration, 'precalibration', [
+          'clearDensityHistory',
+        ]),
+        syncPresetSelection: optionalFunction(
+          options.precalibration?.syncPresetSelection,
+          'precalibration.syncPresetSelection',
+        ),
+      };
       this._editor = serviceGroup(options.editor, 'editor', [
         'syncControls',
         'layout',
@@ -94,7 +100,9 @@
         edit,
         pre_calibration: {
           curves: clone(edit.curves),
+          ...(edit.density_curves ? {density_curves: clone(edit.density_curves)} : {}),
           matrix: clone(edit.matrix),
+          ...('shadow_rolloff' in edit ? {shadow_rolloff: edit.shadow_rolloff === true} : {}),
         },
         frame_edits: this._savedEdits.serializeFrameEdits(),
         scanner: this._scanner.snapshot(),
@@ -116,6 +124,7 @@
         if (saved.edit && this._savedEdits.restoreDocument(clone(saved.edit))) {
           this._precalibration.clearDensityHistory();
         }
+        this._precalibration.syncPresetSelection();
         if (this._savedEdits.activeKey) {
           const context = this._geometry.activeContext();
           if (context) this._geometry.select(context);
