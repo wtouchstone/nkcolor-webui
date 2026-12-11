@@ -559,6 +559,11 @@
       this.histogramLimit = Math.max(1, Number(options.histogramLimit) || 512);
       this.basePixels = null;
       this.baseHighlightScale = null;
+      this._liveHdrKey = null;
+      this._hdrSourceCanvas = null;
+      this._hdrSourceKey = null;
+      this._hdrSourceCropPixels = null;
+      this._hdrSourceCropKey = null;
       this.liveImageData = null;
       this.cropBasePixels = null;
       this.cropBaseWidth = 0;
@@ -761,7 +766,7 @@
       // sometimes": a base from the server was cut to the live limit; a base
       // from the browser never was).
       const canvas=this.liveCanvas,limit=this._baseFull?Infinity:this.liveLimit,scale=Math.min(1,limit/Math.max(width,height));canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
-      const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.baseHighlightScale=null;this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
+      const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.baseHighlightScale=null;this._liveHdrKey=null;this._hdrSourceCanvas=null;this._hdrSourceKey=null;this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
     }
 
     // A strictly rising request time in milliseconds.
@@ -808,6 +813,9 @@
         && result.highlightScale.byteLength === width * height * 4
         ? new Float32Array(result.highlightScale)
         : null;
+      this._liveHdrKey = null;
+      this._hdrSourceCanvas = null;
+      this._hdrSourceKey = null;
       this.liveImageData = this.liveCanvas.getContext('2d').createImageData(width, height);
       this.invalidateCrop();
       this.queueHistograms();
@@ -824,9 +832,84 @@
     _useHdrLive() {
       return Boolean(
         this.services.highlightRecovery()
+        && this.baseHighlightScale
         && typeof this.math.editPixelsHdr === 'function'
         && typeof this.math.hdrOutputLuts === 'function'
       );
+    }
+
+    _recoveryRawBounds() {
+      const cropGeometry = this.services.cropGeometry();
+      if (!cropGeometry) return [0, 0, 1, 1];
+      const fallbackShape = [
+        this.liveCanvas.height || imageHeight(this.services.baseImage()) || 1,
+        this.liveCanvas.width || imageWidth(this.services.baseImage()) || 1,
+      ];
+      if (typeof root.NkcolorCropGeometry?.recoveryRawBounds === 'function') {
+        return root.NkcolorCropGeometry.recoveryRawBounds(
+          this.services.geometry(),
+          cropGeometry,
+          fallbackShape,
+        );
+      }
+      return Array.isArray(cropGeometry.real_crop) ? cropGeometry.real_crop : [0, 0, 1, 1];
+    }
+
+    _liveHdrCacheKey(output, rawBounds) {
+      return JSON.stringify([this.services.baseKey(), rawBounds, output]);
+    }
+
+    _hdrSourceImage() {
+      if (!this._useHdrLive() || !this.basePixels || !this.liveCanvas.width || !this.liveCanvas.height) {
+        return null;
+      }
+      const rawBounds = this._recoveryRawBounds();
+      const key = JSON.stringify([this.services.baseKey(), rawBounds, this.liveCanvas.width, this.liveCanvas.height]);
+      if (this._hdrSourceCanvas && this._hdrSourceKey === key) return this._hdrSourceCanvas;
+      const canvas = this._hdrSourceCanvas || this.services.createCanvas();
+      canvas.width = this.liveCanvas.width;
+      canvas.height = this.liveCanvas.height;
+      const context = canvas.getContext('2d', {willReadFrequently: true});
+      const imageData = context.createImageData(canvas.width, canvas.height);
+      const identityOutput = {
+        curves: {
+          master: [[0, 0], [1, 1]],
+          red: [[0, 0], [1, 1]],
+          green: [[0, 0], [1, 1]],
+          blue: [[0, 0], [1, 1]],
+        },
+        curve_gamma: {master: 1, red: 1, green: 1, blue: 1},
+        brightness: 0,
+        contrast: 0,
+        balance: [0, 0, 0],
+        temperature: 0,
+        luminance: 0,
+        saturation: 0,
+        vibrance: 0,
+        hue: 0,
+        lch: {
+          lightness: [[0, 0], [1, 1]],
+          chroma: [[0, 0], [1, 1]],
+          hue: [],
+          hue_offset: 0,
+        },
+        grading: {shadows: [0, 0], midtones: [0, 0], highlights: [0, 0]},
+      };
+      this.math.editPixelsHdr(
+        this.basePixels,
+        this.baseHighlightScale,
+        canvas.width,
+        canvas.height,
+        rawBounds,
+        this.math.hdrOutputLuts(identityOutput),
+        this.math.gradingOffsets(identityOutput),
+        identityOutput,
+        imageData.data,
+      );
+      context.putImageData(imageData, 0, 0);
+      this._hdrSourceCanvas = canvas;
+      this._hdrSourceKey = key;
+      return canvas;
     }
 
     renderLive() {
@@ -880,21 +963,23 @@
       this._liveShown = {stamp, exact: true};
       const output = this.services.output();
       if (this._useHdrLive()) {
-        const crop = this.services.cropGeometry()?.real_crop || [0, 0, 1, 1];
+        const rawBounds = this._recoveryRawBounds();
         this.math.editPixelsHdr(
           this.basePixels,
           this.baseHighlightScale,
           this.liveCanvas.width,
           this.liveCanvas.height,
-          crop,
+          rawBounds,
           this.math.hdrOutputLuts(output),
           this.math.gradingOffsets(output),
           output,
           this.liveImageData.data,
         );
+        this._liveHdrKey = this._liveHdrCacheKey(output, rawBounds);
       } else {
         const luts = this.math.outputLuts(output);
         this.math.editPixels(this.basePixels, this.liveImageData.data, luts, this.math.gradingOffsets(output), output);
+        this._liveHdrKey = null;
       }
       this.liveCanvas.getContext('2d').putImageData(this.liveImageData, 0, 0);
       this.liveContainer?.classList.add('live');
@@ -924,13 +1009,36 @@
       return true;
     }
 
-    cropPixels() {
+    _cropImage(image) {
       if (this.disposed) return null;
-      const image=this.services.baseImage(),width=imageWidth(image),height=imageHeight(image),cropGeometry=this.services.cropGeometry();if(!image||!width||!cropGeometry)return null;
-      const geometry=this.services.geometry(),[outputWidth,outputHeight]=this.services.outputSize(width,height,geometry),crop=cropGeometry.real_crop||[0,0,1,1],key=JSON.stringify([this.services.baseKey(),geometry.quarter_turns,geometry.flip_horizontal,geometry.flip_vertical,geometry.rotation,crop]);if(key===this.cropKey&&this.cropBasePixels)return this.cropBasePixels;
+      const width=imageWidth(image),height=imageHeight(image),cropGeometry=this.services.cropGeometry();if(!image||!width||!height||!cropGeometry)return null;
+      const geometry=this.services.geometry(),[outputWidth,outputHeight]=this.services.outputSize(width,height,geometry),crop=cropGeometry.real_crop||[0,0,1,1];
       const cropWidth=Math.max(1,(crop[2]-crop[0])*outputWidth),cropHeight=Math.max(1,(crop[3]-crop[1])*outputHeight),scale=Math.min(1,this.histogramLimit/Math.max(cropWidth,cropHeight)),canvas=this.services.createCanvas();canvas.width=Math.max(1,Math.round(cropWidth*scale));canvas.height=Math.max(1,Math.round(cropHeight*scale));const context=canvas.getContext('2d',{willReadFrequently:true});
       context.translate(-crop[0]*outputWidth*scale,-crop[1]*outputHeight*scale);context.translate(outputWidth*scale/2,outputHeight*scale/2);context.rotate(geometry.rotation*Math.PI/180);context.scale(geometry.flip_horizontal?-1:1,geometry.flip_vertical?-1:1);context.rotate(-geometry.quarter_turns*Math.PI/2);context.drawImage(image,-width*scale/2,-height*scale/2,width*scale,height*scale);
-      this.cropBasePixels=context.getImageData(0,0,canvas.width,canvas.height).data;this.cropBaseWidth=canvas.width;this.cropBaseHeight=canvas.height;this.cropKey=key;return this.cropBasePixels;
+      return{data:context.getImageData(0,0,canvas.width,canvas.height).data,width:canvas.width,height:canvas.height};
+    }
+
+    cropPixels() {
+      if (this.disposed) return null;
+      const image=this.services.baseImage(),width=imageWidth(image),cropGeometry=this.services.cropGeometry();if(!image||!width||!cropGeometry)return null;
+      const geometry=this.services.geometry(),crop=cropGeometry.real_crop||[0,0,1,1],key=JSON.stringify([this.services.baseKey(),geometry.quarter_turns,geometry.flip_horizontal,geometry.flip_vertical,geometry.rotation,crop]);if(key===this.cropKey&&this.cropBasePixels)return this.cropBasePixels;
+      const cropped=this._cropImage(image);if(!cropped)return null;
+      this.cropBasePixels=cropped.data;this.cropBaseWidth=cropped.width;this.cropBaseHeight=cropped.height;this.cropKey=key;return this.cropBasePixels;
+    }
+
+    _hdrSourceCrop() {
+      const sourceCanvas = this._hdrSourceImage();
+      const cropGeometry = this.services.cropGeometry();
+      if (!sourceCanvas || !cropGeometry) return null;
+      const geometry = this.services.geometry();
+      const crop = cropGeometry.real_crop || [0, 0, 1, 1];
+      const key = JSON.stringify([this._hdrSourceKey, geometry.quarter_turns, geometry.flip_horizontal, geometry.flip_vertical, geometry.rotation, crop]);
+      if (key === this._hdrSourceCropKey && this._hdrSourceCropPixels) return this._hdrSourceCropPixels;
+      const cropped = this._cropImage(sourceCanvas);
+      if (!cropped) return null;
+      this._hdrSourceCropPixels = cropped.data;
+      this._hdrSourceCropKey = key;
+      return this._hdrSourceCropPixels;
     }
 
     invalidateCrop() {
@@ -938,12 +1046,42 @@
       this.cropBaseWidth = 0;
       this.cropBaseHeight = 0;
       this.cropKey = null;
+      this._hdrSourceCropPixels = null;
+      this._hdrSourceCropKey = null;
+      this._liveHdrKey = null;
     }
 
     renderHistograms() {
       this.histogramPending = false;
       if (this.disposed) return false;
       const started = this.services.now();
+      if (this._useHdrLive()) {
+        const output = this.services.output();
+        const rawBounds = this._recoveryRawBounds();
+        const expectedKey = this._liveHdrCacheKey(output, rawBounds);
+        if (this._liveHdrKey !== expectedKey && this.basePixels && this.liveImageData) {
+          this._renderExact();
+          this.histogramPending = false;
+        }
+        const liveCropped = this._cropImage(this.liveCanvas);
+        const sourcePixels = this._hdrSourceCrop();
+        if (!liveCropped || !sourcePixels) {
+          this.services.clearHistograms();
+          return false;
+        }
+        this.services.setHistograms({
+          sourceHistograms: this.math.countRgbHistograms(sourcePixels),
+          liveHistograms: this.math.countRgbHistograms(liveCropped.data),
+          lchHistograms: this.math.countLchHistograms(liveCropped.data),
+          clipping: this.math.measureClipping(liveCropped.data),
+        });
+        this.services.recordTiming(
+          'histogram render',
+          this.services.now() - started,
+          liveCropped.data.length,
+        );
+        return true;
+      }
       const pixels = this.cropPixels();
       if (!pixels) {
         this.services.clearHistograms();
@@ -987,9 +1125,9 @@
     // ``histogramLimit`` pixels: on a 4000 pixel scan one of its pixels
     // blends about 8 by 8 scan pixels, and next to a thin film base strip the
     // readout showed the sky (user report, 2026-11-18).
-    pointPixel(point) {
+    _pointPixelOn(image, point) {
       if (this.disposed || !Array.isArray(point)) return null;
-      const image = this.services.baseImage(), width = imageWidth(image), height = imageHeight(image);
+      const width = imageWidth(image), height = imageHeight(image);
       const cropGeometry = this.services.cropGeometry();
       if (!image || !width || !height || !cropGeometry) return null;
       const geometry = this.services.geometry();
@@ -1020,7 +1158,26 @@
       return pixel[3] === 0 ? null : pixel;
     }
 
+    pointPixel(point) {
+      return this._pointPixelOn(this.services.baseImage(), point);
+    }
+
     sampleTone(point) {
+      if (this._useHdrLive()) {
+        const output = this.services.output();
+        const rawBounds = this._recoveryRawBounds();
+        if (this._liveHdrKey !== this._liveHdrCacheKey(output, rawBounds) && this.basePixels && this.liveImageData) {
+          this._renderExact();
+        }
+        const live = this._pointPixelOn(this.liveCanvas, point);
+        const source = this._pointPixelOn(this._hdrSourceImage(), point);
+        if (!live || !source) return null;
+        return {
+          source: [source[0], source[1], source[2]],
+          live: [live[0], live[1], live[2]],
+          beforeHue: [live[0], live[1], live[2]],
+        };
+      }
       const pixel = this.pointPixel(point);
       if (!pixel) return null;
       return this.math.sample(pixel, 1, 1, [0, 0], this.services.output());
@@ -1054,7 +1211,7 @@
     }
 
     toneExtreme(channel, white) {
-      const pixels = this.cropPixels();
+      const pixels = this._useHdrLive() ? this._hdrSourceCrop() : this.cropPixels();
       if (!pixels) return null;
       let best=white?-1:256;for(let index=0;index<pixels.length;index+=4){if(pixels[index+3]===0)continue;const red=pixels[index],green=pixels[index+1],blue=pixels[index+2],value=channel==='master'?Math.round(.2126*red+.7152*green+.0722*blue):pixels[index+CHANNELS.indexOf(channel)];best=white?Math.max(best,value):Math.min(best,value)}return best<0||best>255?null:best/255;
     }
@@ -1067,6 +1224,10 @@
       this._baseImage = null;
       this._baseUrl = null;
       this.basePixels = null;
+      this.baseHighlightScale = null;
+      this._liveHdrKey = null;
+      this._hdrSourceCanvas = null;
+      this._hdrSourceKey = null;
       this.liveImageData = null;
       this.livePending = false;
       this.histogramPending = false;

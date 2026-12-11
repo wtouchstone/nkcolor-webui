@@ -15,12 +15,14 @@ pytestmark = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is r
 STATIC = Path(__file__).resolve().parents[1] / "src" / "nkcolor_webui" / "static"
 MODULE = STATIC / "features" / "edit-pixels.js"
 HUE_MODULE = STATIC / "hue-curve.js"
+CROP_MODULE = STATIC / "crop-geometry.js"
 
 
 @pytest.fixture(scope="module")
 def browser():
     with running_browser(wait_for_app=False) as page:
         page.evaluate(f"(0, eval)({json.dumps(HUE_MODULE.read_text())})")
+        page.evaluate(f"(0, eval)({json.dumps(CROP_MODULE.read_text())})")
         page.evaluate(f"(0, eval)({json.dumps(MODULE.read_text())})")
         page.evaluate(
             """
@@ -537,3 +539,175 @@ def test_full_detail_keeps_every_pixel_of_a_server_base(browser):
     )
 
     assert result == {"fast": [2, 1], "full": [4, 2], "back": [2, 1]}
+
+
+def test_hdr_highlight_recovery_uses_unrotated_crop_and_updates_histograms(browser):
+    result = browser.evaluate(
+        """
+        (() => {
+          const {EditPixelsFeature} = globalThis.NkcolorEditPixelsFeature;
+          const {geometryMetadata} = globalThis.NkcolorCropGeometry;
+          // 16x16 unrotated image, rotated 180 deg (quarter_turns=2).
+          // Top 4 unrotated rows (y in 0..4) are bright border (scale=2.4),
+          // while the cropped photo (unrotated y in 4..16, rotated y in 0..12)
+          // has uniform grey=240 and scale=1.0.
+          const width = 16, height = 16;
+          const geometry = {
+            quarter_turns: 2,
+            flip_horizontal: false,
+            flip_vertical: false,
+            rotation: 0,
+            crop: [0, 0, 1, 0.75],
+            crop_modified: true,
+            autocrop: false,
+            autocrop_buffer: 0,
+            debug_crop: false,
+          };
+          const cropGeometry = geometryMetadata(geometry, [0, 0, 1, 1], [height, width]);
+          const liveCanvas = document.createElement('canvas');
+          let recoveryOn = true;
+          let lastHistograms = null;
+          const seenCropBounds = [];
+          const identityOutput = {
+            curves: {
+              master: [[0, 0], [1, 1]],
+              red: [[0, 0], [1, 1]],
+              green: [[0, 0], [1, 1]],
+              blue: [[0, 0], [1, 1]],
+            },
+            temperature: 0,
+            balance: [0, 0, 0],
+            contrast: 0,
+            brightness: 0,
+            grading: {shadows: [0, 0], midtones: [0, 0], highlights: [0, 0]},
+            luminance: 0,
+            saturation: 0,
+            vibrance: 0,
+            hue: 0,
+            lch: {lightness: [[0, 0], [1, 1]], chroma: [[0, 0], [1, 1]], hue: [], hue_offset: 0},
+          };
+          const feature = new EditPixelsFeature({
+            elements: {liveCanvas},
+            curves: {
+              evaluate: (_points, x) => x,
+              curveIsIdentity: () => true,
+              hueCurveIsIdentity: () => true,
+            },
+            services: {
+              createBaseImage: () => new Image(),
+              output: () => identityOutput,
+              highlightRecovery: () => recoveryOn,
+              geometry: () => geometry,
+              cropGeometry: () => cropGeometry,
+              outputSize: (w, h) => [w, h],
+              createCanvas: () => document.createElement('canvas'),
+              activeId: () => 'hdr-rot-test',
+              densityBounds: () => null,
+              requestProbe: async () => ({}),
+              setHistograms: value => { lastHistograms = value; },
+              clearHistograms: () => { lastHistograms = null; },
+              recordTiming: () => {},
+              now: () => 100,
+              schedule: callback => callback(),
+            },
+          });
+          // Attach an HDR math hook that records the bounds it received and
+          // scales pixel brightness down whenever max scale in those bounds > 1.
+          feature.math = {
+            ...feature.math,
+            hdrOutputLuts: () => null,
+            editPixelsHdr: (src, scale, w, h, crop, _luts, _offsets, _output, target) => {
+              seenCropBounds.push(crop.slice());
+              const x0 = Math.floor(crop[0] * w), x1 = Math.ceil(crop[2] * w);
+              const y0 = Math.floor(crop[1] * h), y1 = Math.ceil(crop[3] * h);
+              let peak = 1.0;
+              for (let y = y0; y < y1; y++) {
+                for (let x = x0; x < x1; x++) {
+                  const s = scale ? scale[y * w + x] : 1.0;
+                  if (s > peak) peak = s;
+                }
+              }
+              // Simulate shoulder effect: higher peak lowers 240 pixels.
+              const factor = peak > 1.01 ? 0.85 : 1.0;
+              for (let i = 0; i < src.length; i += 4) {
+                target[i] = Math.round(src[i] * factor);
+                target[i + 1] = Math.round(src[i + 1] * factor);
+                target[i + 2] = Math.round(src[i + 2] * factor);
+                target[i + 3] = 255;
+              }
+            },
+          };
+
+          const makeRgba = value => {
+            const buf = new ArrayBuffer(width * height * 4);
+            const arr = new Uint8ClampedArray(buf);
+            for (let i = 0; i < arr.length; i += 4) {
+              arr[i] = value; arr[i + 1] = value; arr[i + 2] = value; arr[i + 3] = 255;
+            }
+            return buf;
+          };
+          const makeScale = (borderScale, innerScale) => {
+            const buf = new ArrayBuffer(width * height * 4);
+            const arr = new Float32Array(buf);
+            for (let y = 0; y < height; y++) {
+              for (let x = 0; x < width; x++) {
+                arr[y * width + x] = y < 4 ? borderScale : innerScale;
+              }
+            }
+            return buf;
+          };
+
+          // Case 1: unclipped inside rotated crop (border has 2.4, crop has 1.0).
+          // Must map rotated crop [0, 0, 1, 0.75] -> unrotated [0, 0.25, 1, 1]
+          // so peak stays 1.0 and sky stays at 240 (NOT pulled down to 204).
+          feature.acceptClientBase(
+            {width, height, rgba: makeRgba(240), highlightScale: makeScale(2.4, 1.0)},
+            'key-unclipped',
+          );
+          feature.renderLive();
+          const unclippedPeakBin = lastHistograms.liveHistograms.white.lastIndexOf(
+            Math.max(...lastHistograms.liveHistograms.white),
+          );
+
+          // Case 2: genuinely clipped inside crop (innerScale=1.8).
+          // Histogram must reflect the HDR shoulder output (204), not baseImage (240).
+          feature.acceptClientBase(
+            {width, height, rgba: makeRgba(240), highlightScale: makeScale(1.0, 1.8)},
+            'key-clipped',
+          );
+          feature.renderLive();
+          const clippedOnPeakBin = lastHistograms.liveHistograms.white.lastIndexOf(
+            Math.max(...lastHistograms.liveHistograms.white),
+          );
+          const clippedOnSourceBin = lastHistograms.sourceHistograms.white.lastIndexOf(
+            Math.max(...lastHistograms.sourceHistograms.white),
+          );
+
+          // Case 3: toggle highlight recovery OFF -> histogram returns to 240.
+          recoveryOn = false;
+          feature.acceptClientBase(
+            {width, height, rgba: makeRgba(240)},
+            'key-off',
+          );
+          feature.renderLive();
+          const offPeakBin = lastHistograms.liveHistograms.white.lastIndexOf(
+            Math.max(...lastHistograms.liveHistograms.white),
+          );
+
+          feature.dispose();
+          return {
+            firstCropBounds: seenCropBounds[0],
+            unclippedPeakBin,
+            clippedOnPeakBin,
+            clippedOnSourceBin,
+            offPeakBin,
+          };
+        })()
+        """
+    )
+
+    assert result["firstCropBounds"] == pytest.approx([0.0, 0.25, 1.0, 1.0], abs=1e-9)
+    assert result["unclippedPeakBin"] == 240
+    assert result["clippedOnPeakBin"] == 204
+    assert result["clippedOnSourceBin"] == 204
+    assert result["offPeakBin"] == 240

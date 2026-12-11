@@ -162,10 +162,84 @@
     };
   }
 
+  /** Map one rotated display pixel back to normalized raw-scan coordinates. */
+  function displayPixelToRaw(
+    displayX,
+    displayY,
+    outputWidth,
+    outputHeight,
+    sourceWidth,
+    sourceHeight,
+    cosine,
+    sine,
+    flipHorizontal,
+    flipVertical,
+    quarterTurns,
+  ) {
+    const dx = displayX - outputWidth / 2;
+    const dy = displayY - outputHeight / 2;
+    let rawX = (cosine * dx + sine * dy + sourceWidth / 2) / sourceWidth;
+    let rawY = (-sine * dx + cosine * dy + sourceHeight / 2) / sourceHeight;
+    if (flipHorizontal) rawX = 1 - rawX;
+    if (flipVertical) rawY = 1 - rawY;
+    const turns = ((Math.trunc(Number(quarterTurns) || 0) % 4) + 4) % 4;
+    for (let step = 0; step < turns; step += 1) {
+      [rawX, rawY] = [1 - rawY, rawX];
+    }
+    return [rawX, rawY];
+  }
+
+  /** Map the displayed crop back to an enclosing box in unrotated scan coordinates. */
+  function recoveryRawBounds(geometry, cropGeometry, fallbackSourceShape = null) {
+    if (!cropGeometry || !Array.isArray(cropGeometry.real_crop)) return [0, 0, 1, 1];
+    const [left, top, right, bottom] = clampBounds(cropGeometry.real_crop);
+    const data = geometry || {};
+    const quarterTurns = ((Math.trunc(Number(data.quarter_turns) || 0) % 4) + 4) % 4;
+    const flipHorizontal = Boolean(data.flip_horizontal);
+    const flipVertical = Boolean(data.flip_vertical);
+    const angle = Number(data.rotation) || 0;
+    const [rawHeight, rawWidth] = shapeOf(cropGeometry.source_shape || fallbackSourceShape || [1, 1]);
+    const orientedShape = quarterTurns % 2 === 0 ? [rawHeight, rawWidth] : [rawWidth, rawHeight];
+    const sourceHeight = orientedShape[0];
+    const sourceWidth = orientedShape[1];
+    const [outputHeight, outputWidth] = shapeOf(
+      cropGeometry.output_shape
+      || expandedRotationGeometry([0, 0, 1, 1], angle, orientedShape).outputShape,
+    );
+    const radians = angle * Math.PI / 180;
+    const cosine = Math.cos(radians);
+    const sine = Math.sin(radians);
+    const corners = [
+      [left, top],
+      [right, top],
+      [right, bottom],
+      [left, bottom],
+    ].map(([x, y]) => displayPixelToRaw(
+      x * outputWidth,
+      y * outputHeight,
+      outputWidth,
+      outputHeight,
+      sourceWidth,
+      sourceHeight,
+      cosine,
+      sine,
+      flipHorizontal,
+      flipVertical,
+      quarterTurns,
+    ));
+    return clampBounds([
+      Math.min(...corners.map(point => point[0])),
+      Math.min(...corners.map(point => point[1])),
+      Math.max(...corners.map(point => point[0])),
+      Math.max(...corners.map(point => point[1])),
+    ]);
+  }
+
   root.NkcolorCropGeometry = Object.freeze({
     geometryMetadata,
     expandedRotationGeometry,
     insetBounds,
     rotateBounds,
+    recoveryRawBounds,
   });
 })(typeof globalThis === 'undefined' ? this : globalThis);

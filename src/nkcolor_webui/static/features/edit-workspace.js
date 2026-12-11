@@ -428,6 +428,7 @@
       this.features.pixels.invalidateCrop();
       // A crop or geometry edit may change the image's size on screen.
       this.features.viewport.relayout({resize: true});
+      if (this.state.highlight_recovery) this.features.pixels.queueLive?.();
       this.features.pixels.queueHistograms();
       this.services.updateActiveThumbnail();
       return this.features.frameLists.render({sections: ['edit']});

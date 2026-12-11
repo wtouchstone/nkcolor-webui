@@ -14,7 +14,7 @@ import pytest
 
 from browser_harness import CHROME, running_blank_browser
 
-from nkcolor_webui.app import geometry_metadata
+from nkcolor_webui.app import geometry_metadata, recovery_raw_bounds
 
 
 pytestmark = pytest.mark.skipif(not CHROME.is_file(), reason="Google Chrome is required")
@@ -46,6 +46,7 @@ CASES = [
     {"autocrop_buffer": 24.0, "rotation": 3.0, "quarter_turns": 3},
     {"autocrop_buffer": 1000.0},
     {"debug_crop": True, "rotation": 0.5},
+    {"quarter_turns": 2, "autocrop": False, "crop": [0.0037335723, 0.0335787595, 0.9885005974, 0.9372676454], "crop_modified": True},
 ]
 
 
@@ -112,6 +113,20 @@ def test_server_result_carries_the_source_of_the_browser_calculation():
 
     assert result["detected_raw"] == pytest.approx(list(DETECTED))
     assert result["source_shape"] == list(SHAPE)
+
+
+@pytest.mark.parametrize("overrides", CASES, ids=range(len(CASES)))
+def test_browser_recovery_raw_bounds_equals_server(browser, overrides):
+    geometry = _geometry(overrides)
+    expected = list(recovery_raw_bounds(geometry, DETECTED, SHAPE))
+    actual = browser.evaluate(
+        "(() => {"
+        f"const g = {json.dumps(geometry)};"
+        f"const meta = globalThis.NkcolorCropGeometry.geometryMetadata(g, {json.dumps(list(DETECTED))}, {json.dumps(list(SHAPE))});"
+        "return globalThis.NkcolorCropGeometry.recoveryRawBounds(g, meta);"
+        "})()"
+    )
+    assert actual == pytest.approx(expected, abs=1e-9)
 
 
 @pytest.mark.parametrize("rotation", [2.0, 5.0, 20.0, -20.0, 45.0])

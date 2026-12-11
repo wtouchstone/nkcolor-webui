@@ -453,12 +453,13 @@ editPreviewFeature=new EditPreviewFeature({
         geometryRequest.catch(()=>{});
         try{
           statusEvent('image.preview.browser',{stage:'browser-source-start',operation_id:imageOpenOperationId,capture_id:item?.id||null});
-          const ready=await editPixelsFeature.ensureBase(original);
+          const [ready,geometry]=await Promise.all([editPixelsFeature.ensureBase(original),geometryRequest]);
           statusEvent('image.preview.browser',{stage:'browser-source-done',operation_id:imageOpenOperationId,capture_id:item?.id||null,ready:Boolean(ready)});
           if(signal.aborted){const err=new Error('The preview was cancelled.');err.name='AbortError';throw err}
           if(ready){
+            editWorkspace?.acceptPreviewGeometry(geometry);
             editPixelsFeature.renderLive();
-            const geometry=await geometryRequest,canvas=$('livePreview');
+            const canvas=$('livePreview');
             return{client:true,width:canvas.width,height:canvas.height,geometry};
           }
         }catch(error){if(signal.aborted)throw error}

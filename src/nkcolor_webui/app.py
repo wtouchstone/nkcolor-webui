@@ -1025,7 +1025,7 @@ class EditorPreviewCache:
         self.detected_crop = detected_crop
         self.values = StageCache(32 * 1024 * 1024)
         self.inversions = StageCache(80 * 1024 * 1024)
-        self.highlight_scales = StageCache(32 * 1024 * 1024)
+        self.highlight_scales = StageCache(64 * 1024 * 1024)
         self.drag_results = StageCache(80 * 1024 * 1024)
         self.dee_results = StageCache(80 * 1024 * 1024)
         self.cms_results = StageCache(80 * 1024 * 1024)
@@ -1273,6 +1273,9 @@ class EditorPreviewCache:
                 if settings.highlight_recovery
                 else None
             )
+            if settings.highlight_recovery and scale_entry is None:
+                build_inversion()
+                scale_entry = self.highlight_scales.get(inversion_key)
             scale_map = None if scale_entry is None else scale_entry.value
             rec_bounds = (
                 recovery_raw_bounds(
