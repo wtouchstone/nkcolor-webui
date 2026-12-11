@@ -1288,7 +1288,11 @@ class EditorPreviewCache:
                 if settings.highlight_recovery
                 else None
             )
-            if settings.highlight_recovery and scale_entry is None:
+            if (
+                settings.highlight_recovery
+                and scale_entry is None
+                and hasattr(self.editor, "render_preview_inversion_with_scale")
+            ):
                 build_inversion()
                 scale_entry = self.highlight_scales.get(inversion_key)
             scale_map = None if scale_entry is None else scale_entry.value

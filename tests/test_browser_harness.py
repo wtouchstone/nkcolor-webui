@@ -116,8 +116,12 @@ def test_this_mac_uses_cached_test_chromium_when_available():
         assert CHROME == installed
 
 
-def test_cached_chromium_command_uses_legacy_headless_mode():
-    command = _chrome_command(9222, "/tmp/profile")
+def test_cached_chromium_command_uses_legacy_headless_mode(monkeypatch):
+    import browser_harness
+
+    cached = Path("/cache/chromium-112/Chromium")
+    monkeypatch.setattr(browser_harness, "_PLAYWRIGHT_CHROMIUM", [cached])
+    command = _chrome_command(9222, "/tmp/profile", browser_path=cached)
 
     assert "--headless" in command
     assert "--headless=new" not in command

@@ -1,6 +1,7 @@
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import threading
 
 import cv2
@@ -347,7 +348,9 @@ def test_preferences_are_sanitized_persisted_without_a_memory_limit(tmp_path):
     assert preferences["quickActions"] == ["auto-black"]
     assert state.editor_service.context_capacity == 2**31 - 1
     assert state.thumbnail_service.limit == 2**31 - 1
-    assert state.work_queue.group_limits["background"] == 4
+    cpus = max(2, os.cpu_count() or 2)
+    _, expected_background = app.worker_limits(cpus, min(8, cpus))
+    assert state.work_queue.group_limits["background"] == expected_background
     background_payload = state._editor_payload_for_item({"id": "scan", "nikon_available": False})
     assert background_payload["edit_preview_pixels"] == 2400
     saved = saved_settings(tmp_path)

@@ -166,6 +166,8 @@ def test_output_renderer_native_backend_matches_the_python_backend():
 
 def test_output_stage_runs_after_the_unchanged_nikon_post_cms_pixels():
     capture = Path(__file__).resolve().parents[2] / "images/verification/ls50/complete-20260902"
+    if not (capture / "manifest.json").is_file():
+        pytest.skip("local LS-50 verification capture is not present")
     session = NikonEditSession(capture)
     identity = EditSettings.from_mapping({"cms": False})
     edited_payload = {"cms": False, "output": COMBINED_OUTPUT}
