@@ -239,6 +239,69 @@ pub unsafe extern "C" fn edit_grading_offsets(params: *const f64, out: *mut f32)
     unsafe { edit::grading_offsets(view(params, 6), view_mut(out, 768)) }
 }
 
+/// Unclipped HDR `outputLuts`: 3 by 4096 float32 values plus 3 top slopes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_hdr_output_luts(
+    params: *const f64,
+    length: usize,
+    out: *mut f32,
+    top_slopes: *mut f32,
+) {
+    unsafe {
+        edit::hdr_output_luts(
+            view(params, length),
+            view_mut(out, 3 * edit::HDR_LUT_LEN),
+            view_mut(top_slopes, 3),
+        )
+    }
+}
+
+/// Single-shoulder HDR `editPixels` over `width * height` RGBA8 pixels plus
+/// optional per-pixel `scale` (`float32`, length `scale_len`).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn edit_pixels_hdr(
+    source: *const u8,
+    scale: *const f32,
+    scale_len: usize,
+    width: usize,
+    height: usize,
+    crop_left: f64,
+    crop_top: f64,
+    crop_right: f64,
+    crop_bottom: f64,
+    hdr_luts: *const f32,
+    top_slopes: *const f32,
+    offsets: *const f32,
+    controls: *const f64,
+    controls_length: usize,
+    target: *mut u8,
+    histograms: *mut u32,
+) {
+    unsafe {
+        let bytes = width * height * 4;
+        let scale_slice = if scale.is_null() || scale_len == 0 {
+            &[]
+        } else {
+            view(scale, scale_len)
+        };
+        let histograms = if histograms.is_null() { None } else { Some(view_mut(histograms, 1024)) };
+        edit::edit_pixels_hdr(
+            view(source, bytes),
+            scale_slice,
+            width,
+            height,
+            [crop_left, crop_top, crop_right, crop_bottom],
+            view(hdr_luts, 3 * edit::HDR_LUT_LEN),
+            view(top_slopes, 3),
+            view(offsets, 768),
+            view(controls, controls_length),
+            view_mut(target, bytes),
+            histograms,
+        )
+    }
+}
+
 /// `editPixels` over `bytes` RGBA bytes. `histograms` may be null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn edit_pixels(
@@ -307,17 +370,55 @@ pub unsafe extern "C" fn precal_light_codes(pixels: *const u16, values: usize, t
     unsafe { precal::light_codes(view(pixels, values), view(tables, 3 * 65_536), view_mut(out, values)) }
 }
 
-/// Highlight recovery: corrected codes through the extended tables.
+/// Unclipped highlight recovery: chroma-preserving in-gamut RGB16 plus
+/// per-pixel display-space scale (`f32`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn precal_highlight_unclipped_codes(
+    codes: *const u16,
+    values: usize,
+    rendered: *const u16,
+    tables: *const f64,
+    entries: usize,
+    output_lut: *const u16,
+    out: *mut u16,
+    scale_out: *mut f32,
+) {
+    unsafe {
+        precal::highlight_unclipped_codes(
+            view(codes, values),
+            view(rendered, 3 * entries),
+            view(tables, 3 * entries),
+            entries,
+            view(output_lut, 65_536),
+            view_mut(out, values),
+            view_mut(scale_out, values / 3),
+        )
+    }
+}
+
+/// Highlight recovery: standalone Column 5 chroma-preserving + ratio shoulder.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn precal_highlight_codes(
     codes: *const u16,
     values: usize,
+    rendered: *const u16,
     tables: *const f64,
     entries: usize,
     headroom: f64,
+    output_lut: *const u16,
     out: *mut u16,
 ) {
-    unsafe { precal::highlight_codes(view(codes, values), view(tables, 3 * entries), entries, headroom, view_mut(out, values)) }
+    unsafe {
+        precal::highlight_codes(
+            view(codes, values),
+            view(rendered, 3 * entries),
+            view(tables, 3 * entries),
+            entries,
+            headroom,
+            view(output_lut, 65_536),
+            view_mut(out, values),
+        )
+    }
 }
 
 #[unsafe(no_mangle)]

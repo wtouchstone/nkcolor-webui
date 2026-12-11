@@ -70,19 +70,22 @@ EXPECTED_STYLE_HASHES = {
     # histogram".
     # 2026-11-23: the Pre-calibration panel gained "Picked greys", "Grey
     # dropper" and "Clear picked greys", so every later element moves.
+    # 2026-12-10: moved default visible floating help paragraphs into title
+    # tooltips across Edit, Export, and Preferences, and set #followSession
+    # default to "Follow session".
     (1280, 900): {
-        "scan": "1c5b673fe8ff9592aa66d83ebdc2340bfb43d1691dbda4b39320f0fb5aa2a0af",
-        "precalibration": "33d9d4ef256a87a9779479e79b9e3e01ec238027d46b9f0fadf9f06e24137ace",
-        "edit": "8677c4e56d5d24be0503297898105e02efae1a35a3575b8bef733fe704fe3073",
-        "export": "5fcbad008bb5d9e11cb0f6308531cb672d6470ca7e13f7998263f0453aa835b8",
-        "viewer": "2c86fe6a82cc8b86d960a89a280ccedd7a119afc81c23eeeeb336c51466539e7",
+        "scan": "e44d3b588b7d4e5b7f6ab0d492118c92180d768b90677393a65be12f2eceb142",
+        "precalibration": "67ba46ca1d64bedfc0f508e2b46d35601f2e2c97f503f085f151596640554e21",
+        "edit": "db067263c8ca7cf0588743107dbeffaf747d020f3a324f3f0ea099d057a0f2f8",
+        "export": "7b9cfcab72407840774264d114b58785171167f315202d59c835b1af90527f9b",
+        "viewer": "9db946d30dda5efa1a0d7e2158b88badca4ae03691424980d8d60bb29b7811bb",
     },
     (780, 700): {
-        "scan": "72e3c583075ed3027d33b5da004437a74c1ace16e5d52d3ad258d21ae3df7ec6",
-        "precalibration": "fa15f837bb89db8f70a12757194077332eb7abf0c8e0160b4b901c956a892f7b",
-        "edit": "939201ad070518e07f3be21d73fbed5029a7d3764275c27217bb84897599201e",
-        "export": "1234e9fa9c5310c69b27d1c47358686f3f104e70e3b083b54023b6bda74fee1f",
-        "viewer": "7f1877f8a2b70acb4f1a0b224b3c4a34e4ed37bf4391de6ffe1d993646dbffd0",
+        "scan": "7dd33ee0e61dc87e07e9ec20a72d96a30e62f56805d054db6adab534cd9ef444",
+        "precalibration": "f0fb1e76131fc71ee987ad32c2473eaac2faa8f2bf24c0fa0443042979a6aef7",
+        "edit": "915387954235055ceadabfb4ef5d9c45586f143a2ff215ca667dfd1088adf795",
+        "export": "668cef89797d82c00387bde99e46c16f3b3e56a10a3fdcbea36510a6c65a2712",
+        "viewer": "d2f9122265113ce42b531ef5e2921bb0fb698260c9953f1608a71c251edb8f0d",
     },
 }
 
@@ -138,7 +141,7 @@ def test_legacy_stylesheet_is_retired():
     assert not (STATIC / "style.css").exists()
 
 
-def test_split_contains_642_unique_rules():
+def test_split_contains_644_unique_rules():
     # 2026-10-05: +2 rules hide the spinner arrows on the frame card's scan index;
     # +1 rule makes the hidden attribute win over every display rule.
     # 2026-10-09: -2 rules for the old sidebar roll-preview toggle; the hue
@@ -182,10 +185,12 @@ def test_split_contains_642_unique_rules():
     # 2026-11-23: +6: the grey dropper's card cursor and pressed button, the
     # hover line and label on the density curve, the picked grey fill and
     # key swatch (642).
+    # 2026-12-05: +2: a scanner task row's columns and its status text, so a
+    # frame name keeps its width beside long step times (644).
     proposed = Counter(_rules(_combined_styles()))
 
-    assert sum(proposed.values()) == 642
-    assert len(proposed) == 642
+    assert sum(proposed.values()) == 644
+    assert len(proposed) == 644
     assert set(proposed.values()) == {1}
     assert all((STYLES / name).read_text().strip() for name in STYLE_PARTS)
 

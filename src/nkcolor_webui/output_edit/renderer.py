@@ -14,7 +14,51 @@ from .grading import apply_tables_python, build_grading_offsets
 from .lch import apply_lch_edits, lch_is_identity
 from .native import native_kernels
 from .settings import OutputSettings, coerce_output_settings
-from .tones import build_tone_tables
+from .tones import FS16, HDR_TABLE_MAX, build_hdr_tone_tables, build_tone_tables
+
+_HIGHLIGHT_WHITE_PERCENTILE = 99.95
+_HIGHLIGHT_BLOCK_SIZE = 4
+_HIGHLIGHT_KNEE_MIN = 0.80
+_HIGHLIGHT_KNEE_ALPHA = 1.5
+
+
+def _adaptive_knee(peak: float) -> float:
+    if peak <= 1.0:
+        return 1.0
+    span = 1.0 - _HIGHLIGHT_KNEE_MIN
+    return _HIGHLIGHT_KNEE_MIN + span / (1.0 + (_HIGHLIGHT_KNEE_ALPHA / span) * (float(peak) - 1.0))
+
+
+def _ratio_c1_shoulder(values: np.ndarray, knee: float, peak: float) -> np.ndarray:
+    arr = np.asarray(values, dtype=np.float64)
+    if peak <= 1.0 or knee >= 1.0:
+        return np.clip(arr, 0.0, 1.0)
+    span_in = float(peak) - float(knee)
+    span_out = 1.0 - float(knee)
+    r = span_in / span_out
+    u = np.clip((arr - knee) / span_in, 0.0, 1.0)
+    rolled = knee + span_out * (1.0 - np.power(1.0 - u, r))
+    positive = np.where(arr > 0.0, arr, 0.0)
+    return np.where(arr <= knee, positive, np.where(arr >= peak, 1.0, rolled))
+
+
+def _stable_highlight_samples(values: np.ndarray) -> np.ndarray:
+    samples = np.asarray(values, dtype=np.float64)
+    if samples.ndim == 2 and min(samples.shape) >= _HIGHLIGHT_BLOCK_SIZE:
+        height = (samples.shape[0] // _HIGHLIGHT_BLOCK_SIZE) * _HIGHLIGHT_BLOCK_SIZE
+        width = (samples.shape[1] // _HIGHLIGHT_BLOCK_SIZE) * _HIGHLIGHT_BLOCK_SIZE
+        blocks = samples[:height, :width].reshape(
+            height // _HIGHLIGHT_BLOCK_SIZE,
+            _HIGHLIGHT_BLOCK_SIZE,
+            width // _HIGHLIGHT_BLOCK_SIZE,
+            _HIGHLIGHT_BLOCK_SIZE,
+        )
+        rows = (blocks[:, :, :, 0] + blocks[:, :, :, 1]) + (
+            blocks[:, :, :, 2] + blocks[:, :, :, 3]
+        )
+        total = (rows[:, 0, :] + rows[:, 1, :]) + (rows[:, 2, :] + rows[:, 3, :])
+        samples = total / 16.0
+    return samples.reshape(-1)
 
 
 _AUTO_BACKEND = object()
@@ -33,6 +77,55 @@ class PreparedOutput:
         return (self.tables, self.grading_offsets)[index]
 
 
+@dataclass(frozen=True)
+class PreparedHdrOutput:
+    tables: Optional[np.ndarray]
+    top_slopes: Optional[np.ndarray]
+    grading_offsets: Optional[np.ndarray]
+
+
+def _crop_slice(shape: Tuple[int, int], bounds) -> Tuple[slice, slice]:
+    height, width = int(shape[0]), int(shape[1])
+    if bounds is None:
+        return slice(0, height), slice(0, width)
+    left, top, right, bottom = (float(v) for v in bounds)
+    row0 = max(0, min(height - 1, int(np.floor(top * height))))
+    row1 = max(row0 + 1, min(height, int(np.ceil(bottom * height))))
+    col0 = max(0, min(width - 1, int(np.floor(left * width))))
+    col1 = max(col0 + 1, min(width, int(np.ceil(right * width))))
+    return slice(row0, row1), slice(col0, col1)
+
+
+def _eval_hdr_python(
+    source: np.ndarray,
+    scale: Optional[np.ndarray],
+    prepared: PreparedHdrOutput,
+) -> np.ndarray:
+    vals = source.astype(np.float64) / float(FS16)
+    if scale is not None:
+        vals = vals * scale[..., None].astype(np.float64)
+    if prepared.tables is not None and prepared.top_slopes is not None:
+        out = np.empty_like(vals)
+        max_idx = FS16
+        step_inv = float(max_idx) / HDR_TABLE_MAX
+        for ch in range(3):
+            tbl = prepared.tables[ch].astype(np.float64)
+            slope = float(prepared.top_slopes[ch])
+            x = vals[..., ch]
+            pos = np.clip(x, 0.0, HDR_TABLE_MAX) * step_inv
+            idx = np.minimum(pos.astype(np.int64), max_idx - 1)
+            frac = pos - idx
+            interp = tbl[idx] + (tbl[idx + 1] - tbl[idx]) * frac
+            over = tbl[-1] + (x - HDR_TABLE_MAX) * slope
+            out[..., ch] = np.maximum(np.where(x >= HDR_TABLE_MAX, over, interp), 0.0)
+        vals = out
+    if prepared.grading_offsets is not None:
+        luma_f = vals[..., 0] * 0.2126 + vals[..., 1] * 0.7152 + vals[..., 2] * 0.0722
+        luma = np.rint(np.clip(luma_f, 0.0, 1.0) * float(FS16)).astype(np.int64)
+        vals = np.maximum(vals + prepared.grading_offsets[luma].astype(np.float64) / float(FS16), 0.0)
+    return vals
+
+
 class OutputRenderer:
     """Apply all normal output controls to an RGB uint16 image."""
 
@@ -42,6 +135,7 @@ class OutputRenderer:
         self._backend = backend
         self.cache_capacity = int(cache_capacity)
         self._cache = OrderedDict()
+        self._hdr_cache = OrderedDict()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -80,6 +174,198 @@ class OutputRenderer:
                 while len(self._cache) > self.cache_capacity:
                     self._cache.popitem(last=False)
         return prepared
+
+    def prepare_hdr(self, value: object) -> PreparedHdrOutput:
+        settings = coerce_output_settings(value)
+        key = self._key(settings)
+        with self._lock:
+            cached = self._hdr_cache.get(key)
+            if cached is not None:
+                self._hdr_cache.move_to_end(key)
+                return cached
+        tone = build_hdr_tone_tables(settings)
+        tables, slopes = (None, None) if tone is None else tone
+        prepared = PreparedHdrOutput(
+            tables, slopes, build_grading_offsets(settings.grading)
+        )
+        if self.cache_capacity:
+            with self._lock:
+                self._hdr_cache[key] = prepared
+                self._hdr_cache.move_to_end(key)
+                while len(self._hdr_cache) > self.cache_capacity:
+                    self._hdr_cache.popitem(last=False)
+        return prepared
+
+    def hdr_peak(
+        self,
+        image: np.ndarray,
+        scale: Optional[np.ndarray],
+        value: object,
+        *,
+        prepared: Optional[PreparedHdrOutput] = None,
+        recovery_bounds=None,
+        tile_rows: int = 256,
+    ) -> float:
+        """Measure the in-crop 4x4 block-averaged 99.95th percentile peak after
+        unclipped output tone edits and grading."""
+        settings = coerce_output_settings(value)
+        source = np.asarray(image)
+        selected = self.prepare_hdr(settings) if prepared is None else prepared
+        row_slice, col_slice = _crop_slice(source.shape[:2], recovery_bounds)
+        sub_img = source[row_slice, col_slice]
+        sub_scale = None if scale is None else scale[row_slice, col_slice]
+        backend = self.backend
+        samples = []
+        step = max(4, (int(tile_rows) // 4) * 4)
+        for row in range(0, sub_img.shape[0], step):
+            band_img = sub_img[row : row + step]
+            band_scale = None if sub_scale is None else sub_scale[row : row + step]
+            if backend is not None:
+                samples.append(
+                    backend.output_edit_hdr_samples(
+                        band_img,
+                        band_scale,
+                        selected.tables,
+                        selected.top_slopes,
+                        selected.grading_offsets,
+                    )
+                )
+            else:
+                vals = _eval_hdr_python(band_img, band_scale, selected)
+                samples.append(_stable_highlight_samples(np.max(vals, axis=2)))
+        if not samples:
+            return 1.0
+        merged = samples[0] if len(samples) == 1 else np.concatenate(samples)
+        if merged.size == 0:
+            return 1.0
+        if backend is not None:
+            peak = backend.percentile(merged, _HIGHLIGHT_WHITE_PERCENTILE)
+        else:
+            peak = float(np.percentile(merged, _HIGHLIGHT_WHITE_PERCENTILE))
+        return max(1.0, float(peak))
+
+    def apply_hdr(
+        self,
+        image: np.ndarray,
+        scale: Optional[np.ndarray],
+        value: object,
+        *,
+        peak: Optional[float] = None,
+        prepared: Optional[PreparedHdrOutput] = None,
+        recovery_bounds=None,
+    ) -> np.ndarray:
+        """Apply unclipped output edits + ONE conservative ratio-preserving
+        peak-adaptive smooth C1 shoulder (`k_min = 0.80`)."""
+        settings = coerce_output_settings(value)
+        source = np.asarray(image)
+        if source.dtype != np.uint16 or source.ndim != 3 or source.shape[2] != 3:
+            raise TypeError("output pixels must be an H by W by 3 uint16 image")
+        selected = self.prepare_hdr(settings) if prepared is None else prepared
+        resolved_peak = (
+            self.hdr_peak(
+                source,
+                scale,
+                settings,
+                prepared=selected,
+                recovery_bounds=recovery_bounds,
+            )
+            if peak is None
+            else float(peak)
+        )
+        backend = self.backend
+        if backend is not None:
+            output = backend.output_edit_hdr_rgb16(
+                source,
+                scale,
+                selected.tables,
+                selected.top_slopes,
+                selected.grading_offsets,
+                resolved_peak,
+            )
+        else:
+            vals = _eval_hdr_python(source, scale, selected)
+            knee = _adaptive_knee(resolved_peak)
+            if resolved_peak > 1.0 + 1e-9 and knee < 1.0 - 1e-9:
+                m = np.max(vals, axis=2)
+                touch = m > knee
+                if np.any(touch):
+                    m_out = _ratio_c1_shoulder(m[touch], knee, resolved_peak)
+                    vals[touch] *= (m_out / m[touch])[:, None]
+            output = np.rint(np.clip(vals, 0.0, 1.0) * float(FS16)).astype(np.uint16)
+        if lch_is_identity(settings):
+            return output
+        return apply_lch_edits(output, settings)
+
+    def apply_hdr_tiled(
+        self,
+        image: np.ndarray,
+        scale: Optional[np.ndarray],
+        value: object,
+        *,
+        recovery_bounds=None,
+        tile_rows: int = 128,
+    ) -> np.ndarray:
+        """Apply single-shoulder HDR output edits in place, one band at a time."""
+        settings = coerce_output_settings(value)
+        prepared = self.prepare_hdr(settings)
+        peak = self.hdr_peak(
+            image,
+            scale,
+            settings,
+            prepared=prepared,
+            recovery_bounds=recovery_bounds,
+        )
+        for row in range(0, image.shape[0], tile_rows):
+            band_scale = None if scale is None else scale[row : row + tile_rows]
+            image[row : row + tile_rows] = self.apply_hdr(
+                image[row : row + tile_rows],
+                band_scale,
+                settings,
+                peak=peak,
+                prepared=prepared,
+            )
+        return image
+
+    def render_8bit_hdr(
+        self,
+        base: np.ndarray,
+        scale: Optional[np.ndarray],
+        value: object,
+        *,
+        recovery_bounds=None,
+        tile_rows: int = 512,
+        to_8bit: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    ) -> Tuple[np.ndarray, Dict[str, object]]:
+        """Apply single-shoulder HDR output edits at 16-bit precision, then
+        convert to 8-bit display pixels."""
+        convert = rgb16_to_rgb8 if to_8bit is None else to_8bit
+        started = perf_counter()
+        settings = coerce_output_settings(value)
+        prepared = self.prepare_hdr(settings)
+        peak = self.hdr_peak(
+            base,
+            scale,
+            settings,
+            prepared=prepared,
+            recovery_bounds=recovery_bounds,
+        )
+        output = np.empty(base.shape, dtype=np.uint8)
+        for row in range(0, base.shape[0], tile_rows):
+            band_scale = None if scale is None else scale[row : row + tile_rows]
+            rendered = self.apply_hdr(
+                base[row : row + tile_rows],
+                band_scale,
+                settings,
+                peak=peak,
+                prepared=prepared,
+            )
+            output[row : row + len(rendered)] = convert(rendered)
+        return output, {
+            "quality": "full-8-bit",
+            "render_ms": (perf_counter() - started) * 1000.0,
+            "shape": list(output.shape),
+            "highlight_post_peak": peak,
+        }
 
     @property
     def backend(self):

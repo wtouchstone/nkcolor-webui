@@ -112,3 +112,17 @@ def test_server_result_carries_the_source_of_the_browser_calculation():
 
     assert result["detected_raw"] == pytest.approx(list(DETECTED))
     assert result["source_shape"] == list(SHAPE)
+
+
+@pytest.mark.parametrize("rotation", [2.0, 5.0, 20.0, -20.0, 45.0])
+def test_the_auto_crop_stays_inside_the_manual_crop_area(rotation):
+    """Crop fuzzing, 2026-12-06: on Berlin frame 001 (detected frame against
+    the bottom edge) the auto crop reached 0.5 px past the manual crop area
+    at 2 degrees and 8.5 px at 20. The first drag cut those pixels off."""
+    detected = (0.0375, 0.0779, 0.9645, 0.9987)
+    result = geometry_metadata(_geometry({"rotation": rotation}), detected, (986, 1489))
+    safe, movement, real = result["safe_crop"], result["movement_crop"], result["real_crop"]
+
+    for box in (safe, real):
+        assert box[0] >= movement[0] - 1e-12 and box[1] >= movement[1] - 1e-12
+        assert box[2] <= movement[2] + 1e-12 and box[3] <= movement[3] + 1e-12

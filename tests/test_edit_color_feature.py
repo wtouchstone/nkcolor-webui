@@ -664,7 +664,7 @@ def test_feature_owns_the_default_probe_endpoint_wheel_and_exact_algorithms(brow
     assert result["green"] == [[20 / 255, 0], [150 / 255, 1]]
     assert result["blue"] == [[30 / 255, 0], [100 / 255, 1]]
     assert result["exact"] == "Modified from exact Nikon · Analysis rectangle"
-    assert result["wheel"] == "84223665c4fcfbe9e0cd68a672753fe89e90dccc5669a1588cd3d7000049f9a8"
+    assert result["wheel"] == "6b67648f54848c6c5654c70ef3ccd81a2fa20fdab12fd88d0494427c3d764afd"
 
 
 def test_owned_lifecycle_preserves_live_and_completed_edit_order(browser):

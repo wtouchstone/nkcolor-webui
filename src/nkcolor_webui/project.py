@@ -296,9 +296,13 @@ class Project:
                 )
                 items.append(item)
             except Exception as error:
+                try:
+                    metadata = self.metadata_for(image)
+                except Exception:
+                    metadata = self.sidecar / self.item_id(image)
                 item = ProjectItem(
                     self.item_id(image), image, "unreadable", None, str(error),
-                    metadata=self.metadata_for(image),
+                    metadata=metadata,
                 )
                 items.append(item)
             if on_item is not None and on_item(item) is False:

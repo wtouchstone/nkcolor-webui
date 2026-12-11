@@ -231,3 +231,49 @@ def test_render_slots_must_be_positive():
     with pytest.raises(ValueError, match="must be positive"):
         ThumbnailService(limit=2, render_slots=0)
 
+
+def test_superseded_waiter_skips_redundant_factory_execution():
+    service = ThumbnailService(limit=4, render_slots=1)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    calls = []
+
+    def first_factory():
+        calls.append("v1")
+        first_started.set()
+        assert release_first.wait(timeout=5)
+        return b"v1"
+
+    def second_factory():
+        calls.append("v2")
+        return b"v2"
+
+    def third_factory():
+        calls.append("v3")
+        return b"v3"
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        f1 = executor.submit(service.get_or_render, "frame", "frame:v1", first_factory)
+        assert first_started.wait(timeout=5)
+        # Queue v2 while slot is busy, then supersede v2 with v3 before v2 starts.
+        f2 = executor.submit(service.get_or_render, "frame", "frame:v2", second_factory)
+        # Wait until f2 registers its flight.
+        for _ in range(200):
+            with service._lock:
+                if "frame:v2" in service._flights:
+                    break
+            threading.Event().wait(0.005)
+        f3 = executor.submit(service.get_or_render, "frame", "frame:v3", third_factory)
+        for _ in range(200):
+            with service._lock:
+                if "frame:v3" in service._flights:
+                    break
+            threading.Event().wait(0.005)
+        release_first.set()
+        assert f1.result(timeout=5) == b"v1"
+        assert f3.result(timeout=5) == b"v3"
+        assert f2.result(timeout=5) == b"v3"
+
+    assert calls == ["v1", "v3"]
+    assert service.get("frame:v3") == b"v3"
+

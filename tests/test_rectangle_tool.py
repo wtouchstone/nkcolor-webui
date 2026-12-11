@@ -228,3 +228,29 @@ def test_100_move_drag_has_fixed_listeners_and_bounded_callbacks(browser):
         "stateAllocations": 100,
         "rectAllocations": 100,
     }
+
+
+def test_a_crop_that_starts_outside_its_bounds_moves_inside_them(browser):
+    """Crop fuzzing, 2026-12-06: a start crop wider than the bounds or outside
+    them gave a move or resize result past 0..1."""
+    result = browser.evaluate(
+        """
+        (() => {
+          const adapter=NkcolorRectangleTool.createCropRectangleAdapter({movementBounds:()=>[.1,.1,.9,.9]});
+          const state={rect:[0,0,1,.95],rotation:4,autocrop:false,crop_modified:true};
+          const box={left:0,top:0,width:100,height:100};
+          const move=adapter.begin({kind:'move'},state,{normalized:[.5,.5],screen:[50,50]},box);
+          const resize=adapter.begin({kind:'resize',handle:'e'},state,{normalized:[1,.5],screen:[100,50]},box);
+          return {
+            move:adapter.update(move,{normalized:[.8,.7],screen:[80,70]},box).rect,
+            resize:adapter.update(resize,{normalized:[.6,.5],screen:[60,50]},box).rect,
+          };
+        })()
+        """
+    )
+
+    for rect in result.values():
+        assert rect[0] >= 0.1 - 1e-9 and rect[1] >= 0.1 - 1e-9
+        assert rect[2] <= 0.9 + 1e-9 and rect[3] <= 0.9 + 1e-9
+        assert rect[2] > rect[0] and rect[3] > rect[1]
+    assert result["resize"] == pytest.approx([0.1, 0.1, 0.6, 0.9])

@@ -64,6 +64,8 @@ class PrecalibrationKey:
     inversion_balance: object = None
     #: The LS-5000 black mode (``nkcolor.nikon.ls5000_black``); "off" is Nikon's.
     ls5000_black: str = "off"
+    #: Shadow colour roll-off toward grey near film base; False is Nikon's.
+    shadow_rolloff: bool = False
 
     @classmethod
     def from_payload(cls, source: SourceKey, payload: Mapping[str, object]):
@@ -81,6 +83,7 @@ class PrecalibrationKey:
             analysis_rect=settings.analysis_rect,
             inversion_balance=settings.inversion_balance,
             ls5000_black=settings.ls5000_black,
+            shadow_rolloff=settings.shadow_rolloff,
         )
 
 

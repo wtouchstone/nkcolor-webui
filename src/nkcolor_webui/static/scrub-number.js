@@ -76,7 +76,12 @@
         // Pointer capture is optional for older browsers and detached controls.
       }
       try {
-        if (this.element.requestPointerLock) this.element.requestPointerLock();
+        // Chrome answers with a promise and can refuse the lock (for
+        // example just after the user left a lock with Escape). The drag
+        // then uses client coordinates. An uncaught refusal logged an
+        // error (crop fuzzing, 2026-12-06).
+        const request = this.element.requestPointerLock ? this.element.requestPointerLock() : null;
+        if (request && typeof request.catch === 'function') request.catch(() => {});
       } catch (_error) {
         // Continue with normal client coordinates when pointer lock is unavailable.
       }

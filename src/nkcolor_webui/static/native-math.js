@@ -140,6 +140,52 @@
       return Float64Array.from(values);
     }
 
+    const HDR_LUT_LEN = 4096;
+
+    function hdrOutputLuts(output) {
+      const parameters = lutParameters(output);
+      const out = native.block('hdr luts', 3 * HDR_LUT_LEN * 4).pointer;
+      const slopesOut = native.block('hdr slopes', 3 * 4).pointer;
+      api.edit_hdr_output_luts(native.put('lut parameters', parameters), parameters.length, out, slopesOut);
+      return {
+        tables: native.view(Float32Array, out, 3 * HDR_LUT_LEN).slice(),
+        topSlopes: native.view(Float32Array, slopesOut, 3).slice(),
+      };
+    }
+
+    function editPixelsHdr(source, scale, width, height, crop, hdrLuts, gradeOffsets, output, target, histogramCounts = null) {
+      if (typeof api.edit_pixels_hdr !== 'function' || typeof api.edit_hdr_output_luts !== 'function') {
+        return editPixels(source, target, outputLuts(output), gradeOffsets, output, histogramCounts);
+      }
+      const controls = controlParameters(output);
+      const sourcePointer = native.put('source', source, source);
+      const scaleLen = scale && scale.length === width * height ? scale.length : 0;
+      const scalePointer = scaleLen ? native.put('hdr scale', scale, scale) : 0;
+      const targetPointer = native.block('target', source.length).pointer;
+      const hdrPointer = native.put('hdr edit luts', hdrLuts.tables);
+      const slopesPointer = native.put('hdr edit slopes', hdrLuts.topSlopes);
+      const offsetPointer = native.put('edit offsets', joined(gradeOffsets, Float32Array));
+      const controlPointer = native.put('controls', controls);
+      const histogramPointer = histogramCounts ? native.block('histograms', 4096).pointer : 0;
+      if (histogramCounts) native.view(Uint32Array, histogramPointer, 1024).fill(0);
+      const bounds = Array.isArray(crop) && crop.length === 4 ? crop : [0, 0, 1, 1];
+      api.edit_pixels_hdr(
+        sourcePointer, scalePointer, scaleLen,
+        width, height,
+        Number(bounds[0]) || 0, Number(bounds[1]) || 0, Number(bounds[2]) || 1, Number(bounds[3]) || 1,
+        hdrPointer, slopesPointer, offsetPointer, controlPointer, controls.length,
+        targetPointer, histogramPointer,
+      );
+      target.set(native.view(Uint8Array, targetPointer, source.length));
+      if (histogramCounts) {
+        const counts = native.view(Uint32Array, histogramPointer, 1024);
+        for (let channel = 0; channel < 4; channel += 1) {
+          for (let code = 0; code < 256; code += 1) histogramCounts[channel][code] += counts[channel * 256 + code];
+        }
+      }
+      return target;
+    }
+
     function outputLuts(output) {
       const parameters = lutParameters(output);
       const out = native.block('luts', 768).pointer;
@@ -240,8 +286,10 @@
     return Object.freeze({
       ...reference,
       outputLuts,
+      hdrOutputLuts,
       gradingOffsets,
       editPixels,
+      editPixelsHdr,
       measureClipping,
       countRgbHistograms,
       countLchHistograms,

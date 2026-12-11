@@ -36,6 +36,48 @@ FORMAT = "nkcolor-prepared-image-v2"
 QUALITIES = ("draft", "display", "editor")
 #: The optional highlight headroom grid's array name.
 HEADROOM = "headroom"
+
+
+def _array_path(folder: Path, metadata: Mapping[str, object], name: str) -> Path:
+    """The file of one saved array. Each save writes new file names, listed in
+    the metadata, so a rescan never replaces a file that an open frame still
+    maps: Windows refuses that ("Access is denied", user report 2026-12-04).
+    Metadata from before has no list and uses the fixed names."""
+    files = metadata.get("files") if isinstance(metadata, Mapping) else None
+    if isinstance(files, Mapping) and isinstance(files.get(name), str):
+        return folder / str(files[name])
+    return folder / f"{name}.npy"
+
+
+def _write_array(folder: Path, name: str, array: np.ndarray) -> str:
+    """Write one array under a new file name and return that name."""
+    filename = f"{name}.{uuid.uuid4().hex[:16]}.npy"
+    target = folder / filename
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        with temporary.open("wb") as stream:
+            np.save(stream, np.ascontiguousarray(array, dtype=np.uint16), allow_pickle=False)
+        os.replace(temporary, target)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return filename
+
+
+def _remove_unlisted_arrays(folder: Path, metadata: Mapping[str, object]) -> None:
+    """Remove array files the metadata no longer lists. A file that an open
+    frame still maps cannot go on Windows; a later save removes it."""
+    files = metadata.get("files") if isinstance(metadata, Mapping) else None
+    keep = set(files.values()) if isinstance(files, Mapping) else set()
+    for path in folder.glob("*.npy"):
+        if path.name in keep:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
 _BUILD: Optional[str] = None
 
 
@@ -244,7 +286,7 @@ class PreparedImageStore:
             _METADATA[str(target)] = (state, copy.deepcopy(metadata))
 
     @staticmethod
-    def _lazy(folder: Path, names, records: Mapping[str, object]) -> LazySources:
+    def _lazy(folder: Path, names, records: Mapping[str, object], metadata=None) -> LazySources:
         """Arrays read on first use and checked against their saved shape."""
         def check(name: str, image: np.ndarray) -> np.ndarray:
             if image.dtype != np.uint16 or list(image.shape) != records[name]["shape"]:
@@ -252,7 +294,8 @@ class PreparedImageStore:
             return image
 
         def loader(name: str):
-            return lambda: np.load(folder / f"{name}.npy", mmap_mode="r", allow_pickle=False)
+            path = _array_path(folder, metadata or {}, name)
+            return lambda: np.load(path, mmap_mode="r", allow_pickle=False)
 
         return LazySources(
             {name: loader(name) for name in names},
@@ -269,7 +312,11 @@ class PreparedImageStore:
             record = None if metadata is None else (metadata.get("arrays") or {}).get(HEADROOM)
             if isinstance(record, dict):
                 try:
-                    grid = np.load(self._folder(key) / f"{HEADROOM}.npy", mmap_mode="r", allow_pickle=False)
+                    grid = np.load(
+                        _array_path(self._folder(key), metadata, HEADROOM),
+                        mmap_mode="r",
+                        allow_pickle=False,
+                    )
                     if grid.dtype == np.uint16 and list(grid.shape) == list(record.get("shape", ())):
                         image = replace(image, headroom=grid)
                 except (OSError, ValueError):
@@ -283,20 +330,16 @@ class PreparedImageStore:
             if metadata is None:
                 return
             folder = self._folder(key)
-            target = folder / f"{HEADROOM}.npy"
-            temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
             array = np.ascontiguousarray(grid, dtype=np.uint16)
-            try:
-                with temporary.open("wb") as stream:
-                    np.save(stream, array, allow_pickle=False)
-                os.replace(temporary, target)
-            finally:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            files = metadata.get("files")
+            if not isinstance(files, dict):
+                # Older metadata: keep its fixed names for the previews
+                files = {name: f"{name}.npy" for name in metadata.get("arrays", {}) if name != HEADROOM}
+            files[HEADROOM] = _write_array(folder, HEADROOM, array)
+            metadata["files"] = files
             metadata.setdefault("arrays", {})[HEADROOM] = _array_record(array)
             self._write_metadata(key, metadata)
+            _remove_unlisted_arrays(folder, metadata)
 
     def _load(self, key: str, source: Path) -> Optional[PreparedImage]:
         with self._lock(key):
@@ -311,7 +354,7 @@ class PreparedImageStore:
                 ):
                     return self._lazy_image(folder, metadata, arrays)
                 sources = {
-                    quality: np.load(folder / f"{quality}.npy", mmap_mode="r", allow_pickle=False)
+                    quality: np.load(_array_path(folder, metadata, quality), mmap_mode="r", allow_pickle=False)
                     for quality in QUALITIES
                 }
                 if any(
@@ -323,7 +366,7 @@ class PreparedImageStore:
                 if metadata.get("infrared"):
                     infrared_sources = {
                         quality: np.load(
-                            folder / f"{quality}-infrared.npy",
+                            _array_path(folder, metadata, f"{quality}-infrared"),
                             mmap_mode="r",
                             allow_pickle=False,
                         )
@@ -354,7 +397,7 @@ class PreparedImageStore:
                 return None
 
     def _lazy_image(self, folder: Path, metadata, arrays) -> PreparedImage:
-        sources = self._lazy(folder, QUALITIES, arrays)
+        sources = self._lazy(folder, QUALITIES, arrays, metadata)
         infrared_sources: Mapping[str, np.ndarray] = {}
         if metadata.get("infrared"):
             names = [f"{quality}-infrared" for quality in QUALITIES]
@@ -363,7 +406,7 @@ class PreparedImageStore:
             for quality in QUALITIES:
                 if arrays[f"{quality}-infrared"]["shape"] != arrays[quality]["shape"][:2]:
                     raise ValueError("the prepared infrared previews do not match")
-            infrared = self._lazy(folder, names, arrays)
+            infrared = self._lazy(folder, names, arrays, metadata)
             infrared_sources = LazySources(
                 {quality: (lambda quality=quality: infrared[f"{quality}-infrared"]) for quality in QUALITIES}
             )
@@ -412,39 +455,14 @@ class PreparedImageStore:
         with self._lock(key):
             folder = self._folder(key)
             folder.mkdir(parents=True, exist_ok=True)
-            for quality in QUALITIES:
-                target = folder / f"{quality}.npy"
-                temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-                try:
-                    with temporary.open("wb") as stream:
-                        np.save(
-                            stream,
-                            np.ascontiguousarray(sources[quality], dtype=np.uint16),
-                            allow_pickle=False,
-                        )
-                    os.replace(temporary, target)
-                finally:
-                    try:
-                        temporary.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+            files = {
+                quality: _write_array(folder, quality, sources[quality]) for quality in QUALITIES
+            }
             if infrared_sources:
                 for quality in QUALITIES:
-                    target = folder / f"{quality}-infrared.npy"
-                    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-                    try:
-                        with temporary.open("wb") as stream:
-                            np.save(
-                                stream,
-                                np.ascontiguousarray(infrared_sources[quality], dtype=np.uint16),
-                                allow_pickle=False,
-                            )
-                        os.replace(temporary, target)
-                    finally:
-                        try:
-                            temporary.unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    files[f"{quality}-infrared"] = _write_array(
+                        folder, f"{quality}-infrared", infrared_sources[quality]
+                    )
             metadata = {
                 "format": FORMAT,
                 "source": self._source_record(source),
@@ -453,6 +471,7 @@ class PreparedImageStore:
                 "density_bounds_key": density_bounds_key,
                 "full_shape": [int(value) for value in full_shape],
                 "infrared": bool(infrared_sources),
+                "files": files,
                 "arrays": {
                     **{quality: _array_record(np.asarray(sources[quality])) for quality in QUALITIES},
                     **{
@@ -469,6 +488,7 @@ class PreparedImageStore:
                 },
             }
             self._write_metadata(key, metadata)
+            _remove_unlisted_arrays(folder, metadata)
         loaded = self.load(key, source)
         if loaded is None:
             raise RuntimeError("could not read the prepared image data")

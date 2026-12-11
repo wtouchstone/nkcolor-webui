@@ -35,6 +35,9 @@ def browser():
         page.evaluate(
             f"(0, eval)({json.dumps((MODULE.parents[1] / 'nikon-evidence.js').read_text())})"
         )
+        page.evaluate(
+            f"(0, eval)({json.dumps((MODULE.parents[1] / 'frame-status.js').read_text())})"
+        )
         page.evaluate(f"(0, eval)({json.dumps(BROWSER_STATE.read_text())})")
         page.evaluate(f"(0, eval)({json.dumps(FRAME_CARD.read_text())})")
         page.evaluate(f"(0, eval)({json.dumps(RECTANGLE_TOOL.read_text())})")

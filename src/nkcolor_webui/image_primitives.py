@@ -97,9 +97,66 @@ def thumbnail_film_pixels(
         in_rows = np.flatnonzero((rows >= left + x_trim) & (rows < right - x_trim))
         if in_columns.size and in_rows.size:
             parts.append(thumbnail[np.ix_(in_rows, in_columns)][..., :3].reshape(-1, 3))
+    parts = [part for part in parts if not _open_window(part, thumbnail)]
     if not parts:
         return None
     return np.concatenate(parts, axis=0)
 
 
-__all__ = ("display_negative", "encode_jpeg", "thumbnail_film_pixels")
+#: A frame window is bare light when nearly all of it (all but its darkest
+#: 5 %) passes this share of the strip's brightest light in every channel.
+#: Film base alone keeps the red channel under it, and a picture has
+#: denser parts than its base.
+OPEN_WINDOW_SHARE = 0.8
+
+
+def _open_window(part: np.ndarray, thumbnail: np.ndarray) -> bool:
+    """Whether a frame window of a holder shows bare light with no film in it.
+
+    A holder with more windows than film, such as an FH-835S with one strip
+    in it, publishes every window as a frame. Bare light through an empty
+    window is the brightest light on the thumbnail. Measured with the film,
+    it sets the white end of the stretch, and the film shows pale (user
+    report, 2026-12-04).
+    """
+    brightest = np.percentile(np.asarray(thumbnail)[..., :3].reshape(-1, 3), 99.9, axis=0)
+    darkest = np.percentile(part, 5, axis=0)
+    return bool(np.all(darkest >= OPEN_WINDOW_SHARE * brightest))
+
+
+def thumbnail_rows(
+    left: int,
+    right: int,
+    bounds: Optional[Sequence[int]],
+    height: int,
+    row_addresses: Optional[Sequence[int]] = None,
+) -> Tuple[int, int]:
+    """The thumbnail rows that a frame's X range ``left`` to ``right`` covers.
+
+    The rows of a strip thumbnail run across the film. A holder that takes
+    several strips side by side, such as the FH-835S, puts each strip in its
+    own band of rows, so a frame is a band of rows as well as a span of
+    columns. ``row_addresses`` gives the X address of each row; without it
+    the rows are spread evenly over the X range of ``bounds``
+    (``top, left, bottom, right``), the first row at the highest X: the
+    sensor reads out opposite to increasing X (nkscan
+    ``thumbnail::row_addresses``). The result is clamped to the thumbnail.
+    """
+    if row_addresses is not None and len(row_addresses) == height:
+        addresses = np.asarray(row_addresses, dtype=np.int64)
+        inside = np.flatnonzero((addresses >= left) & (addresses < right))
+        if not inside.size:
+            return 0, 0
+        return int(inside[0]), int(inside[-1]) + 1
+    if bounds is None:
+        return 0, height
+    _top, bound_left, _bottom, bound_right = (int(value) for value in bounds)
+    scale = (bound_right - bound_left) / max(1, height)
+    if scale <= 0:
+        return 0, height
+    row0 = max(0, min(height, round((bound_right - right) / scale)))
+    row1 = max(0, min(height, round((bound_right - left) / scale)))
+    return min(row0, row1), max(row0, row1)
+
+
+__all__ = ("display_negative", "encode_jpeg", "thumbnail_film_pixels", "thumbnail_rows")

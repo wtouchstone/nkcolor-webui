@@ -28,7 +28,7 @@ def _memory_limits(memory_limit_mb: int) -> Tuple[int, int]:
         raise ValueError("the editor memory limit must be a positive integer") from error
     if memory_mb <= 0:
         raise ValueError("the editor memory limit must be a positive integer")
-    editor_capacity = max(1, min(12, (memory_mb * 3 // 4) // 192))
+    editor_capacity = max(1, min(40, (memory_mb * 3 // 4) // 192))
     frame_context_bytes = max(64, memory_mb // 4) * _MEBIBYTE
     return editor_capacity, frame_context_bytes
 
@@ -111,10 +111,19 @@ class EditorService:
     def get_context(self, capture_id: str):
         return self._editor_contexts.get(str(capture_id))
 
+    @staticmethod
+    def _context_cache_key(capture_id: str, context: object) -> str:
+        banding = isinstance(context, dict) and bool(context.get("banding"))
+        return context_key(capture_id, banding=banding)
+
     def put_context(self, capture_id: str, context: object) -> None:
         key = str(capture_id)
         with self._active_lock:
-            keep = None if self._active is None else self._active.capture_id
+            keep = (
+                None
+                if self._active is None
+                else self._context_cache_key(self._active.capture_id, self._active.context)
+            )
             self._editor_contexts.put(key, context, keep=keep)
 
     def get_or_create_nikon_context(
@@ -163,9 +172,10 @@ class EditorService:
 
     def activate(self, capture_id: str, context: object) -> ActiveEditor:
         key = str(capture_id)
+        cache_key = self._context_cache_key(key, context)
         active = ActiveEditor(capture_id=key, context=context)
         with self._active_lock:
-            self._editor_contexts.put(key, context, keep=key)
+            self._editor_contexts.put(cache_key, context, keep=cache_key)
             self._active = active
         return active
 

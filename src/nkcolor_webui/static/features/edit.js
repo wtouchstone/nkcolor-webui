@@ -346,7 +346,7 @@
       return Promise.resolve(this._renderCurrent('rebuild')).then(() => true);
     }
 
-    select(item, showEditor = true) {
+    select(item, showEditor = true, options = {}) {
       if (this.disposed) return Promise.resolve(false);
       if (!item || typeof item !== 'object' || item.id === undefined || item.id === null) {
         return Promise.reject(new TypeError('EditFeature selection needs an image id.'));
@@ -369,6 +369,7 @@
         this.selectionPending = {
           item,
           showEditor: Boolean(showEditor),
+          follow: Boolean(options && options.follow),
           version,
           operationId,
           needsSelection,
@@ -448,7 +449,7 @@
     }
 
     async _performSelection(request) {
-      const {item, showEditor, version, operationId, needsSelection} = request;
+      const {item, showEditor, follow, version, operationId, needsSelection} = request;
       const started = this.services.now();
       let stage = 'begin';
       try {
@@ -463,7 +464,7 @@
             capture_id: item.id,
           });
           this.services.leaveCurrent(this._context('leave', {item, version}));
-          const result = await this.services.selectImage(item, {operationId});
+          const result = await this.services.selectImage(item, {operationId, follow: Boolean(follow)});
           this.services.report('image.open.browser', {
             stage: 'select-response',
             operation_id: operationId,

@@ -126,7 +126,7 @@ def test_client_precalibration_endpoints_send_reduced_16_bit_pixels_and_exact_ta
         gamma = np.arange(65536, dtype=np.uint16)
         profile = SimpleNamespace(name="test-profile")
 
-        def _build(self, _settings):
+        def build_model(self, _settings):
             parameters = SimpleNamespace(final_exposures=(120, 220, 320))
             tables = np.tile(np.arange(16384, dtype=np.uint16), (3, 1))
             return parameters, None, tables
@@ -194,7 +194,7 @@ def test_client_precalibration_model_does_not_force_unprepared_project_work(tmp_
         reference = np.asarray((0.1, 0.2, 0.3), dtype=np.float32)
         gamma = np.arange(65536, dtype=np.uint16)
 
-        def _build(self, _settings):
+        def build_model(self, _settings):
             parameters = SimpleNamespace(final_exposures=(120, 220, 320))
             tables = np.tile(np.arange(16384, dtype=np.uint16), (3, 1))
             return parameters, None, tables
@@ -235,7 +235,7 @@ def test_the_same_frame_setup_is_built_once_per_roll_state(tmp_path, monkeypatch
         reference = np.asarray((0.1, 0.2, 0.3), dtype=np.float32)
         gamma = np.arange(65536, dtype=np.uint16)
 
-        def _build(self, _settings):
+        def build_model(self, _settings):
             builds.append(1)
             parameters = SimpleNamespace(final_exposures=(120, 220, 320))
             return parameters, None, np.tile(np.arange(16384, dtype=np.uint16), (3, 1))
@@ -276,7 +276,7 @@ def test_the_browser_test_reference_fills_the_density_range_as_the_frame_setup_d
             seen["model"] = np.asarray(settings.density_bounds).tolist()
             return SimpleNamespace(rendered_tables=np.zeros((3, 4), dtype=np.uint16))
 
-        def _render_inversion(self, image, settings, recovery_bounds=None):
+        def render_inversion_source(self, image, settings, recovery_bounds=None):
             seen["render"] = np.asarray(settings.density_bounds).tolist()
             return (np.zeros(image.shape, dtype=np.uint16),)
 
@@ -511,8 +511,42 @@ def test_image_edits_live_in_app_data_without_a_roll_sidecar(tmp_path):
         0.8,
         0.9,
     ]
-    assert second.shared_ui_state()["state"]["geometry_drafts"][edit_key]["quarter_turns"] == 1
+    # Unapplied crop work is not saved: a refresh or a restart returns to the
+    # applied crop (user direction, 2026-12-07).
+    assert "geometry_drafts" not in second.shared_ui_state()["state"]
+    assert "geometry_draft" not in saved_image_edit(item["metadata"])
     second.close()
+
+
+def test_a_saved_unapplied_crop_from_an_older_build_is_not_restored(tmp_path):
+    """User direction, 2026-12-07: "do not apply unapplied crop work on
+    refresh. it should revert to what it was before". Builds before then
+    saved unapplied crop work in each image's record."""
+    from nkcolor_webui.app import image_edit_key
+
+    data = tmp_path / "app-data"
+    roll = tmp_path / "roll"
+    data.mkdir()
+    roll.mkdir()
+    _write_packed(roll / "frame-01.tiff")
+    first = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    first.open_project(roll, select_first=False)
+    item = next(iter(first.captures.values()))
+    edit_key = f"capture:{item['id']}"
+    first._project_repository(first.project).put(image_edit_key(item["id"]), {
+        "format": "nkcolor-image-edits-v1",
+        "edit": {"highlight_recovery": True},
+        "geometry_draft": {"quarter_turns": 1, "crop": [0.1, 0.2, 0.8, 0.9]},
+    })
+    first.close()
+
+    second = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
+    second.open_project(roll, select_first=False)
+    state = second.shared_ui_state()["state"]
+    second.close()
+
+    assert state["frame_edits"][edit_key]["highlight_recovery"] is True
+    assert "geometry_drafts" not in state
 
 
 def _legacy_edit(data: Path, roll: Path, image: Path, content: bytes) -> Path:

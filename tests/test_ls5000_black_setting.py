@@ -165,7 +165,7 @@ def test_the_inversion_tab_and_preferences_have_the_controls():
     tip = "Nikon Scan prevents the LS-8000 from ever rendering true black, unlike other Nikon scanners."
     assert f'<label class="toggle" title="{tip}"><input id="ls5000BlackClip" type="checkbox"><span>LS-8000 black point fix</span></label>' in inversion
     assert "field-help" not in inversion[inversion.index('id="ls5000BlackSection"'):inversion.index('id="ls5000ChannelMix"') + 200]
-    defaults = html[html.index("<h2>Defaults</h2>"):]
+    defaults = html[html.index("Defaults</h2>"):]
     defaults = defaults[:defaults.index("</section>")]
     assert 'id="preferenceDefaultLs5000BlackClip" type="checkbox"' in defaults
     assert f'<label class="toggle" title="{tip}"><input id="preferenceDefaultLs5000BlackClip" type="checkbox"><span>LS-8000 black point fix</span></label>' in defaults

@@ -222,7 +222,7 @@
     return adaptScanFrameRequest(value);
   }
 
-  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'nikon_note', 'infrared_available', 'super_fine', 'monochrome', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version'];
+  const PROJECT_ITEM_FIELDS = ['id', 'name', 'active', 'process', 'nikon_available', 'nikon_note', 'infrared_available', 'super_fine', 'monochrome', 'warning', 'render_warning', 'preview', 'frame', 'frame_offset', 'frame_rotation', 'prepared', 'cache_ready', 'cache_error', 'thumbnail_version', 'scan_hash'];
 
   function adaptProjectItem(value) {
     const source = record(value, 'project item');
@@ -269,6 +269,10 @@
       cache_ready: boolean(source.cache_ready, false, 'project item.cache_ready'),
       cache_error: nullableString(source.cache_error, 'project item.cache_error'),
       thumbnail_version: thumbnailVersion,
+      // The scan pixels' hash: a rescan writes the same file and keeps its
+      // ID, so pixels and thumbnails are keyed on this too (2026-12-02)
+      ...(nullableString(source.scan_hash, 'project item.scan_hash')
+        ? {scan_hash: source.scan_hash} : {}),
     };
   }
 

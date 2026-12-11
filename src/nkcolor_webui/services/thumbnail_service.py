@@ -154,7 +154,32 @@ class ThumbnailService:
 
         try:
             with self._render_slots:
-                rendered = _immutable_bytes(factory())
+                with self._lock:
+                    superseded = flight.invalidated
+                    newer_flight = None
+                    newer_cached = None
+                    if superseded:
+                        for active in self._flights.values():
+                            if active.capture_id == capture_id and not active.invalidated:
+                                newer_flight = active
+                                break
+                        if newer_flight is None:
+                            for entry in reversed(self._values.values()):
+                                if entry.capture_id == capture_id:
+                                    newer_cached = entry.data
+                                    break
+                if superseded and newer_cached is not None:
+                    rendered = newer_cached
+                elif superseded and newer_flight is not None:
+                    rendered = None
+                else:
+                    rendered = _immutable_bytes(factory())
+            if rendered is None and newer_flight is not None:
+                newer_flight.event.wait()
+                if newer_flight.error is not None:
+                    raise newer_flight.error
+                assert isinstance(newer_flight.value, bytes)
+                rendered = newer_flight.value
         except BaseException as error:
             with self._lock:
                 flight.error = error

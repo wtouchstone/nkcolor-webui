@@ -21,6 +21,7 @@ def browser():
     sources = [
         (STATIC / "glyphs.js").read_text(),
         (STATIC / "nikon-evidence.js").read_text(),
+        (STATIC / "frame-status.js").read_text(),
         (STATIC / "browser-resources.js").read_text(),
         (STATIC / "browser-state.js").read_text(),
         (STATIC / "image-thumbnail.js").read_text(),
@@ -60,6 +61,7 @@ def test_preview_to_scan_keeps_the_logical_card_and_uses_scan_first(browser):
           feature.update({scanFrames: [frame], libraryItems: [preview]});
           const card = list.firstElementChild;
           const previewSource = card.querySelector('img').dataset.loaded;
+          const previewCaption = card.textContent.trim();
           const scan = {
             id: 'scan-a', name: 'Scan', process: 'ready', cache_ready: true,
             thumbnail_version: 2,
@@ -72,6 +74,8 @@ def test_preview_to_scan_keeps_the_logical_card_and_uses_scan_first(browser):
             captureId: card.dataset.captureId,
             previewSource,
             scanSource: card.querySelector('img').dataset.loaded,
+            previewCaption,
+            scanCaption: card.textContent.trim(),
             precalibration: feature.precalibrationEntries().map(entry => [
               entry.key, entry.capture.id,
             ]),
@@ -89,6 +93,11 @@ def test_preview_to_scan_keeps_the_logical_card_and_uses_scan_first(browser):
     assert "id=preview-a" in result["previewSource"]
     assert "id=scan-a" in result["scanSource"]
     assert result["precalibration"] == [["frame:0", "scan-a"]]
+    # A scanned frame shows its strip number, then its file name (user
+    # direction, 2026-12-04: "put (1) at the beginning then the full name").
+    # A preview has no file of its own yet.
+    assert "Frame 1 · Preview" in result["previewCaption"]
+    assert "(1) Scan · Scanned" in result["scanCaption"]
 
 
 def test_38_item_refresh_reuses_nodes_and_preserves_scroll_and_focus(browser):
@@ -604,3 +613,80 @@ def test_the_same_edit_in_another_key_order_keeps_the_thumbnail_url(browser):
 
     assert result["reordered"] == result["first"]
     assert result["changed"] != result["first"]
+
+
+def test_the_precalibration_preview_sets_nikon_balance_on_the_thumbnail_url(browser):
+    # User direction, 2026-11-27: "Preview without Nikon color balance" in the
+    # Pre-calibration header overrides each frame's own setting; the saved
+    # edit stays and the Edit list keeps its own address.
+    result = browser.evaluate(
+        """
+        (() => {
+          const {FrameCard, createEditModeAdapter} = NkcolorFrameCard;
+          const {KeyedList} = NkcolorBrowserState;
+          const list = document.createElement('div');document.body.append(list);
+          const edit = {inversion_balance: {nikon: true}};
+          const feature = new NkcolorFrameLibraryFeature.FrameLibraryFeature({
+            elements: {editList: list},
+            components: {FrameCard, KeyedList, createEditModeAdapter},
+            thumbnails: {load: () => {}, release: () => {}},
+            readEdit: () => edit,
+            readServerId: () => 'server',
+          });
+          const item = {id: 'a', name: 'A', process: 'ready', cache_ready: true, thumbnail_version: 1};
+          const saved = feature.thumbnailSource(item);
+          const on = feature.thumbnailSource(item, {nikonBalance: true});
+          const off = feature.thumbnailSource(item, {nikonBalance: false});
+          const again = feature.thumbnailSource(item);
+          feature.dispose();list.remove();
+          return {saved, on, off, again, nikon: edit.inversion_balance.nikon};
+        })()
+        """
+    )
+
+    assert "nikon_balance" not in result["saved"] and result["again"] == result["saved"]
+    assert result["on"].endswith("&nikon_balance=1")
+    assert result["off"].endswith("&nikon_balance=0")
+    assert len({result["saved"], result["on"], result["off"]}) == 3
+    assert result["nikon"] is True
+
+
+def test_the_thumbnail_query_reads_the_nikon_balance_view():
+    from nkcolor_webui.models.http_boundaries import EditedThumbnailQuery
+
+    assert EditedThumbnailQuery.from_mapping({"id": "a", "v": "1"}).nikon_balance is None
+    assert EditedThumbnailQuery.from_mapping({"id": "a", "v": "1", "nikon_balance": "1"}).nikon_balance is True
+    assert EditedThumbnailQuery.from_mapping({"id": "a", "v": "1", "nikon_balance": "0"}).nikon_balance is False
+    import pytest
+    with pytest.raises(ValueError):
+        EditedThumbnailQuery.from_mapping({"id": "a", "v": "1", "nikon_balance": "off"})
+
+
+def test_a_rescan_of_the_same_file_changes_the_thumbnail_url(browser):
+    # User, 2026-12-02: "every scan is showing me the same image". A rescan
+    # keeps the frame's ID and thumbnail_version; only its pixels' hash moves.
+    result = browser.evaluate(
+        """
+        (() => {
+          const {FrameCard, createEditModeAdapter} = NkcolorFrameCard;
+          const {KeyedList} = NkcolorBrowserState;
+          const list = document.createElement('div');document.body.append(list);
+          const feature = new NkcolorFrameLibraryFeature.FrameLibraryFeature({
+            elements: {editList: list},
+            components: {FrameCard, KeyedList, createEditModeAdapter},
+            thumbnails: {load: () => {}, release: () => {}},
+            readEdit: () => ({}),
+            readServerId: () => 'server',
+          });
+          const item = {id: 'a', name: 'A', process: 'ready', cache_ready: true, thumbnail_version: 2};
+          const first = feature.thumbnailSource({...item, scan_hash: 'one'});
+          const same = feature.thumbnailSource({...item, scan_hash: 'one'});
+          const rescan = feature.thumbnailSource({...item, scan_hash: 'two'});
+          feature.dispose();list.remove();
+          return {first, same, rescan};
+        })()
+        """
+    )
+
+    assert result["same"] == result["first"]
+    assert result["rescan"] != result["first"]

@@ -164,7 +164,7 @@ def test_an_output_edit_reuses_the_base_and_a_base_setting_fetches_a_new_one(pag
     result = page.evaluate(
         r"""
         (async()=>{
-          const canvas=document.createElement('canvas');let payload=null;const requests=[];
+          const canvas=document.createElement('canvas');let payload=null;let pixels='a:one';const requests=[];
           const id=()=>[[0,0],[1,1]];
           const edit=()=>({curves:{red:id(),green:id(),blue:id()},matrix:[[1,0,0],[0,1,0],[0,0,1]],light:'tungsten',
             analysis_rect:null,density_bounds:null,output:{curves:{master:id()}},cms:true,highlight_recovery:false,
@@ -175,7 +175,7 @@ def test_an_output_edit_reuses_the_base_and_a_base_setting_fetches_a_new_one(pag
             services:{createBaseImage:()=>new Image(),basePayload:()=>payload,
               requestBase:async value=>{requests.push(value);return{clientPixels:{rgba:new ArrayBuffer(16),width:2,height:2}}},
               output:()=>({}),geometry:()=>({}),cropGeometry:()=>null,outputSize:(w,h)=>[w,h],
-              createCanvas:()=>document.createElement('canvas'),activeId:()=>'a',densityBounds:()=>null,
+              createCanvas:()=>document.createElement('canvas'),activeId:()=>'a',pixelsKey:()=>pixels,densityBounds:()=>null,
               requestProbe:async()=>({}),schedule:()=>{}},
           });
           payload=edit();await feature.ensureBase(false);
@@ -190,8 +190,12 @@ def test_an_output_edit_reuses_the_base_and_a_base_setting_fetches_a_new_one(pag
           payload=edit();payload.curves.red=[[0,0],[0.5,0.6],[1,1]];
           feature.acceptClientBase({rgba:new ArrayBuffer(16),width:2,height:2},feature.baseKeyFor(payload,false));
           payload.output.curves.master=[[0,0],[0.3,0.4],[1,1]];await feature.ensureBase(false);
-          return {afterOutput,afterRoc,afterDust,afterRebuild:requests.length};
+          const afterRebuild=requests.length;
+          // A rescan writes the same file: same frame ID and settings, new
+          // scan pixels (2026-12-02: "every scan is showing me the same image")
+          pixels='a:two';await feature.ensureBase(false);
+          return {afterOutput,afterRoc,afterDust,afterRebuild,afterRescan:requests.length};
         })()
         """
     )
-    assert result == {"afterOutput": 1, "afterRoc": 2, "afterDust": 3, "afterRebuild": 3}
+    assert result == {"afterOutput": 1, "afterRoc": 2, "afterDust": 3, "afterRebuild": 3, "afterRescan": 4}

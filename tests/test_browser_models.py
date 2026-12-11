@@ -674,15 +674,15 @@ def test_current_browser_calls_use_matching_request_serializers():
     expected_calls = (
         "api('/api/library/select',apiModels.serializeCaptureIdRequest(",
         "api('/api/library/delete',apiModels.serializeCaptureIdRequest(",
-        "api('/api/raw-negative.jpg',apiModels.serializeEmptyJsonRequest(",
-        "api('/api/crop-source.jpg',apiModels.serializeRenderRequest(",
-        "api('/api/edit-base.jpg',apiModels.serializeRenderRequest(",
-        "api('/api/pixel-probe',apiModels.serializePixelProbeRequest(",
+        "api('/api/raw-negative.jpg',withActiveCapture(apiModels.serializeEmptyJsonRequest(",
+        "api('/api/crop-source.jpg',withActiveCapture(apiModels.serializeRenderRequest(",
+        "api('/api/edit-base.jpg',withActiveCapture(apiModels.serializeRenderRequest(",
+        "api('/api/pixel-probe',withActiveCapture(apiModels.serializePixelProbeRequest(",
         "api('/api/level',apiModels.serializeLevelRequest(",
     )
     for call in expected_calls:
         assert call in application
-    assert "requestRender:(payload,{signal}={})=>api('/api/render',payload,{signal})" in application
+    assert "requestRender:(payload,{signal}={})=>api('/api/render',withActiveCapture(payload),{signal})" in application
     assert "serializePayload:apiModels.serializeRenderRequest" in application
     assert "this._request('/api/folders/create', payload)" in project
     assert "this._request('/api/project/open', payload)" in project
@@ -691,6 +691,19 @@ def test_current_browser_calls_use_matching_request_serializers():
     assert "createFolder:apiModels.serializeFolderCreateRequest" in application
     assert "this._request('/api/scanner/cancel', this._serializers.empty({}))" in scan
     assert "empty:apiModels.serializeEmptyJsonRequest" in application
-    assert application.count("api('/api/geometry',apiModels.serializeGeometry(") == 2
-    assert "requestGeometry:({geometry})=>editPreviewSnapshot().sourceMode==='raw'?api('/api/geometry',apiModels.serializeGeometry(geometry))" in application
+    assert application.count("api('/api/geometry',withActiveCapture(apiModels.serializeGeometry(") == 2
+    assert "requestGeometry:({geometry})=>editPreviewSnapshot().sourceMode==='raw'?api('/api/geometry',withActiveCapture(apiModels.serializeGeometry(geometry)))" in application
     assert "function cleanGeometry(geometry){const result=apiModels.serializeGeometry(geometry);delete result.debug_crop;return result}" in application
+
+
+def test_project_item_keeps_the_scan_hash_as_the_server_sends_it():
+    # 2026-12-02: a rescan writes the same file and keeps its ID; the scan
+    # pixels' hash tells the browser that the pixels changed
+    source = {"id": "abc", "name": "frame-01.tiff", "scan_hash": "f00d"}
+    result = run_models(f"models.adaptProjectItem({json.dumps(source)})")
+    assert result["ok"] is True
+    assert result["value"]["scan_hash"] == "f00d"
+    assert result["value"] == ProjectItemApiRecord.from_mapping(source).to_mapping()
+    plain = run_models("models.adaptProjectItem({id: 'abc', name: 'frame-01.tiff'})")
+    assert "scan_hash" not in plain["value"]
+    assert "scan_hash" not in ProjectItemApiRecord.from_mapping({"id": "abc", "name": "n"}).to_mapping()

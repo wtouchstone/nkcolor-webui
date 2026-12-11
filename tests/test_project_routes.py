@@ -77,8 +77,12 @@ class FakeProjectState:
         self.events.append(("thumbnail", capture_id))
         return b"raw-thumbnail"
 
-    def capture_edited_thumbnail(self, capture_id, *, allow_unprepared):
+    def capture_known(self, capture_id):
+        return capture_id != "gone"
+
+    def capture_edited_thumbnail(self, capture_id, *, allow_unprepared, nikon_balance=None):
         self.events.append(("edited-thumbnail", capture_id, allow_unprepared))
+        self.events.append(("nikon-balance", nikon_balance))
         return b"edited-thumbnail"
 
     def create_folder(self, parent, name):
@@ -178,16 +182,30 @@ def test_edited_library_thumbnail_get_uses_the_exact_work_queue_call():
     )
 
     _assert_immutable_jpeg(response, b"edited-thumbnail")
-    assert state.events == [("edited-thumbnail", "frame-a", True)]
+    assert state.events == [("edited-thumbnail", "frame-a", True), ("nikon-balance", None)]
     assert state.work_queue.calls[0][:3] == (
         "Update thumbnail Roll (001).tiff",
         WorkPriority.THUMBNAIL,
         {
             "category": "thumbnail",
-            "key": "edited-thumbnail:frame-a:revision-4",
+            "key": "edited-thumbnail:frame-a:revision-4:None",
             "group": "background",
         },
     )
+
+
+def test_edited_library_thumbnail_can_hide_nikon_balance_for_viewing():
+    # "Preview without Nikon color balance" (2026-11-27): the Pre-calibration
+    # card is rendered without Nikon's balance, under its own work key.
+    state = FakeProjectState()
+    project_routes.get(
+        HttpRequest.from_target(
+            "GET", "/api/library/edited-thumb.jpg?id=frame-a&v=revision-4&nikon_balance=0"
+        ),
+        state,
+    )
+    assert state.events == [("edited-thumbnail", "frame-a", True), ("nikon-balance", False)]
+    assert state.work_queue.calls[0][2]["key"] == "edited-thumbnail:frame-a:revision-4:False"
 
 
 def test_negative_download_get_sends_an_attached_tiff_from_the_work_queue():
@@ -368,3 +386,20 @@ def test_work_status_names_an_image_by_its_file_name():
     state.captures = {"3f6a116d30f24e80": {"name": "Scan (001).tiff"}}
     assert state.capture_label("3f6a116d30f24e80") == "Scan (001).tiff"
     assert state.capture_label("gone") == "gone"
+
+
+def test_a_thumbnail_for_a_capture_that_went_away_is_not_queued_work():
+    """User report 2026-12-04: "tired of these fucking failed items in the
+    queue". A page asked for the edited thumbnails of two scanner previews
+    cleared at eject; each request became an "Update thumbnail" work item that
+    failed with "unknown scan" and stayed in the failed list."""
+    state = FakeProjectState()
+
+    with pytest.raises(ValueError, match="unknown scan"):
+        project_routes.get(
+            HttpRequest.from_target("GET", "/api/library/edited-thumb.jpg?id=gone&v=1"),
+            state,
+        )
+
+    assert state.work_queue.calls == []
+    assert state.events == []

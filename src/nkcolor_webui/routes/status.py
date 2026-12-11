@@ -101,6 +101,7 @@ _STATIC_TYPES = {
     "image-viewport.js": "text/javascript; charset=utf-8",
     "crop-geometry.js": "text/javascript; charset=utf-8",
     "nikon-evidence.js": "text/javascript; charset=utf-8",
+    "frame-status.js": "text/javascript; charset=utf-8",
     "features/hotkeys.js": "text/javascript; charset=utf-8",
 }
 
@@ -130,19 +131,34 @@ def _log_tail(path: Optional[Path], query: LogTailQuery) -> RouteResponse:
 
 
 def _status_response(state) -> StatusResponse:
-    active_capture_id, active_serial = state.active_selection
-    capture = (
-        None
-        if active_capture_id is None
-        else str(state.captures[active_capture_id]["path"])
-    )
+    lock = getattr(state, "capture_lock", None)
+    if lock is not None:
+        with lock:
+            active_capture_id, active_serial = state.active_selection
+            active_item = (
+                state.captures.get(active_capture_id)
+                if active_capture_id is not None
+                else None
+            )
+            editor = state.editor
+            active_autocrop = state.autocrop
+    else:
+        active_capture_id, active_serial = state.active_selection
+        active_item = (
+            state.captures.get(active_capture_id)
+            if active_capture_id is not None
+            else None
+        )
+        editor = state.editor
+        active_autocrop = state.autocrop
+    capture = None if active_item is None else str(active_item["path"])
     autocrop = (
         None
-        if state.autocrop is None
+        if active_autocrop is None
         else {
-            "bounds": state.autocrop.bounds,
-            "confidence": state.autocrop.confidence,
-            "angle": state.autocrop.angle,
+            "bounds": active_autocrop.bounds,
+            "confidence": active_autocrop.confidence,
+            "angle": active_autocrop.angle,
         }
     )
     nkscan_version = state.scan_service.version()
@@ -151,13 +167,12 @@ def _status_response(state) -> StatusResponse:
         "active_capture_id": active_capture_id,
         "active_serial": active_serial,
         "library": state.library_items(),
-        "editor": state.editor is not None,
-        "cms_supported": bool(state.editor and state.editor.cms_supported),
+        "editor": editor is not None,
+        "cms_supported": bool(editor and editor.cms_supported),
         # Whether the LS-5000 black setting changes this image (LS-8000 only)
-        "ls5000_black_available": bool(getattr(state.editor, "ls5000_black_applies", False)),
+        "ls5000_black_available": bool(getattr(editor, "ls5000_black_applies", False)),
         "nikon_available": bool(
-            active_capture_id
-            and state.captures[active_capture_id].get("nikon_available")
+            active_item and active_item.get("nikon_available")
         ),
         "autocrop": autocrop,
         "nkscan_version": nkscan_version,
@@ -276,6 +291,11 @@ def post(request: HttpRequest, state) -> RouteResponse:
 
     if request.path == "/api/ui-state":
         update = SharedStateUpdateEnvelope.from_mapping(request.json)
+        # Real State accepts the validated envelope directly and returns an
+        # already-validated response dict; test doubles expect a plain mapping.
+        if hasattr(state, "_shared_ui_envelope_for"):
+            result = state.update_shared_ui_state(update)
+            return HttpResponse.json_response(result)
         response = SharedStateEnvelope.from_mapping(
             state.update_shared_ui_state(update.to_mapping())
         )

@@ -361,6 +361,7 @@ def test_ls50_multisampling_reaches_the_scan_command_and_the_controls():
     scanner = object.__new__(DirectNkscan)
     scanner.module = object()
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner._use = lambda _location, operation: operation(Session())
 
     assert scanner.capabilities("usb:ls-50")["max_samples"] == 16
@@ -379,6 +380,7 @@ def test_ls50_multisampling_reaches_the_scan_command_and_the_controls():
 def test_frame_thumbnail_uses_scanner_coordinates():
     scanner = object.__new__(DirectNkscan)
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.frames = [(20, 0, 60, 40)]
     scanner.thumbnail_bounds = (0, 0, 100, 40)
     scanner.thumbnail = np.zeros((40, 100, 3), dtype=np.uint16)
@@ -389,6 +391,7 @@ def test_frame_thumbnail_uses_scanner_coordinates():
 def test_frame_thumbnail_offset_moves_only_along_strip():
     scanner = object.__new__(DirectNkscan)
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.frames = [(20, 0, 60, 40)]
     scanner.thumbnail_bounds = (0, 0, 100, 40)
     scanner.thumbnail = np.broadcast_to(
@@ -402,6 +405,7 @@ def test_frame_thumbnail_offset_moves_only_along_strip():
 def test_frame_thumbnail_fallback_does_not_drift_down_a_long_strip():
     scanner = object.__new__(DirectNkscan)
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.frames = [(3200, 0, 3240, 40)]
     scanner.thumbnail_bounds = (0, 0, 4000, 40)
     scanner.thumbnail_frames = None
@@ -415,9 +419,42 @@ def test_frame_thumbnail_fallback_does_not_drift_down_a_long_strip():
     assert np.all(crop[:, 0] == 320)
 
 
+def test_frame_thumbnail_takes_its_own_strip_in_a_two_strip_holder():
+    """An FH-835S holds two strips side by side; each frame is one band of rows."""
+    scanner = object.__new__(DirectNkscan)
+    scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
+    scanner.frames = [(0, 0, 50, 40), (0, 60, 50, 100)]
+    scanner.thumbnail_bounds = (0, 0, 100, 100)
+    scanner.thumbnail_frames = None
+    scanner.thumbnail = np.broadcast_to(
+        np.arange(100, dtype=np.uint16)[:, None, None], (100, 100, 3)
+    ).copy()
+
+    first = scanner.frame_thumbnail(0, 0)
+    second = scanner.frame_thumbnail(1, 0)
+
+    # The first row is the highest X, so the low-X frame is at the bottom
+    assert first.shape == (40, 50, 3)
+    assert second.shape == (40, 50, 3)
+    assert first[0, 0, 0] == 60 and first[-1, 0, 0] == 99
+    assert second[0, 0, 0] == 0 and second[-1, 0, 0] == 39
+
+
+def test_frame_thumbnail_rows_follow_nkscan_row_addresses():
+    from nkcolor_webui.image_primitives import thumbnail_rows
+
+    rows = [100 * index + 50 for index in reversed(range(10))]  # first row highest
+    assert thumbnail_rows(300, 700, (0, 0, 10, 1000), 10, rows) == (3, 7)
+    assert thumbnail_rows(100, 400, (0, 0, 10, 1000), 10, rows) == (6, 9)
+    assert thumbnail_rows(100, 400, (0, 0, 10, 1000), 10) == (6, 9)
+    assert thumbnail_rows(0, 2000, (0, 0, 10, 1000), 10) == (0, 10)
+
+
 def test_frame_thumbnail_uses_nkscan_exact_full_gate_columns():
     scanner = object.__new__(DirectNkscan)
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.frames = [(20, 0, 60, 40)]
     scanner.thumbnail_bounds = (0, 0, 100, 40)
     scanner.thumbnail_frames = [(18, 78, 60)]
@@ -465,6 +502,7 @@ def test_perforation_preview_passes_the_user_adjusted_rectangle():
     scanner = object.__new__(DirectNkscan)
     scanner.module = object()
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.frames = [(2236, 0, 2236 + 5669, 3946)]
     scanner.base_density = [0.416, 0.773, 1.062]
     scanner._open = lambda _location: Session()
@@ -503,6 +541,7 @@ def test_ls8000_preview_requests_its_scanner_specific_nikon_meter():
     scanner = object.__new__(DirectNkscan)
     scanner.module = object()
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.frames = [(100, 20, 300, 220)]
     scanner._open = lambda _location: Session()
 
@@ -520,6 +559,7 @@ def test_direct_scanner_close_releases_session_for_cli_handoff():
 
     scanner = object.__new__(DirectNkscan)
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.session = Session()
     scanner.location = "usb:1"
     session = scanner.session
@@ -559,6 +599,7 @@ def test_failed_media_probe_discards_session_before_the_next_idle_poll():
     scanner = object.__new__(DirectNkscan)
     scanner.module = module
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.session = None
     scanner.location = None
 
@@ -640,6 +681,107 @@ def test_invalid_project_item_does_not_block_unloaded_scanner_status(caplog):
     assert "scanner status could not serialize project items" in caplog.text
 
 
+def test_holder_formats_follow_nkscan_and_a_fixed_format_reaches_discovery():
+    """User, 2026-12-04: a holder that takes one format (SA-21, FH-835) sets
+    it, whatever was chosen before."""
+    from nkcolor_webui.scanner import formats_of_holder
+
+    class Fixed:
+        vendor = "Nikon"
+        product = "LS-50 ED"
+        revision = "1.02"
+        model = "LS-50"
+        x_dpi_range = (1, 4000)
+        y_dpi_range = (1, 4000)
+        optical_dpi = 4000
+        max_frames = 6
+        thumbnail_dpi = (97, 97)
+        focus_range = (0, 1000)
+        max_samples = 16
+        framing = "perforation"
+        thumbnail = True
+        multi_line = True
+        eject = True
+        autofocus = True
+        hardware_metering = False
+        interleavings = []
+        film_format = "135"
+        film_formats = []
+
+    class Brownie:
+        framing = "thumbnail"
+        film_format = None
+        film_formats = ["645", "66", "67", "68", "69"]
+
+    class Published:
+        framing = "published"
+        film_format = None
+        film_formats = []
+
+    class Old:
+        framing = "thumbnail"
+
+    assert formats_of_holder(Fixed()) == {"fixed": "135", "choices": [], "used": True}
+    assert formats_of_holder(Brownie()) == {
+        "fixed": None, "choices": ["645", "66", "67", "68", "69"], "used": True,
+    }
+    assert formats_of_holder(Published())["used"] is False
+    assert formats_of_holder(Old()) is None
+
+    class Discovery:
+        frames = [(10, 20, 30, 40)]
+        thumbnail = None
+        thumbnail_bounds = None
+        thumbnail_frames = None
+
+    events = []
+
+    class Session:
+        @property
+        def capabilities(self):
+            events.append("capabilities")
+            return Fixed()
+
+        def media_loaded(self):
+            events.append("media_loaded")
+            return True
+
+        def discover_frames(self, **options):
+            self.options = options
+            return Discovery()
+
+        def close(self):
+            pass
+
+    class Module:
+        def __init__(self):
+            self.sessions = []
+
+        def Session(self, location):
+            self.sessions.append(Session())
+            return self.sessions[-1]
+
+    module = Module()
+    scanner = object.__new__(DirectNkscan)
+    scanner.module = module
+    scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
+    scanner.session = None
+    scanner.location = None
+    scanner.frames = []
+    scanner.thumbnail = None
+    scanner.thumbnail_bounds = None
+    scanner.thumbnail_frames = None
+
+    # nkscan reads the holder again only when a command meets the unit's
+    # change report, so the capabilities read sends one first.
+    assert scanner.capabilities("usb:ls-50")["holder_formats"]["fixed"] == "135"
+    assert events[:2] == ["media_loaded", "capabilities"]
+
+    scanner.discover("usb:ls-50", "67")
+    assert module.sessions[-1].options["format"] == "135"
+
+
 def test_thumbnail_discovery_uses_one_fresh_session_without_calibration_or_eject():
     class Discovery:
         frames = [(10, 20, 30, 40)]
@@ -699,6 +841,7 @@ def test_thumbnail_discovery_uses_one_fresh_session_without_calibration_or_eject
     scanner = object.__new__(DirectNkscan)
     scanner.module = module
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.session = stale
     scanner.location = "usb:ls-50"
     scanner.frames = []
@@ -768,6 +911,7 @@ def test_thumbnail_discovery_returns_pixels_for_both_nikon_framing_paths(
     scanner = object.__new__(DirectNkscan)
     scanner.module = object()
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.session = None
     scanner.location = None
     scanner.frames = []
@@ -831,6 +975,7 @@ def test_thumbnail_discovery_retries_once_if_the_fresh_session_closes():
     scanner = object.__new__(DirectNkscan)
     scanner.module = module
     scanner.lock = threading.Lock()
+    scanner.state_lock = threading.Lock()
     scanner.session = None
     scanner.location = None
     scanner.frames = []
@@ -918,6 +1063,7 @@ def test_eject_cleanup_removes_only_temporary_preview_files(tmp_path):
     )
     state.direct = object.__new__(DirectNkscan)
     state.direct.lock = threading.Lock()
+    state.direct.state_lock = threading.Lock()
     state.direct.frames = [(0, 0, 1, 1)]
     state.direct.thumbnail = np.zeros((1, 1, 3), dtype=np.uint16)
     state.direct.thumbnail_bounds = (0, 0, 1, 1)
@@ -1702,6 +1848,7 @@ def test_thumbnail_request_returns_while_one_direct_discovery_runs(tmp_path):
 
         def __init__(self):
             self.lock = threading.Lock()
+            self.state_lock = threading.Lock()
             self.frames = []
             self.thumbnail = None
             self.thumbnail_bounds = None
@@ -1796,6 +1943,56 @@ def test_a_changed_scan_index_does_not_claim_the_earlier_scan(tmp_path):
     state.close()
 
 
+def test_a_rescan_of_the_open_frame_opens_it_again(tmp_path):
+    """User report, 2026-12-02: after a rescan "raw negative button is NOT
+    working". Scan start closed the open frame and nothing opened it again."""
+    state = State(None, str(tmp_path / "missing-nkscan"), tmp_path)
+    image = tmp_path / "Scan (001).tiff"
+    _write_packed_frame(image)
+    capture = state.project.capture_for(image)
+    capture_id = state._capture_id(image)
+    state.captures[capture_id] = {
+        "id": capture_id,
+        "path": capture,
+        "image": image,
+        "metadata": state.project.metadata_for(image),
+        "preview": False,
+        "frame": 0,
+    }
+    state.scanner_scan_ids[0] = capture_id
+    state.active_capture_id = capture_id
+    state.job.enqueue_scan = lambda options: options
+    submitted = []
+    state.work_queue.submit = lambda label, priority, work, **options: submitted.append(options["key"])
+
+    started = state.start_scan({
+        "scan_folder": str(tmp_path),
+        "nikon_pipeline": False,
+        "name_prefix": "Scan (",
+        "name_digits": 3,
+        "name_suffix": ")",
+        "starting_index": 1,
+        "frame_items": [{
+            "frame": 1,
+            "queued": True,
+            "rect": [10, 0, 110, 40],
+            "scan_index": 1,
+            "replace_scan_capture_id": capture_id,
+        }],
+    })
+    assert started["frame_items"][0]["_replacement"]["capture_id"] == capture_id
+    assert state.active_capture_id is None
+
+    # The new scan is in under the same name, so the same ID
+    assert state.register_capture(capture, image=image, frame=0, scanner_result=True) == capture_id
+    assert any(key.startswith("open-after-scan:") for key in submitted)
+    submitted.clear()
+    # Only once: a later scan of the frame, not open, opens nothing
+    state.register_capture(capture, image=image, frame=0, scanner_result=True)
+    assert not any(key.startswith("open-after-scan:") for key in submitted)
+    state.close()
+
+
 def test_a_changed_scan_index_reports_no_name_conflict(tmp_path):
     state = State(None, str(tmp_path / "missing-nkscan"), tmp_path)
     image = tmp_path / "Scan (001).tiff"
@@ -1844,10 +2041,30 @@ def test_no_scanner_gives_a_plain_message_instead_of_an_index_error():
         direct._open("")
 
 
+def test_thumbnail_film_pixels_leave_out_an_empty_holder_window():
+    """Bare light through an empty FH-835S window must not set the stretch."""
+    from nkcolor_webui.image_primitives import thumbnail_film_pixels
+
+    thumbnail = np.zeros((20, 40, 3), dtype=np.uint16)
+    thumbnail[:, :20] = (9000, 3000, 1500)  # film: base and picture
+    thumbnail[:, 20:] = 16383  # an empty window, bare light
+    columns = list(range(40))
+    rows = list(range(20))
+    frames = [(0, 0, 20, 20), (20, 0, 40, 20)]
+
+    pixels = thumbnail_film_pixels(thumbnail, frames, columns, rows, inset=0.0)
+
+    assert pixels.shape == (20 * 20, 3)
+    assert np.all(pixels == (9000, 3000, 1500))
+    empty_only = thumbnail_film_pixels(thumbnail, frames[1:], columns, rows, inset=0.0)
+    assert empty_only is None
+
+
 def test_thumbnail_film_pixels_keep_only_the_frames_inside_their_trim():
     from nkcolor_webui.image_primitives import thumbnail_film_pixels
 
-    thumbnail = np.zeros((10, 20, 3), dtype=np.uint16)
+    # The bright holder gaps around the film are what the trim leaves out
+    thumbnail = np.full((10, 20, 3), 100, dtype=np.uint16)
     thumbnail[2:8, 4:16] = 7
     columns = list(range(0, 200, 10))          # feed addresses
     rows = list(range(90, -10, -10))           # X addresses, decreasing

@@ -108,7 +108,7 @@ def _collected(paths, tungsten=(False, False, True)):
     return frames, samples
 
 
-def test_the_collection_is_saved_and_the_lights_can_be_overridden(tmp_path):
+def test_the_collection_is_saved_and_the_lights_can_be_set(tmp_path):
     cache = tmp_path / "cache"
     paths = _frames(tmp_path)
     service = RollAnalysisService()
@@ -123,23 +123,25 @@ def test_the_collection_is_saved_and_the_lights_can_be_overridden(tmp_path):
     assert service.commit_collection(token, *_collected(paths))
     status = service.status(paths)
     assert status["analyzed"] is True and status["state"] == "idle"
-    assert status["message"] == "Analyzed 3 images: 2 daylight, 1 tungsten."
-    assert [f["light"] for f in status["frames"]] == ["daylight", "daylight", "tungsten"]
+    # The detection does not set a light: every frame is daylight until the
+    # user marks it (user direction, 2026-11-27)
+    assert status["message"] == "Analyzed 3 images: 3 daylight, 0 tungsten."
+    assert [f["light"] for f in status["frames"]] == ["daylight", "daylight", "daylight"]
     assert all("chart" not in f for f in status["frames"])
     assert json.loads((cache / "roll-analysis.json").read_text())["format"] == FORMAT
 
-    # The user overrides frame 0; the override survives a reload and a new
-    # collection, and choosing the detected light again removes it.
+    # The user marks frame 0; the mark survives a reload and a new
+    # collection, and daylight again removes it.
     assert service.set_light(paths[0], "tungsten") is True
     again = RollAnalysisService()
     again.bind(cache)
-    assert [f["light"] for f in again.status(paths)["frames"]] == ["tungsten", "daylight", "tungsten"]
-    assert again.status(paths)["message"] == "Analyzed 3 images: 1 daylight, 2 tungsten."
+    assert [f["light"] for f in again.status(paths)["frames"]] == ["tungsten", "daylight", "daylight"]
+    assert again.status(paths)["message"] == "Analyzed 3 images: 2 daylight, 1 tungsten."
     token = again.begin("collect", 3)
     again.commit_collection(token, *_collected(paths))
     assert again.status(paths)["frames"][0]["light"] == "tungsten"
     assert again.set_light(paths[0], "daylight") is True
-    assert json.loads((cache / "roll-analysis.json").read_text())["overrides"] == {}
+    assert json.loads((cache / "frame-lights.json").read_text())["lights"] == {}
 
     # Flash, overcast and exclude (user direction, 2026-11-18). An excluded
     # frame is counted on its own and kept out of the frame lists.
@@ -159,6 +161,44 @@ def test_the_collection_is_saved_and_the_lights_can_be_overridden(tmp_path):
     assert daylight[0][1].tolist() == [0.1, 0.2, 0.3]
 
 
+def test_every_frame_has_a_light_without_an_analysis(tmp_path):
+    """User direction, 2026-11-27: "auto-populate daylight into all the
+    films without the need for a roll analysis"."""
+    cache = tmp_path / "cache"
+    paths = _frames(tmp_path)
+    service = RollAnalysisService()
+    service.bind(cache)
+    assert [service.frame_light(path) for path in paths] == ["daylight"] * 3
+    frames = service.status(paths)["frames"]
+    assert [f["path"] for f in frames] == [str(p) for p in paths]
+    assert {f["light"] for f in frames} == {"daylight"} and {f["detected"] for f in frames} == {"daylight"}
+    assert service.set_light(paths[1], "tungsten") is True
+    assert service.set_light(paths[1], "tungsten") is False
+    assert not (cache / "roll-analysis.json").exists()
+    again = RollAnalysisService()
+    again.bind(cache)
+    assert [again.frame_light(path) for path in paths] == ["daylight", "tungsten", "daylight"]
+    assert again.status(paths)["message"] == "Not analyzed."
+
+
+def test_a_roll_saved_with_lights_in_its_analysis_keeps_them(tmp_path):
+    """A roll saved before 2026-11-27 kept each light in the analysis: the
+    detected light or the user's mark. Each frame keeps that light."""
+    cache = tmp_path / "cache"
+    paths = _frames(tmp_path)
+    frames, samples = _collected(paths)
+    cache.mkdir()
+    (cache / "roll-analysis.json").write_text(json.dumps({
+        "format": FORMAT, "stride": 4, "frames": frames, "neutralize": None, "slope_factors": None,
+        "overrides": {str(paths[0]): "overcast", str(paths[1]): "daylight"},
+    }))
+    service = RollAnalysisService()
+    service.bind(cache)
+    assert [service.frame_light(path) for path in paths] == ["overcast", "daylight", "tungsten"]
+    assert json.loads((cache / "frame-lights.json").read_text())["lights"] == {
+        str(paths[0]): "overcast", str(paths[2]): "tungsten"}
+
+
 def test_a_changed_roll_needs_a_new_analysis(tmp_path):
     paths = _frames(tmp_path)
     service = RollAnalysisService()
@@ -172,7 +212,8 @@ def test_a_changed_roll_needs_a_new_analysis(tmp_path):
     assert status["analyzed"] is False
     assert status["result"] is None
     assert status["message"] == "The roll changed since the analysis. Analyze it again."
-    assert [f["path"] for f in status["frames"]] == [str(paths[0]), str(paths[2])]
+    # Every frame of the roll has its light, analyzed or not (2026-11-27)
+    assert [f["path"] for f in status["frames"]] == [str(p) for p in paths]
     with pytest.raises(RuntimeError):
         service.daylight_frames(paths)
     # A new frame on the roll also needs a new analysis.
@@ -213,6 +254,9 @@ def test_a_roll_with_no_daylight_frames_cannot_be_neutralized(tmp_path):
     service = RollAnalysisService()
     service.bind(tmp_path / "cache")
     service.commit_collection(service.begin("collect", 3), *_collected(paths, (True, True, True)))
+    # The detection does not set the lights (2026-11-27): the user marks them
+    for path in paths:
+        service.set_light(path, "tungsten")
     with pytest.raises(ValueError, match="No daylight images"):
         service.daylight_frames(paths)
     with pytest.raises(ValueError):
@@ -239,9 +283,13 @@ def test_the_amsterdam_daylight_curves_add_less_blue_to_the_shadows(tmp_path):
         service.begin("collect", len(paths)),
         *RollAnalysisService.collect(paths, open_editor=open_editor),
     )
-    status = service.status(paths)
-    tungsten = sorted(Path(f["path"]).stem[-5:-1] for f in status["frames"] if f["light"] == "tungsten")
+    # The collection still records its detection; it no longer sets the
+    # lights (2026-11-27), so the test marks the detected frames by hand.
+    saved = json.loads((tmp_path / "cache/roll-analysis.json").read_text())
+    tungsten = sorted(Path(f["path"]).stem[-5:-1] for f in saved["frames"] if f["detected"] == "tungsten")
     assert tungsten == ["1008", "1009", "1010", "1011", "1012", "1015", "1017", "1020", "1021"]
+    for frame in saved["frames"]:
+        service.set_light(Path(frame["path"]), frame["detected"])
     # Pixel samples only, about 16 MB
     assert (tmp_path / "cache/roll-analysis.npz").stat().st_size < 18e6
 

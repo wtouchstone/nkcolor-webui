@@ -48,6 +48,7 @@ class _Direct:
         self.loaded = loaded
         self.media_calls = []
         self.lock = threading.Lock()
+        self.state_lock = threading.Lock()
         self.frames = []
         self.thumbnail = None
         self.thumbnail_bounds = None
@@ -115,6 +116,10 @@ def test_locked_finish_frame_source_is_unchanged():
     2026-11-13: a slide scan's thumbnail renders with Nikon's slide tables,
     not with the negative pipeline (user request: rebuild Nikon's slide
     processing).
+    2026-12-09: package_nkscan_frame keeps the IR TIFF external,
+    pack_capture_tiff skips redundant re-verification (verified=True), and
+    banding_records.submit runs after thumbnail + edit-cache finish so its
+    360 MB read does not contend with building the pyramid on Windows disks.
     """
     source = (
         _normalized_source(ScanJob._finish_frame)
@@ -125,8 +130,8 @@ def test_locked_finish_frame_source_is_unchanged():
     # ``ast.dump`` writes other text in other Python versions: the workspace
     # venv runs Python 3.8, the shipped build Python 3.13.
     assert hashlib.sha256(source).hexdigest() in {
-        "b0c7801bb5b857eedd6907f05812fa2e0f83b10a2dea103bf02b2939a47bc13c",  # 3.8
-        "0e78432ffe156cdc1dd8c3e6c5671d9c011fd1301afd93d124d8f4d26c146da7",  # 3.13
+        "51f05bd4104932271bf56df77b7fd57c58d7c20e201a63934035742a3c3a45e5",  # 3.8
+        "0039181e05bf07eed04d40006cd1e177fd2d6a80e8076d32b2f68440e3b57fc7",  # 3.13
     }
 
 
@@ -507,6 +512,33 @@ def test_direct_devices_capabilities_and_scanner_options_return_copies():
     assert prepared["scanner_model"] == "LS-50 ED"
 
 
+def test_status_reports_the_holder_formats_and_a_fixed_format_wins():
+    """User, 2026-12-04: report only the formats the holder accepts, and
+    "if there is only one format (sa-21, fh-835), we should overwrite
+    whatever is selected to that"."""
+    direct = _Direct()
+    fixed = {"fixed": "135", "choices": [], "used": True}
+    direct.holder_formats = lambda location: dict(fixed)
+    direct.capabilities = lambda location: {"product": "LS-50 ED", "holder_formats": dict(fixed)}
+    service = _service(direct=direct)
+
+    status = service.status("usb:1")
+    options = service.scanner_options({"device": "usb:1", "format": "67"})
+
+    assert status["holder_formats"] == fixed
+    assert direct.media_calls == ["usb:1"]
+    assert options["format"] == "135"
+
+
+def test_a_holder_with_choices_keeps_the_chosen_format():
+    direct = _Direct()
+    brownie = {"fixed": None, "choices": ["645", "66", "67", "68", "69"], "used": True}
+    direct.capabilities = lambda location: {"product": "LS-9000 ED", "holder_formats": brownie}
+    service = _service(direct=direct)
+
+    assert service.scanner_options({"device": "usb:1", "format": "67"})["format"] == "67"
+
+
 def test_a_scan_queued_during_a_scan_does_not_open_the_scanner():
     """2026-11-11: a second Scan press opened the scanner while nkscan ran,
     and the unit answered "command sequence error"."""
@@ -584,6 +616,29 @@ def test_strip_callbacks_run_without_scanner_state_or_direct_locks():
 
     assert service.strip_thumbnail()
     assert service.owns_scan(1, "during-display")
+
+
+def test_strip_thumbnail_and_eject_do_not_wait_while_a_scanner_command_runs():
+    """A status poll can hold the scanner for a minute while the unit is busy.
+
+    The strip is already in memory, so it must not wait for that command
+    (user report, 2026-12-04: FH-835S thumbnails took a minute to appear).
+    """
+    direct = _Direct()
+    direct.thumbnail = np.ones((2, 3, 3), dtype=np.uint16)
+    direct.frames = [(0, 0, 3, 2)]
+    service = _service(
+        direct=direct,
+        display_negative=lambda image, *, display_gamma, reference=None: image.astype(np.uint8),
+    )
+    assert direct.lock.acquire(timeout=2)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(service.strip_thumbnail).result(timeout=2)
+            executor.submit(service.clear_ephemera).result(timeout=2)
+    finally:
+        direct.lock.release()
+    assert direct.frames == []
 
 
 def test_strip_thumbnail_discards_a_result_if_ephemera_reset_during_encoding():

@@ -4,207 +4,174 @@ The browser talks only to `nkcolor-webui` on the scanner computer.
 
 1. The Web UI opens the scanner through the `nkscan` Python binding. It gets
    device details, frame bounds, the framing strip, and previews.
-2. The Web UI runs `nkscan` for a final scan. This keeps the meter images and
-   scanner command records.
-3. `ScanJob` writes one nkcolor packed TIFF for each completed frame.
-4. `nkcolor.nikon.NikonEditSession` builds and applies the Nikon inversion.
+2. The Web UI runs the `nkscan` command line for a final scan. This keeps the
+   meter images and scanner command records.
+3. `ScanJob` (`services/scan_service.py`) writes one nkcolor packed TIFF for
+   each completed frame.
+4. `nkcolor.nikon.NikonEditSession` builds and applies the Nikon inversion. A
+   frame without complete Nikon evidence opens in `FileEditSession`
+   (`file_editor.py`), which uses the pixels-only emulation or Nikon's slide
+   tables.
+
+The server needs the nkcolor native library. When it does not load, the
+server starts, logs the reason, and each image step returns HTTP 503 with
+that reason.
+
+## Render path
+
+Stage order: scanner RGB, infrared dust removal, pre-calibration, Nikon's
+frame setup and inversion, Digital ROC/GEM (off), Digital DEE, Nikon CMS,
+colour fringe correction, output edits, geometry, encode.
+
+Each stage has its own immutable cache key, so a later change reuses the
+earlier results (`render/dependencies.py`):
+
+```text
+SourceKey -> PrecalibrationKey -> InversionKey -> DragKey -> DeeKey -> CmsKey
+  -> FringeKey -> OutputKey -> GeometryKey -> EncodeKey
+```
+
+There is no user memory limit. A render holds one full-resolution source
+mapping and at most one full-resolution output buffer.
 
 ## Server services
 
-Phase 6 split application state into six services:
+`State` in `app.py` is the application facade. Each service owns its locks
+and does not read another service's private state.
 
-- `ProjectService` owns the project path, library, selection, and project
-  generation.
-- `EditorService` owns editor contexts, Nikon frame contexts, density data,
-  and active render state.
-- `ThumbnailService` owns edited-thumbnail caching and render slots.
-- `SharedStateService` owns saved browser state, revisions, and merge rules.
-- `ExportService` owns export rendering and optional Immich upload work.
-- `ScanService` owns scanner jobs and temporary scanner records.
-
-`State` in `app.py` is the application facade. It coordinates these services.
-Each service owns its locks. A service does not read another service's private
-state.
+- `ProjectService`: project path, library, selection, project generation.
+- `EditorService`: editor contexts, Nikon frame contexts, density data,
+  active render state.
+- `ThumbnailService`: edited-thumbnail caching and render slots.
+- `SharedStateService`: saved browser state, revisions, merge rules.
+- `ExportService`: export rendering, Grayscale, ICC profiles, optional Immich
+  upload.
+- `ScanService`: scanner jobs, thumbnails, frame placement, temporary
+  scanner records.
+- `RollNegativeService`: roll film base and film settings.
+- `RollAnalysisService`: Analyze roll and the automatic steps that use it
+  (Neutralize, measured slopes, frame lights).
+- `ChartMarkService`: test chart corners and patches.
+- `GreyPickService`: picked greys.
+- `BandingService`, `BandingRecordService`, `BandingDiagnosticsService`:
+  per-frame banding correction from each scan's own pixels
+  (`nkcolor.banding_frame`), a record of how much each scan needed, and a
+  diagnostics folder from one matched pair scan. The raw-negative view reads
+  the packed TIFF directly and stays uncorrected.
 
 ## HTTP routes
 
-Phase 7 moved HTTP work into `routes/`. `primitives.py` owns request decoding,
-authorization, response writing, and common error handling. `dispatcher.py`
-maps each URL to one of five route modules:
+`routes/primitives.py` owns request decoding, authorization, response
+writing and error handling. `dispatcher.py` maps each URL to one of five
+modules: `status.py` (application, static files, status, shared state,
+logs), `project.py` (folders, project opening, selection, deletion,
+thumbnails), `editor.py` (renders, histograms, geometry, pixel probes,
+Pre-calibration), `scanner.py` (status, discovery, previews, scans,
+calibration, focus, cancellation, ejection, presets), `export.py`.
 
-- `status.py` serves the application, static files, status, shared state, and
-  logs.
-- `project.py` serves folders, project opening, library selection, deletion,
-  and thumbnails.
-- `editor.py` serves renders, histograms, geometry, pixel probes,
-  Pre-calibration data, and Pre-calibration presets.
-- `scanner.py` serves scanner status, discovery, previews, scans, cancellation,
-  ejection, and scan presets.
-- `export.py` serves exports.
+The route list, with method, path, request and response model, is in
+`models/route_registry.py` (`ROUTES`), checked by
+`tests/test_route_registry.py`. Read it there.
 
-Validated request and response records sit in `models/`. Route modules handle
-transport only. Image, project, scanner, and persistence work stays behind the
-application facade and services.
+- With an access token set (`--token`), every route needs it. The root GET
+  takes it in the query and stores it in the `nkcolor_token` cookie. A bad
+  token returns 403. The default is no token.
+- A POST body over 2,000,000 bytes is rejected, and the body must be a JSON
+  object, before route work starts (`MAX_JSON_BODY_BYTES`).
+- Bad input returns 400, a missing native library 503, any other failure
+  500, each as `{"error": ...}`. JSON responses use
+  `Cache-Control: no-store`. Unknown routes return 404.
 
-## Browser foundation
+## Browser
 
-Phase 8 added shared browser foundations:
+- Foundations: `ApiClient`, `LatestRequest` (aborts replaced requests),
+  `ObjectUrlStore`, `WorkerPool`, `KeyedList` (keeps item identity, focus and
+  scroll), `AppStore`.
+- Shared components: `FrameCard` with Scan, Edit and Pre-calibration
+  adapters, `ImageThumbnail`, `CurveEditor`, `HistogramView`,
+  `RangeControl`, `ScrubNumber`, `RectangleTool`, `ImageViewport`.
+- Feature controllers live in `static/features/` (session, project, shell,
+  scan, scan frames, Pre-calibration, Edit preview, render, geometry,
+  pixels, colour, frame library, export, preferences).
+  `FrameListCoordinator` sends one model to the three frame lists. `app.js`
+  assembles the controllers and keeps the scanner adapter functions (frame
+  merging, frame-to-capture lookup, position checks, framing thumbnail).
+- `styles/index.css` loads the style files in a fixed order. Boundary tests
+  reject selectors that cross feature files.
 
-- `ApiClient` owns HTTP requests and common errors.
-- `LatestRequest` aborts replaced requests and rejects stale results.
-- `ObjectUrlStore` owns browser image URLs.
-- `WorkerPool` bounds browser worker jobs.
-- `KeyedList` preserves item identity, focus, and scroll position.
-- `AppStore` provides named state sections and section-only updates.
+## Work limits and browser processing
 
-`WorkspaceStateController` owns the project path and library as one value. It
-also owns the scanner job, export formats, and preferences. It copies values at
-each public boundary. Scanner frames remain outside it because their position
-path is locked.
+- The server uses at most eight priority workers. Background image work uses
+  at most four, and at most one fewer than the total (`work_queue.py`,
+  `worker_limits`).
+- At startup the browser compares one CPU worker, several CPU workers, and a
+  compute shader when supported. It rejects a result that does not match the
+  fixed CPU reference, and keeps the fastest match for that browser build
+  and server address. The browser also compares every Nikon table word
+  before it selects client processing.
+- The Edit and Pre-calibration tabs decide client or server processing
+  separately. Preferences can override a slower result, never a failed
+  comparison.
+- With CMS on, the browser loads the CML4 tables once and runs CML4 after
+  Nikon inversion, in JavaScript or WebAssembly, whichever is faster and
+  matches. The compute shader stays a CMS-off path.
+- Full-detail work and export stay on the server. Project opening prepares
+  source pixels, automatic crop data and density data. It renders an edited
+  thumbnail only when it is visible.
 
-## Shared browser components
-
-Phase 9 replaced repeated controls with shared classes:
-
-- `FrameCard` and its Scan, Edit, and Pre-calibration adapters render frame
-  items.
-- `ImageThumbnail` loads and replaces thumbnail images.
-- `CurveEditor` owns all curve gestures and curve point changes.
-- `HistogramView` draws histogram data and pixel probes.
-- `RangeControl` and `ScrubNumber` own repeated numeric controls.
-- `RectangleTool` owns crop and analysis rectangle gestures.
-- `ImageViewport` owns image layout, zoom, pan, and background display.
-
-The Scan, Edit, and Pre-calibration lists use `KeyedList`. A refresh updates an
-existing `FrameCard` when its key stays the same. This keeps focus, scroll, and
-the current thumbnail node stable.
-
-## Browser features
-
-Phase 10 moved workspace behavior into `static/features/`.
-
-- `ApplicationStartupController`, `SessionFeature`, `SessionDocumentSection`,
-  `ProjectFeature`, `WorkspaceStateController`, and `ShellFeature` own startup,
-  session restore, project actions, shared state, and tab state.
-- `ScanFeature`, `ScanFrameListFeature`, `ScanWorkspaceCoordinator`, and
-  `ScannerActivityView` own scanner polling, scan controls, frame cards, and
-  scanner progress.
-- `PrecalibrationFeature` and `PrecalibrationClientRenderer` own roll cards,
-  density controls, the analysis rectangle, and optional browser rendering.
-- `EditFeature`, `EditWorkspaceCoordinator`, `EditPreviewFeature`,
-  `EditRenderFeature`, `EditGeometryFeature`, `EditPixelsFeature`,
-  `EditViewportFeature`, `EditColorFeature`, and `SavedEditState` own the Edit
-  workspace.
-- `FrameLibraryFeature` owns the Edit frame rail and its thumbnail pipeline.
-- `ExportFeature` and `PreferencesFeature` own their dialogs and controls.
-- `FrameListCoordinator` sends one live model to the Scan, Edit, and
-  Pre-calibration lists. It redraws only a section whose input changed.
-
-`app.js` assembles these controllers. It also keeps the locked scanner adapter
-functions described below.
-
-## Styles
-
-Phase 10 removed the old `style.css`. `styles/index.css` loads the style files
-in a fixed order. The files separate variables, layout, shared components,
-Scan, Pre-calibration, Edit, Export, Preferences, responsive rules, and their
-temporary override layers. Boundary tests reject selectors that cross feature
-files. Desktop and narrow display tests keep saved computed-style results.
-
-## Work and browser processing
-
-Phase 11 measured the final limits on the Mac.
-
-The server uses at most eight priority workers. Background image work uses at
-most four workers. It also uses at most one fewer worker than the total. This
-keeps one worker available for the active image.
-
-At browser startup, the client compares one CPU worker, several CPU workers,
-and a compute shader when the browser supports it. It rejects a result that
-does not match the fixed CPU reference. It stores the selection for that
-browser build and server address.
-
-The CPU throughput test measures every worker count from one through the
-browser limit. It assigns the same total work to each candidate and selects
-the fastest count. Edit still gives one image to one worker. Pre-calibration
-uses the selected pool to process separate frames concurrently.
-
-The Edit and Pre-calibration tabs make separate client-or-server decisions.
-Each first use includes the required 16-bit transfer in the client time. The
-server time includes its returned image. The browser also compares every Nikon
-table word before it selects client processing.
-
-Preferences has a browser-local override for testing the client experience.
-It can override a slower result after the output matches. It cannot override
-a failed output comparison. Automatic selection remains the default.
-
-The Edit tab moves one reduced 16-bit scan into its selected worker. The
-Pre-calibration tab moves each roll scan and exact meter image into a stable
-worker. A worker keeps those buffers and reuses them. The main browser thread
-does not retain another pixel copy. Completed roll previews remain compressed.
-When CMS is on, the browser loads the matching immutable CML4 tables once and
-runs CML4 after Nikon inversion. Each worker compares JavaScript with the
-small exact WebAssembly implementation and keeps the faster matching result.
-CMS-on and CMS-off timings stay separate. The compute shader remains a
-CMS-off path until its CML4 result is exact.
-
-There is no user memory limit. The server keeps prepared contexts until the
-project changes. The browser keeps the source and meter buffers that the open
-project needs. Full-detail work and export stay on the server.
-
-Project opening prepares source pixels, automatic crop data, and density data.
-It does not render every edited thumbnail. A visible thumbnail or the active
-image starts that work when needed.
-
-`BandingService` stores one calibration under the current project cache. The
-pixels-only correction lives in `nkcolor.banding`. Editor sessions apply it to
-raw RGB pixels before they build previews or run Pre-calibration. Prepared
-cache keys include the calibration fingerprint. The raw-negative view reads
-the packed TIFF directly and remains uncorrected.
-
-## Cancellation and exact output
+## Cancellation
 
 `EditRenderFeature` owns one abort controller for the active render. A newer
-accepted edit aborts the obsolete request. Clear and dispose also abort it.
-Generation and capture checks still reject any response that finishes late.
-The browser applies the same stale-result checks to previews, thumbnails,
-histograms, pixel probes, and Pre-calibration work.
-
-Performance work must keep generated tables and image bytes exact. The Phase
-11 comparison kept the five saved Phase 0 output identifiers. See the root
-`docs/PERFORMANCE-HISTORY.md` for the retained result.
+edit aborts the old request. Generation and capture checks reject any late
+response. Previews, thumbnails, histograms, pixel probes and Pre-calibration
+work use the same checks.
 
 ## Project and state files
 
-`project.py` owns folder discovery. It accepts only nkcolor packed TIFF files.
-It verifies the raw image and the enclosed Nikon data. It does not create a
-metadata folder in the roll.
+- `project.py` accepts only nkcolor packed TIFF files. It verifies the raw
+  image and the enclosed Nikon data. It does not create a metadata folder in
+  the roll.
+- Saved edits and settings live in SQLite in the application data folder,
+  with an append-only history (`edit_repository.py`).
+- `state_store.py` replaces JSON files with unique temporary files,
+  serialized writes and bounded retries.
+- `prepared_image.py` stores reduced source pixels, crop data, density data
+  and rendered results in the application data folder. The source file
+  identity invalidates old data.
+- The application data folder is `~/Pictures/nkcolor/app-data` on macOS and
+  Windows, or under `XDG_DATA_HOME` on Linux. `NKCOLOR_DATA_DIR` changes it
+  (`launcher.default_library`).
 
-`state_store.py` owns JSON replacement. It uses unique temporary files,
-serialized writes, and bounded retry delays. This prevents simultaneous
-browser saves from sharing one temporary file.
+## Automatic crop
 
-`prepared_image.py` stores exact reduced source pixels, crop data, density
-data, and rendered editor results in the application data folder. Source file
-identity invalidates old prepared data.
+The detection is adapted from NegPy commit `ed7cc6fc` (GPL-3.0): several
+adaptive threshold trials, agreement between trials, a surround check, and a
+per-side walk from the film edge. The detected crop is then trimmed, about
+its centre, to the nearest film aspect ratio (`_FILM_RATIOS`). Code:
+`autocrop.py` (reference), Rust `nkcolor/native/src/autocrop`.
 
-## Locked scanner paths
+## Logs
 
-The browser application keeps scanner frame merging, frame-to-capture lookup,
-frame position checks, and framing-thumbnail drawing in its scanner adapter in
-`app.js`. Feature controllers receive these functions. They do not copy or
-change the position math.
+`runtime_logging.py` configures the log levels. The process log starts empty
+for each server run and records scanner placement and failures. Routine
+browser events and worker events stay out of it. The console prints the log
+path.
 
-The LS-50 and LS-5000 frame-position implementation in `nkscan/src/scan/` is
-locked. The completed-scan publication step in `ScanJob._finish_frame` is also
-locked. Their saved tests must pass before an explicit change to either path.
+## Tests
 
-## Logs and access
+From `nkcolor-webui`:
 
-`runtime_logging.py` configures the standard log levels. The stable process log
-starts empty for each server run. It records scanner placement and failures.
-Routine browser events and worker lifecycle events stay out of this log.
+```sh
+env PYTHONPATH=. ../.venv/bin/pytest -q
+```
 
-The development server accepts local-network connections without an access
-token by default. The optional `--token` setting protects scanner movement and
-local files.
+Package smoke test, after `./build-standalone.sh`:
+
+```sh
+../.venv/bin/python tools/smoke_macos_package.py
+```
+
+`tools/benchmark_workloads.py` measures the workloads. The output hashes it
+checks are in `tests/test_benchmark_workloads.py`. Paths, interfaces,
+required tests and lock state of each component are in the workspace
+`COMPONENTS.toml`.

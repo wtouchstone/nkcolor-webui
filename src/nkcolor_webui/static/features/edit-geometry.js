@@ -13,6 +13,17 @@
     return value;
   }
 
+  // Input types that take letters and digits
+  const TEXT_INPUT_TYPES = Object.freeze(['text', 'search', 'email', 'url', 'password', 'tel']);
+
+  function acceptsTypedText(target) {
+    if (!target?.closest) return false;
+    if (target.closest('textarea,[contenteditable="true"],[contenteditable=""]')) return true;
+    const input = target.closest('input');
+    if (!input) return false;
+    return TEXT_INPUT_TYPES.includes(String(input.type || 'text').toLowerCase());
+  }
+
   function optionalFunction(value, name, fallback = noAction) {
     if (value === undefined) return fallback;
     return requireFunction(value, name);
@@ -73,6 +84,23 @@
       ? value.map(Number) : fallback.slice();
   }
 
+  const EDGE = 1e-9;
+
+  function cropInside(crop, bounds) {
+    return crop[0] >= bounds[0] - EDGE && crop[1] >= bounds[1] - EDGE
+      && crop[2] <= bounds[2] + EDGE && crop[3] <= bounds[3] + EDGE;
+  }
+
+  /** `crop` moved inside `bounds`: no larger than the bounds, then shifted
+  in. A crop that already fits does not change. */
+  function cropFitted(crop, bounds) {
+    const width = Math.min(crop[2] - crop[0], bounds[2] - bounds[0]);
+    const height = Math.min(crop[3] - crop[1], bounds[3] - bounds[1]);
+    const left = Math.max(bounds[0], Math.min(crop[0], bounds[2] - width));
+    const top = Math.max(bounds[1], Math.min(crop[1], bounds[3] - height));
+    return [left, top, left + width, top + height];
+  }
+
   class EditGeometryFeature {
     constructor(options = {}) {
       if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -124,6 +152,8 @@
         relayout: optionalFunction(services.relayout, 'services.relayout'),
         setZoomMode: optionalFunction(services.setZoomMode, 'services.setZoomMode'),
         getZoomMode: optionalFunction(services.getZoomMode, 'services.getZoomMode', () => 'fit'),
+        enterCropMode: optionalFunction(services.enterCropMode, 'services.enterCropMode'),
+        cancelRender: optionalFunction(services.cancelRender, 'services.cancelRender'),
         loadFullPreview: optionalFunction(
           services.loadFullPreview,
           'services.loadFullPreview',
@@ -158,11 +188,6 @@
         onDraft: optionalFunction(services.onDraft, 'services.onDraft'),
         onEditing: optionalFunction(services.onEditing, 'services.onEditing'),
         editShortcut: optionalFunction(services.editShortcut, 'services.editShortcut', () => true),
-        constrainRotation: optionalFunction(
-          services.constrainRotation,
-          'services.constrainRotation',
-          value => value,
-        ),
       });
       this._cleanGeometry = optionalFunction(
         options.cleanGeometry,
@@ -178,6 +203,11 @@
       this.activeKey = options.activeKey || null;
       this.sourceQuarterTurns = Number(options.sourceQuarterTurns) || 0;
       this.cropGeometry = options.cropGeometry ? clone(options.cropGeometry) : null;
+      // Unapplied crop work per image. It lives only in this page: the
+      // shared state does not carry it, so a refresh returns every image to
+      // its applied crop (user direction, 2026-12-07: "do not apply
+      // unapplied crop work on refresh. it should revert to what it was
+      // before").
       this.drafts = clone(options.drafts || {});
       this.draft = null;
       this.cropEditing = false;
@@ -232,9 +262,7 @@
           // the guide drag moves the crop.
           enabled: () => !this.levelMode,
           movementBounds: () => this.cropGeometry?.movement_crop || [0, 0, 1, 1],
-          constrainRotation: (rotation, rect, state) => (
-            this.services.constrainRotation(rotation, rect, state)
-          ),
+          constrainRotation: rotation => this._allowedRotation(this.displayedGeometry(), rotation),
           point: event => ({
             normalized: this._normalizedPoint(this._overlayPoint(event)),
             screen: [event.clientX, event.clientY],
@@ -290,7 +318,10 @@
       });
       this._listen(e.autocropBuffer, 'change', () => {
         const geometry = this.beginDraft();
-        geometry.autocrop_buffer = Number(e.autocropBuffer.value) || 0;
+        // The box's min and max do not stop a typed value. A buffer outside
+        // 0 to 1000 failed the geometry check, so Apply and every UI-state
+        // save failed without a message (crop fuzzing, 2026-12-06).
+        geometry.autocrop_buffer = clamp(e.autocropBuffer.value, 0, 1000);
         if (geometry.autocrop) geometry.crop_modified = false;
         this.previewDraft('autocrop-buffer');
       });
@@ -313,6 +344,7 @@
       this._listen(e.overlay, 'pointerup', event => this._finishOverlayDrag(event));
       this._listen(e.overlay, 'pointercancel', event => this._cancelOverlayDrag(event));
       this._listen(e.overlay, 'lostpointercapture', event => this._cancelOverlayDrag(event));
+      this._listen(root, 'keydown', event => this._gestureKey(event), true);
       this._listen(root, 'keydown', event => this._keyDown(event));
       this.sync();
       return this;
@@ -333,6 +365,11 @@
       this.overlayDrag = null;
       this.levelStart = null;
       this.pendingGuide = null;
+      // A kept draft (pending work on an image the user comes back to) is
+      // shown with crop data for its own geometry. The data passed in is
+      // for the applied geometry (crop fuzzing, 2026-12-06: a pending
+      // quarter turn showed the applied crop).
+      if (this.draft) this.updateCropGeometry();
       this.sync();
       return true;
     }
@@ -353,13 +390,6 @@
       this.elements.viewer.classList.remove('crop-editing');
       this.services.onEditing(false);
       this.draw();
-    }
-
-    restoreDrafts(value) {
-      this.drafts = clone(value || {});
-      this.draft = this.activeKey && this.drafts[this.activeKey]
-        ? clone(this.drafts[this.activeKey]) : null;
-      this.sync();
     }
 
     snapshotDrafts() {
@@ -416,6 +446,9 @@
 
     setCropGeometry(value) {
       this.cropGeometry = value ? clone(value) : null;
+      // The preview asks for the applied geometry. With a draft, show the
+      // crop for the draft's geometry from the same detected frame.
+      if (this.draft) this.updateCropGeometry();
       this.services.acceptGeometry(this.cropGeometry ? clone(this.cropGeometry) : null);
       this.draw();
     }
@@ -426,20 +459,45 @@
     arrives after the next animation frame, so the browser repeats the
     server's calculation while the user drags. */
     updateCropGeometry() {
-      const local = this.services.computeGeometry({
-        geometry: this._clean(this.displayedGeometry()),
-        key: this.activeKey,
-        current: this.cropGeometry,
-      });
+      let local = this._metadata(this.displayedGeometry());
       if (!local) return false;
+      // A manual crop stays inside the area the rotation leaves
+      // (`movement_crop`). A crop outside it drew where nothing renders,
+      // broke the next drag, and failed Apply and the UI-state save (crop
+      // fuzzing, 2026-12-06). Turning Auto crop off at an angle, a quarter
+      // turn or a flip can leave the crop outside; it moves in here.
+      const geometry = this.draft;
+      if (geometry && !autoCropActive(geometry) && Array.isArray(local.movement_crop)) {
+        const crop = validCrop(geometry.crop);
+        if (!cropInside(crop, local.movement_crop)) {
+          geometry.crop = cropFitted(crop, local.movement_crop);
+          local = this._metadata(geometry) || local;
+        }
+      }
       this.cropGeometry = local;
       return true;
     }
 
+    _metadata(geometry) {
+      return this.services.computeGeometry({
+        geometry: this._clean(geometry),
+        key: this.activeKey,
+        current: this.cropGeometry,
+      });
+    }
+
+    /** Fine rotation is never blocked by the current crop rectangle
+    (PRODUCT_REQUIREMENTS, 2026-12-09). Instead, `updateCropGeometry()`
+    confines the crop bounds to the rotated detected crop (when "Use detected
+    crop" is checked) or to the rotated image area (`movement_crop`). */
+    _allowedRotation(_geometry, value) {
+      return clamp(value, -45, 45);
+    }
+
     previewDraft(reason = 'geometry') {
       const geometry = this.beginDraft();
-      this.saveCurrentDraft();
       this.updateCropGeometry();
+      this.saveCurrentDraft();
       this.sync();
       this.services.relayout();
       this.services.onPreview({reason, key: this.activeKey, geometry: this._clean(geometry)});
@@ -448,7 +506,7 @@
 
     setRotation(value) {
       const geometry = this.beginDraft();
-      geometry.rotation = clamp(value, -45, 45);
+      geometry.rotation = this._allowedRotation(geometry, value);
       this.previewDraft('rotation');
       return geometry.rotation;
     }
@@ -509,17 +567,26 @@
     async open() {
       if (this._disposed || !this.services.isAvailable()) return false;
       const identity = this._identity();
+      this.services.cancelRender();
       this.state.geometry.debug_crop = true;
       this.beginDraft();
       this.cropEditing = true;
       this.services.onEditing(true);
-      this.services.setZoomMode('crop-fit');
       this.elements.viewer.classList.add('crop-editing');
+      // Immediately uncrop, fit at 80%, and center any uncropped source already
+      // on screen so slow full-preview loads never leave a cropped/zoomed view.
+      this.services.setZoomMode('crop-fit');
+      this.services.enterCropMode();
       this.services.setLabel('Preparing full-resolution crop preview');
-      await this.services.loadFullPreview({original: false, preserveView: false});
+      const loaded = await this.services.loadFullPreview({original: false, preserveView: false});
       if (this.cropEditing && identity === this._identity()) {
-        this.services.setLabel('Full-resolution crop preview');
-        return true;
+        if (loaded !== false) {
+          this.services.setZoomMode('crop-fit');
+          this.services.enterCropMode();
+          this.services.setLabel('Full-resolution crop preview');
+          return true;
+        }
+        return false;
       }
       return false;
     }
@@ -623,14 +690,22 @@
       }
     }
 
+    _setLevelStatus(message) {
+      const text = String(message || '');
+      this.elements.levelStatus.textContent = text;
+      this.elements.levelStatus.classList?.toggle('hidden', !text);
+    }
+
     setLevelMode(mode) {
       this.levelMode = mode;
       this.levelStart = null;
       this.pendingGuide = null;
       this.elements.guidedLevel.classList.toggle('active', Boolean(mode));
-      this.elements.levelStatus.textContent = mode
-        ? 'Draw a horizontal or vertical guide on the image.'
-        : this.levelGuides.length ? this._guideSummary() : 'No guide is active.';
+      this._setLevelStatus(
+        mode
+          ? 'Draw a horizontal or vertical guide on the image.'
+          : this.levelGuides.length ? this._guideSummary() : '',
+      );
       this.draw();
     }
 
@@ -654,11 +729,11 @@
         const used = `${counts.horizontal} horizontal, ${counts.vertical} vertical`;
         const correction = Number(answer.correction) || 0;
         this.setRotation(this.displayedGeometry().rotation + correction);
-        this.elements.levelStatus.textContent = `Guide correction (${used}) ${correction >= 0 ? '+' : ''}${correction.toFixed(2)}°.`;
+        this._setLevelStatus(`Guide correction (${used}) ${correction >= 0 ? '+' : ''}${correction.toFixed(2)}°.`);
         return true;
       } catch (error) {
         if (generation === this._levelGeneration && identity === this._identity()) {
-          this.elements.levelStatus.textContent = error instanceof Error ? error.message : String(error);
+          this._setLevelStatus(error instanceof Error ? error.message : String(error));
         }
         return false;
       }
@@ -699,7 +774,13 @@
     _writeCrop(value, details) {
       const geometry = this.beginDraft();
       if (details.kind === 'rotate') {
-        geometry.rotation = value.rotation;
+        if (!autoCropActive(geometry) && Array.isArray(value.rect)) {
+          // Fit from the pre-drag manual crop at each rotation step so
+          // dragging out and back (or cancelling with Escape) restores the
+          // crop instead of leaving it shrunk to the widest angle passed.
+          geometry.crop = value.rect.slice();
+        }
+        geometry.rotation = this._allowedRotation(geometry, value.rotation);
         this.previewDraft('rotation-gesture');
         return;
       }
@@ -734,6 +815,26 @@
         clamp((point[0] - bounds.left) / bounds.width, 0, 1),
         clamp((point[1] - bounds.top) / bounds.height, 0, 1),
       ];
+    }
+
+    /** The guide end `point` (overlay pixels), moved back along the line
+    from `anchor` (normalized, inside the image) to the image edge when it
+    lies outside. The guide keeps its angle. Clamping x and y on their own
+    turned the line (user report, 2026-12-05). */
+    _guideEnd(anchor, point) {
+      const bounds = this._imageBounds();
+      const end = [
+        (point[0] - bounds.left) / bounds.width,
+        (point[1] - bounds.top) / bounds.height,
+      ];
+      let share = 1;
+      for (const axis of [0, 1]) {
+        const step = end[axis] - anchor[axis];
+        if (end[axis] > 1) share = Math.min(share, (1 - anchor[axis]) / step);
+        if (end[axis] < 0) share = Math.min(share, -anchor[axis] / step);
+      }
+      share = Math.max(0, share);
+      return [0, 1].map(axis => clamp(anchor[axis] + share * (end[axis] - anchor[axis]), 0, 1));
     }
 
     _svg(name, attributes = {}) {
@@ -930,8 +1031,7 @@
       const deleteNode = target.closest?.('[data-guide-delete]');
       if (deleteNode) {
         this.levelGuides.splice(Number(deleteNode.dataset.guideDelete), 1);
-        this.elements.levelStatus.textContent = this.levelGuides.length
-          ? this._guideSummary() : 'No guide is active.';
+        this._setLevelStatus(this.levelGuides.length ? this._guideSummary() : '');
         this.draw();
         event.stopPropagation();
         event.preventDefault();
@@ -964,13 +1064,16 @@
       if (this.overlayDrag.type === 'guide') {
         const guide = this.levelGuides[this.overlayDrag.index];
         if (!guide) return;
-        const [x, y] = this._normalizedPoint(point);
+        const other = this.overlayDrag.end ? 0 : 2;
+        const [x, y] = this._guideEnd(guide.line.slice(other, other + 2), point);
         guide.line[this.overlayDrag.end * 2] = x;
         guide.line[this.overlayDrag.end * 2 + 1] = y;
-        this.elements.levelStatus.textContent = this._guideSummary();
+        this._setLevelStatus(this._guideSummary());
         this.draw();
       } else if (this.overlayDrag.type === 'new-guide') {
-        this.pendingGuide = [...this.levelStart, ...point];
+        const start = this._normalizedPoint(this.levelStart);
+        const end = this._displayGuideLine([...start, ...this._guideEnd(start, point)]);
+        this.pendingGuide = [...this.levelStart, ...end.slice(2)];
         this.draw();
       }
     }
@@ -988,13 +1091,14 @@
         );
         if (length >= 10) {
           const first = this._normalizedPoint(displayLine.slice(0, 2));
-          const second = this._normalizedPoint(displayLine.slice(2, 4));
+          const second = this._guideEnd(first, displayLine.slice(2, 4));
           this.levelGuides.push({line: [...first, ...second]});
         }
         this.levelStart = null;
         this.pendingGuide = null;
-        this.elements.levelStatus.textContent = this.levelGuides.length
-          ? this._guideSummary() : 'The guide was too short.';
+        this._setLevelStatus(
+          this.levelGuides.length ? this._guideSummary() : 'The guide was too short.',
+        );
         this.draw();
       }
     }
@@ -1011,6 +1115,20 @@
       }
     }
 
+    /** While a crop drag or a guide drag is under way, keys do not act on
+    the crop. Enter applied mid-drag and the rest of the drag made a new
+    draft; a quarter turn mid-drag put the crop back at its old place on
+    the turned image (crop fuzzing, 2026-12-06). Escape cancels the drag.
+    Keys with Command or Control stay with the browser. */
+    _gestureKey(event) {
+      if (!this.activeGesture || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.key !== 'Escape') return;
+      if (this._cropTool?.active) this._cropTool.cancel();
+      else this._cancelOverlayDrag(null);
+    }
+
     _keyDown(event) {
       const target = event.target;
       if (event.key === 'Enter' && this.elements.section.open) {
@@ -1020,7 +1138,10 @@
         return;
       }
       if (event.repeat || !['[', ']'].includes(event.key)) return;
-      if (target?.closest?.('input,select,textarea,button,[contenteditable="true"]')) return;
+      // Only a box that takes typed text keeps the keys. A button, a list, a
+      // check box, a slider and a number box rotate (user direction,
+      // 2026-12-04: "anything except a text box which accepts alphanumeric").
+      if (acceptsTypedText(target)) return;
       if (!this.services.editShortcut(event)) return;
       if (!this.services.isAvailable()) return;
       event.preventDefault();

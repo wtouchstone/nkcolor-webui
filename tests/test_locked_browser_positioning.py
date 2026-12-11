@@ -41,5 +41,5 @@ def test_locked_ls50_ls5000_browser_positioning_adapter_is_unchanged():
 
     assert len(source.splitlines()) == len(PROTECTED_FUNCTIONS)
     assert hashlib.sha256(source).hexdigest() == (
-        "ccb84ab6059ef9a9e0d750973a3809decd3fbe261395e6e22b1a80e3da4c2a5c"
+        "30254ef624309dc8b81a74778c2d9a349eb3873c4ebc224ad309885bbe891147"
     )

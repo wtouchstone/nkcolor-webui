@@ -191,6 +191,29 @@ def test_payload_and_preview_rebuild_flag_preserve_current_order(browser):
     ]
 
 
+def test_payload_sends_dust_removal_off_for_a_scan_without_infrared(browser):
+    """User report 2026-12-04: failed "Render current full preview" items with
+    "this packed TIFF has no infrared channel". The control showed off for a
+    scan with no infrared layer, but the render sent the saved setting."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const made=makeEditWorkspace();made.workspace.hydrate({available:true,activeId:'a'});
+          made.workspace.state.infrared_dust='normal';
+          const color=made.workspace.features.color;
+          const unknown=made.workspace.payload('display',false).infrared_dust;
+          Object.defineProperty(color,'infraredAvailable',{value:true,configurable:true});
+          const withLayer=made.workspace.payload('display',false).infrared_dust;
+          Object.defineProperty(color,'infraredAvailable',{value:false,configurable:true});
+          const without=made.workspace.payload('display',false).infrared_dust;
+          made.workspace.dispose();return {unknown,withLayer,without};
+        })()
+        """
+    )
+
+    assert result == {"unknown": "normal", "withLayer": "normal", "without": "off"}
+
+
 def test_rebuild_routes_save_before_precalibration_and_edit_directly(browser):
     result = browser.evaluate(
         """

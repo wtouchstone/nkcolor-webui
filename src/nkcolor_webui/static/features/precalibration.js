@@ -100,11 +100,7 @@
   }
 
   function frameState(frame) {
-    if (frame?.state === 'processing') return 'Processing';
-    if (frame?.state === 'scanning') return 'Scanning';
-    if (frame?.scan_capture_id) return 'Scanned';
-    if (frame?.preview_capture_id) return 'Preview';
-    return frame?.queued ? 'Queued' : 'Not queued';
+    return root.NkcolorFrameStatus.text(frame);
   }
 
   // A short, stable key of a card's edit (FNV-1a of its JSON).
@@ -1598,7 +1594,12 @@
       const unreadable = item.process === 'unreadable';
       const preparing = !unreadable && (item.process === 'pending' || !item.cache_ready);
       const problem = evidence.captureProblem(item).text;
-      const name = logical ? `Frame ${logical.frame}` : item.name;
+      // A scanned frame on the current strip shows its strip number, then its
+      // file name (user direction, 2026-12-04: "put (1) at the beginning then
+      // the full name"). A preview has no file of its own yet.
+      const name = logical
+        ? (item.preview ? `Frame ${logical.frame}` : `(${logical.frame}) ${item.name}`)
+        : item.name;
       const interactive = !preparing && !unreadable;
       const view = {
         key: frameKey(item, logical),
@@ -1640,10 +1641,12 @@
         // a roll or light change, so it differed from the Edit thumbnail
         // (user report, 2026-11-25, 500T London roll).
         const editKey = editHash(clientEdit);
+        // A rescan keeps the frame's ID; its pixels' hash changes (2026-12-02)
+        const pixels = String(item.scan_hash || '');
         view.image = {
-          source: `client-precal:${item.id}:${context.generation}:${captureVersion}:${editKey}`,
+          source: `client-precal:${item.id}:${pixels}:${context.generation}:${captureVersion}:${editKey}`,
           alt: name,
-          version: `${item.id}:${context.generation}:${captureVersion}:${editKey}`,
+          version: `${item.id}:${pixels}:${context.generation}:${captureVersion}:${editKey}`,
         };
         view.clientEdit = clientEdit;
         view.clientGeneration = context.generation;

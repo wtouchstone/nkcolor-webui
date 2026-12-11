@@ -281,10 +281,19 @@
 
     setSource(source, options = {}) {
       if (this.disposed) return this.snapshot();
-      this._viewport.cropEditing = Boolean(this.services.cropEditing());
-      // A caller's preserveView no longer decides: see _claimImage
+      const wasCropEditing = Boolean(this._viewport.cropEditing);
+      const cropEditing = Boolean(this.services.cropEditing());
+      this._viewport.cropEditing = cropEditing;
       const fresh = this._claimImage();
-      return this._viewport.setSource(source, {...options, preserveView: !fresh, center: fresh});
+      const cropToggled = wasCropEditing !== cropEditing;
+      const center = fresh || cropToggled || options.center === true;
+      const resize = Boolean(options.resize) || cropToggled;
+      return this._viewport.setSource(source, {
+        ...options,
+        preserveView: !center,
+        center,
+        resize,
+      });
     }
 
     setGeometry(geometry, crop) {
@@ -294,6 +303,13 @@
 
     enterCropMode() {
       if (this.disposed) return this.snapshot();
+      const source = this._currentSource();
+      if (source) {
+        this._viewport.source = {
+          ...source,
+          crop: [0, 0, 1, 1],
+        };
+      }
       return this._viewport.enterCropMode();
     }
 

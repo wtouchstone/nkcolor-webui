@@ -351,11 +351,12 @@
           else if (LOSSY_SETTINGS.has(name)) lossyControls.push({control});
         }
       }
-      if (FORMAT_HELP[format]) {
-        const help = this._document.createElement('p');
-        help.className = 'field-help';
-        help.textContent = FORMAT_HELP[format];
-        host.append(help);
+      const formatHelp = FORMAT_HELP[format] || '';
+      const formatSelect = this._elements.exportFormat;
+      if (formatSelect) {
+        formatSelect.title = formatHelp;
+        const label = formatSelect.closest?.('label');
+        if (label) label.title = formatHelp;
       }
       syncLossless();
     }

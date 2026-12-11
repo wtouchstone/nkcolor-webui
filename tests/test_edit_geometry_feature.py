@@ -18,7 +18,8 @@ MODULE = STATIC / "features" / "edit-geometry.js"
 
 @pytest.fixture(scope="module")
 def browser():
-    sources = [STATIC / "glyphs.js", STATIC / "rectangle-tool.js", STATIC / "scrub-number.js", MODULE]
+    sources = [STATIC / "glyphs.js", STATIC / "rectangle-tool.js", STATIC / "scrub-number.js",
+               STATIC / "crop-geometry.js", MODULE]
     with running_browser(wait_for_app=False) as page:
         page.call("Page.navigate", {"url": "about:blank"})
         page.wait_for("document.readyState === 'complete'")
@@ -26,6 +27,8 @@ def browser():
         page.evaluate(
             r"""
             globalThis.makeEditGeometryFeature=(options={})=>{
+              // A feature a test left bound keeps its window key listeners
+              globalThis.lastEditGeometryFeature?.dispose();
               document.body.replaceChildren();
               const sidebar=document.createElement('aside');
               sidebar.style.cssText='display:block;height:80px;width:360px;overflow:auto';
@@ -65,7 +68,10 @@ def browser():
               let activeId='capture-a',zoomMode='fit';
               let deferredGeometry=!!options.deferredGeometry,deferredLevel=!!options.deferredLevel;
               const geometryResolvers=[],levelResolvers=[],commitResolvers=[];
-              const metadata=(payload,marker='accepted')=>({
+              // The real crop calculation, for checks of where a crop may go
+              const realMetadata=payload=>NkcolorCropGeometry.geometryMetadata(
+                payload.geometry,[.05,.05,.95,.95],[1000,1500]);
+              const metadata=(payload,marker='accepted')=>options.realGeometry?realMetadata(payload):({
                 detected_crop:[.15,.15,.85,.85],detected_polygon:[[.15,.15],[.85,.15],[.85,.85],[.15,.85]],
                 real_crop:payload.geometry.crop||[.2,.2,.8,.8],safe_crop:[.18,.18,.82,.82],
                 movement_crop:[.05,.1,.95,.9],marker,
@@ -90,7 +96,8 @@ def browser():
                   requestGeometry:payload=>{geometryRequests.push(structuredClone(payload));
                     if(!deferredGeometry)return Promise.resolve(metadata(payload));
                     return new Promise(resolve=>geometryResolvers.push(resolve))},
-                  computeGeometry:payload=>{if(!options.computeGeometry)return null;
+                  computeGeometry:payload=>{if(options.realGeometry)return realMetadata(payload);
+                    if(!options.computeGeometry)return null;
                     computeCalls.push(structuredClone(payload));return metadata(payload,'local')},
                   acceptGeometry:value=>events.push(['geometry',value&&value.marker]),
                   requestLevel:payload=>{levelRequests.push(structuredClone(payload));
@@ -107,9 +114,10 @@ def browser():
                 },
               }).bind();
               feature.draw();
+              globalThis.lastEditGeometryFeature=feature;
               const fire=(target,type,x,y,id=7,extra={})=>target.dispatchEvent(new PointerEvent(type,
                 {bubbles:true,button:0,buttons:type==='pointermove'?1:0,clientX:x,clientY:y,pointerId:id,...extra}));
-              return {feature,state,committed,events,commits,geometryRequests,levelRequests,computeCalls,
+              return {feature,state,committed,events,realMetadata,commits,geometryRequests,levelRequests,computeCalls,
                 geometryResolvers,levelResolvers,commitResolvers,geometry,metadata,sidebar,before,section,viewer,overlay,
                 autocrop,autocropBuffer,rotationValue,rotationDown,rotationUp,rotateCcw,rotateCw,
                 flipHorizontal,flipVertical,guidedLevel,applyLevel,levelStatus,acceptCrop,resetGeometry,
@@ -413,6 +421,49 @@ def test_fast_bracket_rotations_each_reach_a_commit(browser):
     assert result["hasDraft"] is False
 
 
+def test_brackets_rotate_unless_a_text_box_has_focus(browser):
+    """User, 2026-12-04: "[] shortcuts stopped working, but only sometimes";
+    "anything except a text box which accepts alphanumeric. things like
+    number only textboxes nope rotate it". Focus stays on a clicked button."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const kinds={
+            button:()=>document.createElement('button'),
+            number:()=>Object.assign(document.createElement('input'),{type:'number'}),
+            range:()=>Object.assign(document.createElement('input'),{type:'range'}),
+            checkbox:()=>Object.assign(document.createElement('input'),{type:'checkbox'}),
+            select:()=>{const element=document.createElement('select');
+              element.append(new Option('a'),new Option('b'));return element},
+            text:()=>Object.assign(document.createElement('input'),{type:'text'}),
+            plain:()=>document.createElement('input'),
+            search:()=>Object.assign(document.createElement('input'),{type:'search'}),
+            textarea:()=>document.createElement('textarea'),
+          };
+          const turned={};
+          for(const [name,make] of Object.entries(kinds)){
+            // A fresh feature each time, so no earlier turn is still saving
+            const f=makeEditGeometryFeature();
+            f.section.open=false;
+            await new Promise(resolve=>setTimeout(resolve,0));
+            const element=make();document.body.append(element);
+            const commits=f.commits.length;
+            element.dispatchEvent(new KeyboardEvent('keydown',{key:']',bubbles:true}));
+            await new Promise(resolve=>setTimeout(resolve,0));
+            turned[name]=f.commits.length!==commits;
+            element.remove();f.feature.dispose();
+          }
+          return turned;
+        })()
+        """
+    )
+
+    assert result == {
+        "button": True, "number": True, "range": True, "checkbox": True, "select": True,
+        "text": False, "plain": False, "search": False, "textarea": False,
+    }
+
+
 def test_dispose_removes_feature_gestures_and_shortcuts(browser):
     result = browser.evaluate(
         """
@@ -481,6 +532,37 @@ def test_drawing_a_guide_does_not_move_the_crop(browser):
     assert result["after"] == result["before"]
     assert result["cropDraft"] is False
     assert "guide" in result["status"]
+
+
+def test_a_guide_drawn_past_the_image_edge_keeps_its_angle(browser):
+    """User report, 2026-12-05: "when drawing a level, if it extends beyond
+    the crop it will not stay at its same angle but get realigned as though
+    the second point of the level is translated directly in x to the crop
+    border". The image is 400 x 240 at (50, 20) in the overlay."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const fixture=makeEditGeometryFeature();
+          fixture.guidedLevel.click();
+          fixture.fire(fixture.overlay,'pointerdown',150,120);
+          fixture.fire(fixture.overlay,'pointermove',650,170);
+          const pending=fixture.feature.pendingGuide.slice();
+          fixture.fire(fixture.overlay,'pointerup',650,170);
+          const drawn=fixture.feature.levelGuides[0].line.slice();
+          fixture.feature.overlayDrag={type:'guide',index:0,end:0,pointerId:1};
+          fixture.fire(fixture.overlay,'pointermove',-150,90,1);
+          return {pending,drawn,dragged:fixture.feature.levelGuides[0].line.slice()};
+        })()
+        """
+    )
+
+    # The line from (150, 120) toward (650, 170) meets the right edge x = 450
+    # at y = 150: its slope stays 0.1
+    assert result["pending"] == pytest.approx([150, 120, 450, 150])
+    assert result["drawn"] == pytest.approx([0.25, 100 / 240, 1, 130 / 240])
+    # Dragging the first end past the left edge along slope 0.1 from the
+    # second end (450, 150) toward (-150, 90) meets x = 50 at y = 110
+    assert result["dragged"] == pytest.approx([0, 90 / 240, 1, 130 / 240])
 
 
 def test_leaving_the_crop_tool_removes_an_unapplied_guide(browser):
@@ -630,3 +712,187 @@ def test_the_auto_crop_box_shows_whether_auto_crop_is_in_effect(browser):
     )
 
     assert result == {"frozen": False, "ticked": {"autocrop": True, "crop_modified": False}, "box": True}
+
+
+def _inside(crop, bounds, tol=1e-9):
+    return (crop[0] >= bounds[0] - tol and crop[1] >= bounds[1] - tol
+            and crop[2] <= bounds[2] + tol and crop[3] <= bounds[3] + tol)
+
+
+def test_a_rotation_keeps_a_manual_crop_inside_the_picture(browser):
+    """User direction, 2026-12-09: fine rotation must not be blocked by crop
+    restrictions. Instead, rotation moves freely and confines the crop bounds
+    to the rotated image area (manual/auto-off) or rotated detected crop
+    (Use detected crop checked)."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          // 1. Manual crop: setRotation(10) is not blocked and confines crop to movement_crop(10).
+          const f=makeEditGeometryFeature({realGeometry:true,
+            geometry:{autocrop:false,crop_modified:true,crop:[.1,.1,.9,.9]}});
+          const at=rotation=>f.realMetadata({geometry:{...f.feature.displayedGeometry(),rotation}}).movement_crop;
+          const small=f.feature.setRotation(1);
+          const wider=f.feature.setRotation(10);
+          const cropAfterWider=f.feature.displayedGeometry().crop.slice();
+          const boundsAtWider=at(wider);
+
+          // 2. Rotation handle drags freely past collision and Escape restores both rotation and crop.
+          f.feature.setRotation(0);
+          f.feature.displayedGeometry().crop=[.1,.1,.9,.9];
+          f.feature.previewDraft('reset-manual');
+          const handle=f.overlay.querySelector('.crop-rotation-handle');
+          const x=+handle.getAttribute('cx'),y=+handle.getAttribute('cy');
+          f.fire(handle,'pointerdown',x,y,5);
+          f.fire(f.overlay,'pointermove',x+400,y+120,5);
+          const midRotation=f.feature.displayedGeometry().rotation;
+          const midCrop=f.feature.displayedGeometry().crop.slice();
+          const midBounds=at(midRotation);
+          window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+          const afterEscRotation=f.feature.displayedGeometry().rotation;
+          const afterEscCrop=f.feature.displayedGeometry().crop.slice();
+          f.feature.dispose();
+
+          // 3. Unchecked "Use detected crop" with full crop [0,0,1,1] rotates freely from 0°.
+          const f2=makeEditGeometryFeature({realGeometry:true,
+            geometry:{autocrop:false,crop_modified:false,crop:[0,0,1,1],rotation:0}});
+          const uncroppedRot=f2.feature.setRotation(12);
+          const uncroppedCrop=f2.feature.displayedGeometry().crop.slice();
+          const uncroppedBounds=f2.realMetadata({geometry:f2.feature.displayedGeometry()}).movement_crop;
+          f2.feature.dispose();
+
+          // 4. Checked "Use detected crop" rotates freely and confines crop to safe_crop (detected crop).
+          const f3=makeEditGeometryFeature({realGeometry:true,
+            geometry:{autocrop:true,crop_modified:false,crop:[0,0,1,1],rotation:0}});
+          const autoRot=f3.feature.setRotation(12);
+          const autoDrawn=f3.feature.displayedCrop().slice();
+          const autoSafe=f3.realMetadata({geometry:f3.feature.displayedGeometry()}).safe_crop;
+          f3.feature.dispose();
+
+          return {
+            small, wider, cropAfterWider, boundsAtWider,
+            midRotation, midCrop, midBounds, afterEscRotation, afterEscCrop,
+            uncroppedRot, uncroppedCrop, uncroppedBounds,
+            autoRot, autoDrawn, autoSafe,
+          };
+        })()
+        """
+    )
+
+    assert result["small"] == pytest.approx(1)
+    assert result["wider"] == pytest.approx(10)
+    assert _inside(result["cropAfterWider"], result["boundsAtWider"])
+    assert result["midRotation"] > 10
+    assert _inside(result["midCrop"], result["midBounds"])
+    assert result["afterEscRotation"] == pytest.approx(0)
+    assert result["afterEscCrop"] == pytest.approx([0.1, 0.1, 0.9, 0.9])
+    assert result["uncroppedRot"] == pytest.approx(12)
+    assert result["uncroppedCrop"] == pytest.approx(result["uncroppedBounds"])
+    assert result["autoRot"] == pytest.approx(12)
+    assert result["autoDrawn"] == pytest.approx(result["autoSafe"])
+
+
+def test_auto_crop_off_at_an_angle_keeps_the_crop_inside_the_picture(browser):
+    """Crop fuzzing, 2026-12-06: Auto crop off kept a whole-image crop that
+    the turned picture no longer covered."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const f=makeEditGeometryFeature({realGeometry:true,geometry:{rotation:5,crop:[0,0,1,1]}});
+          f.autocrop.checked=false;f.autocrop.dispatchEvent(new Event('change'));
+          const geometry=f.feature.displayedGeometry();
+          const answer={crop:geometry.crop,rotation:geometry.rotation,
+            bounds:f.realMetadata({geometry}).movement_crop,drawn:f.feature.displayedCrop()};
+          f.feature.dispose();return answer;
+        })()
+        """
+    )
+
+    assert result["rotation"] == 5
+    assert result["crop"] == pytest.approx(result["bounds"])
+    assert result["drawn"] == pytest.approx(result["bounds"])
+
+
+def test_the_buffer_box_holds_its_value_from_0_through_1000(browser):
+    """Crop fuzzing, 2026-12-06: a typed buffer of 5000 failed the geometry
+    check, so Apply and every UI-state save failed without a message."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const f=makeEditGeometryFeature();
+          const set=value=>{f.autocropBuffer.value=value;f.autocropBuffer.dispatchEvent(new Event('change'));
+            return [f.feature.displayedGeometry().autocrop_buffer,f.autocropBuffer.value]};
+          const answer={high:set('5000'),low:set('-10'),text:set('abc'),normal:set('24')};
+          f.feature.dispose();return answer;
+        })()
+        """
+    )
+
+    assert result == {"high": [1000, "1000"], "low": [0, "0"], "text": [0, "0"], "normal": [24, "24"]}
+
+
+def test_a_kept_draft_shows_the_crop_for_its_own_geometry(browser):
+    """Crop fuzzing, 2026-12-06: a pending quarter turn, kept while the user
+    looked at another image, came back with the applied geometry's crop."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const f=makeEditGeometryFeature({realGeometry:true});
+          f.feature.quarterTurn('cw');
+          f.feature.select({key:'b',geometry:f.committed.b,cropGeometry:f.realMetadata({geometry:f.committed.b})});
+          const applied=f.realMetadata({geometry:f.committed.a});
+          f.feature.select({key:'a',geometry:f.committed.a,cropGeometry:applied});
+          const draft=f.realMetadata({geometry:f.feature.displayedGeometry()});
+          const afterSelect=f.feature.cropGeometry.output_shape;
+          // The preview answers with the applied geometry's crop data
+          f.feature.setCropGeometry(applied);
+          const answer={turns:f.feature.displayedGeometry().quarter_turns,afterSelect,
+            afterPreview:f.feature.cropGeometry.output_shape,want:draft.output_shape,applied:applied.output_shape,
+            real:f.feature.cropGeometry.real_crop,wantReal:draft.real_crop};
+          f.feature.dispose();return answer;
+        })()
+        """
+    )
+
+    assert result["turns"] == 3
+    assert result["applied"] == [1000, 1500]
+    assert result["want"] == [1500, 1000]
+    assert result["afterSelect"] == result["want"]
+    assert result["afterPreview"] == result["want"]
+    assert result["real"] == pytest.approx(result["wantReal"])
+
+
+def test_keys_do_not_act_on_the_crop_during_a_drag_and_escape_cancels_it(browser):
+    """Crop fuzzing, 2026-12-06: Enter during a drag applied and the rest of
+    the drag made a new draft; a quarter turn during a drag put the crop back
+    at its old place on the turned image."""
+    result = browser.evaluate(
+        """
+        (()=>{
+          const f=makeEditGeometryFeature();
+          const read=()=>{const g=f.feature.displayedGeometry();
+            return {crop:[...g.crop],autocrop:g.autocrop,crop_modified:g.crop_modified,turns:g.quarter_turns}};
+          const start=read();
+          const handle=f.overlay.querySelector('.crop-handle[data-crop-handle="e"]');
+          const x=+handle.getAttribute('cx'),y=+handle.getAttribute('cy');
+          const key=name=>document.body.dispatchEvent(new KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}));
+          f.fire(handle,'pointerdown',x,y,9);f.fire(f.overlay,'pointermove',x-100,y,9);
+          const dragged=read();
+          key(']');key('Enter');key('[');
+          const during={...read(),open:f.section.open,commits:f.commits.length};
+          key('Escape');
+          const cancelled={...read(),active:f.feature.activeGesture};
+          f.fire(f.overlay,'pointermove',x-150,y,9);f.fire(f.overlay,'pointerup',x-150,y,9);
+          const afterUp=read();
+          key(']');
+          const answer={start,dragged,during,cancelled,afterUp,turnsAfter:read().turns};
+          f.feature.dispose();return answer;
+        })()
+        """
+    )
+
+    assert result["dragged"]["crop"] != result["start"]["crop"]
+    assert result["dragged"]["crop_modified"] is True
+    assert result["during"] == {**result["dragged"], "open": True, "commits": 0}
+    assert result["cancelled"] == {**result["start"], "active": False}
+    assert result["afterUp"] == result["start"]
+    assert result["turnsAfter"] == 3

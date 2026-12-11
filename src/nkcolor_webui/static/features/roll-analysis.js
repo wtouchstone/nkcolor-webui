@@ -158,7 +158,7 @@
   }
 
   /** The card badges for one frame: its light (glyph name, state, hover
-   * text), or null before an analysis, and ``chart`` when it has test
+   * text), and ``chart`` when it has test
    * chart marks. Null when there is neither. */
   function lightBadge(frame, chart = false) {
     if (!frame && !chart) return null;
@@ -301,10 +301,12 @@
     _inputStates() {
       const counts = this._counts();
       const states = {};
+      // Every frame has a light without an analysis (2026-11-27)
+      const known = this.value.frames.size > 0;
       for (const name of FRAME_INPUTS) {
-        const none = this.value.analyzed && counts[name] === 0;
+        const none = known && counts[name] === 0;
         states[name] = {usable: !none, why: none ? COPY.noFrames(name) : '',
-          label: this.value.analyzed ? COPY.counted(COPY[name], counts[name]) : COPY[name]};
+          label: known ? COPY.counted(COPY[name], counts[name]) : COPY[name]};
       }
       const greys = this.value.chartGreys;
       states.charts = {usable: greys >= 2, why: greys >= 2 ? '' : COPY.chartNeedsGreys,
@@ -514,7 +516,7 @@
       return this._run(this.neutralizeButton, () => this.services.requestNeutralize(inputs), true);
     }
 
-    /** The card badges for one image, or null when it has neither an analysis nor a chart. */
+    /** The card badges for one image, or null when the roll status does not list it. */
     frameLight(captureId) {
       const key = String(captureId);
       return lightBadge(this.value.frames.get(key), this.value.testCharts.has(key));

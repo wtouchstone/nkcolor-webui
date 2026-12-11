@@ -297,13 +297,13 @@
       return this.edit.setActive(active);
     }
 
-    select(item, showEditor = true) {
+    select(item, showEditor = true, options = {}) {
       this.edit.update({
         available: this.available,
         activeId: this.activeId,
         libraryItems: this._readLibrary(),
       }, {render: false});
-      return this.edit.select(item, showEditor);
+      return this.edit.select(item, showEditor, options);
     }
 
     moveSelection(delta, showEditor = true) {
@@ -354,7 +354,11 @@
         cms: this.state.cms,
         highlight_recovery: original ? false : this.state.highlight_recovery,
         enhancement: original ? defaults.enhancement : this.state.enhancement,
-        infrared_dust: original ? 'off' : this.state.infrared_dust,
+        // A scan with no infrared layer shows the control as off, and the
+        // server refuses dust removal for it: send what the control shows
+        // (failed "Render current full preview" items, user report 2026-12-04).
+        infrared_dust: original || this.features.color?.infraredAvailable === false
+          ? 'off' : this.state.infrared_dust,
         inversion_balance: original ? null : (this.state.inversion_balance ?? null),
         ls5000_black: original ? null : this._ls5000BlackPayload(),
         // The color fringe correction (Lens correction tab) only when it is on.

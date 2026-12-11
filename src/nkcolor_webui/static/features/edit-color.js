@@ -1079,6 +1079,11 @@
       }
     }
 
+    /** Whether the open scan has an infrared layer for edit-time dust removal. */
+    get infraredAvailable() {
+      return this._infraredAvailable;
+    }
+
     setInfraredAvailability(available) {
       this._infraredAvailable = Boolean(available);
       const {infraredDust, infraredDustControl, infraredDustHelp} = this._elements;

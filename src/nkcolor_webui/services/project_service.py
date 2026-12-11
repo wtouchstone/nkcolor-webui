@@ -36,6 +36,8 @@ _API_FIELDS = (
     "cache_ready",
     "cache_error",
     "thumbnail_version",
+    # The scan pixels' hash: a rescan keeps its ID (2026-12-02)
+    "scan_hash",
     # The colour fringe measurement (Edit, Lens correction, 2026-11-11)
     "fringe_state",
     "fringe_version",

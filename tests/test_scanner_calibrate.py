@@ -1,7 +1,9 @@
 """Nikon Scan's Calibrate as a Scan workspace button (user request 2026-10-09).
 
 The scanner's shading measurement (B0h) runs only when asked, through
-`nkscan calibrate`; see docs/research/33-shading-calibration-audit.md.
+`nkscan calibrate`. The scanner applies its own shading correction, and
+Nikon Scan sends B0h only from its Calibrate button; see
+`docs/NIKON-RECONSTRUCTION.md`.
 """
 
 import subprocess

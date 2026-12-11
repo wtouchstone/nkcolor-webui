@@ -35,17 +35,17 @@ def test_snapshot_is_deep_and_omits_local_queue_state(browser):
           const edit={curves:{red:[[0,0],[1,1]]},matrix:[[1,0,0],[0,1,0],[0,0,1]],
             output:{brightness:.2},geometry:{crop:[0,0,1,1]}};
           const frameEdits={'capture:a':{output:{brightness:.1}}};
-          const drafts={'capture:a':{crop:[.1,.2,.8,.9]}};
           const scanner={film:'negative'};
-          const frames=[{frame:1,offset:2,queued:true},{frame:2,offset:3,queued:false}];
+          // The scanner job's fields stay in the window (user report, 2026-12-05:
+          // every progress update was a save to the server)
+          const frames=[{frame:1,offset:2,queued:true},{frame:2,offset:3,queued:false,state:'scanning',progress:.4,eta_seconds:30,activeReplacementStarted:true}];
           const preferences={memoryLimitMb:512};
           const section=new NkcolorSessionDocument.SessionDocumentSection({
             schema:9,
             savedEdits:{state:edit,saveCurrent:()=>calls.push('save'),snapshot:()=>{calls.push('edit');return edit},
               serializeFrameEdits:()=>{calls.push('frame-edits');return frameEdits},
               replaceAll:()=>{},restoreDocument:()=>false},
-            geometry:{snapshotDrafts:()=>{calls.push('drafts');return drafts},restoreDrafts:()=>{},
-              activeContext:()=>null,select:()=>{}},
+            geometry:{activeContext:()=>null,select:()=>{}},
             scanner:{snapshot:()=>{calls.push('scanner');return scanner},normalize:value=>value,
               applyControls:()=>{},mergeFrames:value=>value,setFrames:()=>{}},
             frames:{read:()=>{calls.push('frames');return frames},render:()=>{}},
@@ -58,13 +58,12 @@ def test_snapshot_is_deep_and_omits_local_queue_state(browser):
           const snapshot=section.snapshot();
           snapshot.edit.output.brightness=.9;
           snapshot.frame_edits['capture:a'].output.brightness=.8;
-          snapshot.geometry_drafts['capture:a'].crop[0]=.7;
           snapshot.scanner.film='mono';snapshot.scan_frames[0].offset=99;
           snapshot.preferences.memoryLimitMb=1;
           const stable=section.snapshot();
           const encoded=JSON.stringify(stable);
           const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(encoded));
-          return {calls,stable,source:{edit,frameEdits,drafts,scanner,frames,preferences},
+          return {calls,stable,source:{edit,frameEdits,scanner,frames,preferences},
             digest:[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')};
         })()
         """
@@ -83,7 +82,6 @@ def test_snapshot_is_deep_and_omits_local_queue_state(browser):
             "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
         },
         "frame_edits": {"capture:a": {"output": {"brightness": 0.1}}},
-        "geometry_drafts": {"capture:a": {"crop": [0.1, 0.2, 0.8, 0.9]}},
         "scanner": {"film": "negative"},
         "scan_frames": [{"frame": 1, "offset": 2}, {"frame": 2, "offset": 3}],
         "preferences": {"memoryLimitMb": 512},
@@ -91,10 +89,10 @@ def test_snapshot_is_deep_and_omits_local_queue_state(browser):
     assert result["stable"] == expected
     assert result["source"]["frames"][0]["queued"] is True
     assert result["calls"] == [
-        "save", "edit", "frame-edits", "drafts", "scanner", "frames", "preferences",
-        "save", "edit", "frame-edits", "drafts", "scanner", "frames", "preferences",
+        "save", "edit", "frame-edits", "scanner", "frames", "preferences",
+        "save", "edit", "frame-edits", "scanner", "frames", "preferences",
     ]
-    assert result["digest"] == "8370e272f1f60138be136d8e970860fbb692e28c0c8982379ae27c016085aec6"
+    assert result["digest"] == "fba5cc609d07e4e983a0180b6f0694caa6665b988d133e2bb1af8098c4a45565"
 
 
 def test_apply_preserves_order_schema_density_rule_and_settled_render(browser):
@@ -111,7 +109,7 @@ def test_apply_preserves_order_schema_density_rule_and_settled_render(browser):
           let frames=[{frame:1,queued:true}],preferences={memoryLimitMb:128};
           const section=new NkcolorSessionDocument.SessionDocumentSection({
             schema:9,savedEdits,
-            geometry:{snapshotDrafts:()=>({}),restoreDrafts:value=>calls.push(['restore-drafts',value]),
+            geometry:{
               activeContext:()=>{calls.push(['active-context']);return{key:'capture:a',geometry:{crop:[0,0,1,1]},sourceQuarterTurns:2,cropGeometry:{real_crop:[0,0,1,1]}}},
               select:value=>calls.push(['select',value])},
             scanner:{snapshot:()=>({}),normalize:(value,schema)=>{calls.push(['normalize',value,schema]);return{...value,normalized:true}},
@@ -144,14 +142,15 @@ def test_apply_preserves_order_schema_density_rule_and_settled_render(browser):
     assert result["applied"] is True
     assert [item[0] if isinstance(item, list) else item for item in result["calls"]] == [
         "replace", "normalize-preferences", "write-preferences", "apply-preferences",
-        "restore-edit", "clear-density", "restore-drafts", "active-context", "select",
+        "restore-edit", "clear-density", "active-context", "select",
         "normalize", "merge-frames", "set-frames", "scanner-controls", "sync-controls",
         "layout", "guides", "render-frames", "publish", "settle",
     ]
     normalize = next(item for item in result["calls"] if item[0] == "normalize")
     assert normalize[1:] == [{"film": "negative"}, 6]
-    restored_drafts = next(item for item in result["calls"] if item[0] == "restore-drafts")
-    assert restored_drafts[1] == {"capture:a": {"crop": [0.1, 0.1, 0.9, 0.9]}}
+    # Unapplied crop work from an older server is not restored: it stays in
+    # the page that made it (user direction, 2026-12-07).
+    assert not any("draft" in str(item[0]) for item in result["calls"])
     assert result["frames"] == [{"frame": 2, "offset": 7, "queued": True}]
     assert result["preferences"] == {"memoryLimitMb": 256, "normalized": True}
     assert result["state"]["curves"]["red"][1][1] == 0.4
@@ -169,7 +168,7 @@ def test_apply_skips_density_and_settle_when_values_do_not_require_them(browser)
               restoreDocument:value=>{state.value=value.value;return densityChanged},
               saveCurrent:()=>{},snapshot:()=>state,
               serializeFrameEdits:()=>({})},
-            geometry:{snapshotDrafts:()=>({}),restoreDrafts:()=>{},activeContext:()=>null,select:()=>{}},
+            geometry:{activeContext:()=>null,select:()=>{}},
             scanner:{snapshot:()=>({}),normalize:value=>value,applyControls:()=>{},
               mergeFrames:value=>value,setFrames:()=>{}},
             frames:{read:()=>[],render:()=>calls.push('frames')},
@@ -202,7 +201,7 @@ def test_pending_scanner_is_cleared_when_control_application_fails(browser):
           const section=new NkcolorSessionDocument.SessionDocumentSection({
             schema:1,savedEdits:{state,activeKey:null,replaceAll:()=>{},restoreDocument:()=>false,
               saveCurrent:()=>{},snapshot:()=>state,serializeFrameEdits:()=>({})},
-            geometry:{snapshotDrafts:()=>({}),restoreDrafts:()=>{},activeContext:()=>null,select:()=>{}},
+            geometry:{activeContext:()=>null,select:()=>{}},
             scanner:{snapshot:()=>({}),normalize:value=>({...value,normalized:true}),
               applyControls:()=>{throw new Error('control failed')},mergeFrames:value=>value,setFrames:()=>{}},
             frames:{read:()=>[],render:()=>{}},
@@ -235,7 +234,7 @@ def test_apply_keeps_the_saved_edit_state_object_identity(browser):
             cleanGeometry:value=>value});
           const section=new NkcolorSessionDocument.SessionDocumentSection({
             schema:1,savedEdits,
-            geometry:{snapshotDrafts:()=>({}),restoreDrafts:()=>{},activeContext:()=>null,select:()=>{}},
+            geometry:{activeContext:()=>null,select:()=>{}},
             scanner:{snapshot:()=>({}),normalize:value=>value,applyControls:()=>{},
               mergeFrames:value=>value,setFrames:()=>{}},
             frames:{read:()=>[],render:()=>{}},
@@ -267,7 +266,7 @@ def test_apply_starts_the_render_without_waiting_for_it(browser):
             schema:9,
             savedEdits:{state,activeKey:null,saveCurrent:()=>{},snapshot:()=>state,serializeFrameEdits:()=>({}),
               replaceAll:()=>{},restoreDocument:value=>{state.value=value.value;return false}},
-            geometry:{snapshotDrafts:()=>({}),restoreDrafts:()=>{},activeContext:()=>null,select:()=>{}},
+            geometry:{activeContext:()=>null,select:()=>{}},
             scanner:{snapshot:()=>({}),normalize:value=>value,applyControls:()=>{},mergeFrames:value=>value,setFrames:()=>{}},
             frames:{read:()=>[],render:()=>{}},
             preferences:{read:()=>({}),normalize:value=>value,write:()=>{},apply:()=>{}},

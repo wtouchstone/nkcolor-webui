@@ -328,6 +328,8 @@ def test_base_preview_cache_hit_invalidation_and_disposal(browser):
     assert result["first"]["prepares"] == 1
     assert result["first"]["url"] == "blob:4"
     assert json.loads(result["first"]["key"]) == {
+        # The open frame's scan pixels (2026-12-02); this feature has no source
+        "pixels": None,
         "curves": {"revision": 1},
         "matrix": [[1]],
         "shadow_rolloff": False,

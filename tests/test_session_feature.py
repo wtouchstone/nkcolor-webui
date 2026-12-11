@@ -416,3 +416,45 @@ def test_poll_sends_its_revision_and_slows_down_while_hidden(browser):
     assert result["delays"] == [750, 750, 5000]
     assert result["applied"] == [1]
     assert result["value"] == 1
+
+
+def test_a_window_sends_one_save_at_a_time_and_joins_asks_into_one_follow_up(browser):
+    """User report, 2026-12-05: "thumbnails are stuck and server is generally
+    very slow". Saves took 0.5-1.5 s on the Windows server and overlapped."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          let local={edit:{value:0}},inFlight=0,most=0,revision=0;const sent=[],answers=[];
+          const session=new NkcolorSessionFeature.SessionFeature({
+            request:(path,payload)=>{
+              if(payload===undefined)return Promise.resolve(null);
+              inFlight++;most=Math.max(most,inFlight);sent.push(payload.state.edit.value);
+              return new Promise(resolve=>answers.push(()=>{inFlight--;revision++;
+                resolve({server_id:'server',revision,author:'client-a',state:payload.state})}));
+            },
+            serializeUpdate:value=>value,clientId:'client-a',
+            sections:{edit:{snapshot:()=>local,apply:state=>{local=state}}},
+            reportError:()=>{},
+          });
+          session.hydrated=true;session.serverId='server';session.revision=0;
+          local={edit:{value:1}};const first=session.saveNow();
+          local={edit:{value:2}};const second=session.saveNow();
+          local={edit:{value:3}};const third=session.saveNow();
+          const sameFollowUp=second===third;
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const beforeAnswer=sent.slice();
+          answers.shift()();await first;
+          await new Promise(resolve=>setTimeout(resolve,0));
+          answers.shift()();const saved=await third;
+          return {beforeAnswer,sent,most,sameFollowUp,saved};
+        })()
+        """
+    )
+
+    assert result == {
+        "beforeAnswer": [1],
+        "sent": [1, 3],
+        "most": 1,
+        "sameFollowUp": True,
+        "saved": True,
+    }

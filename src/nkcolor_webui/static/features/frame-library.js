@@ -3,6 +3,7 @@
 
   const glyphs = root.NkcolorGlyphs;
   const evidence = root.NkcolorNikonEvidence;
+  const frameStatus = root.NkcolorFrameStatus;
 
   function noAction() {}
 
@@ -387,24 +388,32 @@
       return this._frameCapture(frame);
     }
 
-    thumbnailVersion(item) {
+    thumbnailVersion(item, view = {}) {
       return stableHash({
         precalibration: this._readPrecalibration(this._model),
         edit: this._readEdit(item, this._model),
         cacheReady: Boolean(item?.cache_ready),
         thumbnailVersion: Number(item?.thumbnail_version) || 0,
+        // A rescan keeps the frame's ID; its pixels' hash changes (2026-12-02)
+        scanHash: String(item?.scan_hash || ''),
         invalidation: this._thumbnailInvalidations.get(item?.id) || 0,
         server: String(this._readServerId() || ''),
+        ...(typeof view.nikonBalance === 'boolean' ? {nikonBalance: view.nikonBalance} : {}),
       });
     }
 
-    thumbnailSource(item) {
-      const version = this.thumbnailVersion(item);
+    /** ``view.nikonBalance`` (true or false) sets Nikon's balance for this
+     * thumbnail over the frame's own setting: the Pre-calibration preview
+     * (2026-11-27). Without it the thumbnail uses the saved edit. */
+    thumbnailSource(item, view = {}) {
+      const version = this.thumbnailVersion(item, view);
       const override = this._thumbnailOverrides.get(item.id);
       if (override && override.version === version) return override.source;
       const endpoint = item.cache_error ? 'thumb.jpg' : 'edited-thumb.jpg';
-      const source = `/api/library/${endpoint}?id=${encodeURIComponent(item.id)}&v=${version}`;
-      this._captureSources.set(item.id, source);
+      const balance = endpoint === 'edited-thumb.jpg' && typeof view.nikonBalance === 'boolean'
+        ? `&nikon_balance=${view.nikonBalance ? 1 : 0}` : '';
+      const source = `/api/library/${endpoint}?id=${encodeURIComponent(item.id)}&v=${version}${balance}`;
+      if (!balance) this._captureSources.set(item.id, source);
       return source;
     }
 
@@ -435,18 +444,19 @@
     }
 
     _frameState(frame) {
-      if (frame.state === 'processing') return 'Processing';
-      if (frame.state === 'scanning') return 'Scanning';
-      if (frame.scan_capture_id) return 'Scanned';
-      if (frame.preview_capture_id) return 'Preview';
-      return frame.queued ? 'Queued' : 'Not queued';
+      return frameStatus.text(frame);
     }
 
     _captureView(item, logical = null, key = null) {
       const unreadable = item.process === 'unreadable';
       const preparing = !unreadable && (item.process === 'pending' || !item.cache_ready);
       const problem = evidence.captureProblem(item).text;
-      const name = logical ? `Frame ${logical.frame}` : item.name;
+      // A scanned frame on the current strip shows its strip number, then its
+      // file name (user direction, 2026-12-04: "put (1) at the beginning then
+      // the full name"). A preview has no file of its own yet.
+      const name = logical
+        ? (item.preview ? `Frame ${logical.frame}` : `(${logical.frame}) ${item.name}`)
+        : item.name;
       const interactive = !preparing && !unreadable;
       const view = {
         key: key || `capture:${item.id}`,

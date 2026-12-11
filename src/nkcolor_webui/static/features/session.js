@@ -22,6 +22,35 @@
     return JSON.parse(JSON.stringify(value));
   }
 
+  function sparseFrameEditsPair(baseState, nextState, hasRevision) {
+    const baseOut = clone(baseState);
+    const nextOut = clone(nextState);
+    if (!hasRevision) return {base_state: baseOut, state: nextOut};
+    const baseFrames = baseOut && typeof baseOut === 'object' ? baseOut.frame_edits : null;
+    const nextFrames = nextOut && typeof nextOut === 'object' ? nextOut.frame_edits : null;
+    if (
+      !baseFrames || typeof baseFrames !== 'object' || Array.isArray(baseFrames)
+      || !nextFrames || typeof nextFrames !== 'object' || Array.isArray(nextFrames)
+    ) {
+      return {base_state: baseOut, state: nextOut};
+    }
+    const diffBase = {};
+    const diffNext = {};
+    const keys = new Set([...Object.keys(baseFrames), ...Object.keys(nextFrames)]);
+    for (const key of keys) {
+      const inBase = Object.prototype.hasOwnProperty.call(baseFrames, key);
+      const inNext = Object.prototype.hasOwnProperty.call(nextFrames, key);
+      if (inBase && inNext && JSON.stringify(baseFrames[key]) === JSON.stringify(nextFrames[key])) {
+        continue;
+      }
+      if (inBase) diffBase[key] = baseFrames[key];
+      if (inNext) diffNext[key] = nextFrames[key];
+    }
+    baseOut.frame_edits = diffBase;
+    nextOut.frame_edits = diffNext;
+    return {base_state: baseOut, state: nextOut};
+  }
+
   function plainObject(value, name) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new TypeError(`${name} must be an object.`);
@@ -115,6 +144,9 @@
       this.disposed = false;
       this._lastState = {};
       this._saveCancel = null;
+      this._saving = null;
+      this._followUp = null;
+      this._saveDeferred = false;
       this._pollCancel = null;
       this._polling = false;
     }
@@ -164,8 +196,44 @@
       return true;
     }
 
-    async saveNow() {
-      if (this.disposed || this.applying) return false;
+    /**
+     * Send the page's state now. One save is in flight per window: a save
+     * asked for while one runs waits for it, and all such asks share one
+     * follow-up save. Saves at 0.5-1.5 s each overlapped on the Windows
+     * server and held the browser's few connections to it, so thumbnails
+     * waited (user report, 2026-12-05: "thumbnails are stuck").
+     */
+    saveNow() {
+      if (this._saving) {
+        this._cancelSave();
+        if (!this._followUp) {
+          this._followUp = this._saving.then(() => {
+            this._followUp = null;
+            return this._startSave();
+          });
+        }
+        return this._followUp;
+      }
+      return this._startSave();
+    }
+
+    _startSave() {
+      const saving = this._saveOnce().finally(() => {
+        if (this._saving === saving) this._saving = null;
+      });
+      this._saving = saving;
+      return saving;
+    }
+
+    async _saveOnce() {
+      if (this.disposed) return false;
+      if (this.applying) {
+        // A poll's async observe() or apply() is in progress; defer instead of
+        // dropping the save and leaving dirty wedged true.
+        this._saveDeferred = true;
+        return false;
+      }
+      this._saveDeferred = false;
       this._cancelSave();
       const version = this.change;
       const state = this.snapshot();
@@ -173,12 +241,13 @@
         if (version === this.change) this.dirty = false;
         return false;
       }
+      const pair = sparseFrameEditsPair(this._lastState, state, this.revision > 0);
       const payload = this.serializeUpdate({
         server_id: this.serverId,
         author: this.clientId,
         base_revision: this.revision,
-        base_state: clone(this._lastState),
-        state,
+        base_state: pair.base_state,
+        state: pair.state,
       });
       try {
         const envelope = await this.request('/api/ui-state', payload);
@@ -194,91 +263,102 @@
     async apply(envelope) {
       if (this.disposed || !envelope) return 'ignored';
       plainObject(envelope, 'SessionFeature envelope');
-      if (Object.prototype.hasOwnProperty.call(envelope, 'render')) {
-        this.activity.renderServerRender(envelope.render);
-      }
-      if (Object.prototype.hasOwnProperty.call(envelope, 'work')) {
-        this.activity.renderWork(envelope.work);
-      }
-      const incomingServerId = String(envelope.server_id || '');
-      if (incomingServerId && this.serverId && incomingServerId !== this.serverId) {
-        const previous = this.serverId;
-        this.revision = -1;
-        this._lastState = {};
-        this.dirty = false;
-        this.change += 1;
-        this.report('server.changed', {previous, current: incomingServerId});
-      }
-      if (incomingServerId) this.serverId = incomingServerId;
-      const context = this._context();
-      this.applying = true;
       try {
-        for (const section of this.sections) await section.observe(envelope, context);
-      } finally {
-        this.applying = false;
-      }
-      const incomingRevision = Number(envelope.revision);
-      if (incomingRevision !== this.revision) {
-        this.report('state.received', {
-          server_id: this.serverId,
-          revision: incomingRevision,
-          previous: this.revision,
-          author: envelope.author,
-          dirty: this.dirty,
-          scan_queue_local: context.scanQueueLocal,
-        });
-      }
-      if (!Number.isFinite(incomingRevision) || incomingRevision <= this.revision) return 'stale';
-      const saved = envelope.state;
-      if (!saved) {
-        this.revision = incomingRevision;
-        return 'metadata';
-      }
-      plainObject(saved, 'SessionFeature shared state');
-      // This page's own write, made on the revision that the page already
-      // has, holds nothing that the page does not have. The page may have
-      // newer edits since it sent the write, so it keeps its own state.
-      // (User report, 2026-10-30: edits dropped on changing images. Each
-      // save answer was applied over the page.)
-      if (envelope.author === this.clientId && incomingRevision === this.revision + 1) {
-        this.revision = incomingRevision;
-        this._lastState = clone(saved);
-        return 'self';
-      }
-      const savedText = JSON.stringify(saved);
-      if (envelope.author === this.clientId && savedText === JSON.stringify(this.snapshot())) {
-        this.revision = incomingRevision;
-        this._lastState = clone(saved);
-        return 'self';
-      }
-      // A guarded state is not applied, so it is not the common base. Keep
-      // the revision and the base. The next poll applies it, and a save
-      // merges against the state this page really has. 2026-10-28: a
-      // guarded server state held a new scan's orientation; the page's next
-      // save read it as deleted.
-      if (
-        this.dirty
-        || context.geometryDraft
-        || context.precalibrationDrag
-        || context.colorInteraction
-      ) {
-        return 'guarded';
-      }
-      this.revision = incomingRevision;
-
-      this.applying = true;
-      try {
-        for (const section of this.sections) {
-          await section.apply(clone(saved), envelope, context);
+        if (Object.prototype.hasOwnProperty.call(envelope, 'render')) {
+          this.activity.renderServerRender(envelope.render);
         }
-        this._lastState = clone(saved);
-      } catch (error) {
-        this.reportError(error, 'apply');
-        throw error;
+        if (Object.prototype.hasOwnProperty.call(envelope, 'work')) {
+          this.activity.renderWork(envelope.work);
+        }
+        const incomingServerId = String(envelope.server_id || '');
+        if (incomingServerId && this.serverId && incomingServerId !== this.serverId) {
+          const previous = this.serverId;
+          this.revision = -1;
+          this._lastState = {};
+          this.dirty = false;
+          this._saveDeferred = false;
+          this.change += 1;
+          this.report('server.changed', {previous, current: incomingServerId});
+        }
+        if (incomingServerId) this.serverId = incomingServerId;
+        const context = this._context();
+        this.applying = true;
+        try {
+          for (const section of this.sections) await section.observe(envelope, context);
+        } finally {
+          this.applying = false;
+        }
+        const incomingRevision = Number(envelope.revision);
+        if (incomingRevision !== this.revision) {
+          this.report('state.received', {
+            server_id: this.serverId,
+            revision: incomingRevision,
+            previous: this.revision,
+            author: envelope.author,
+            dirty: this.dirty,
+            scan_queue_local: context.scanQueueLocal,
+          });
+        }
+        if (!Number.isFinite(incomingRevision) || incomingRevision <= this.revision) return 'stale';
+        const saved = envelope.state;
+        if (!saved) {
+          this.revision = incomingRevision;
+          return 'metadata';
+        }
+        plainObject(saved, 'SessionFeature shared state');
+        // This page's own write, made on the revision that the page already
+        // has, holds nothing that the page does not have. The page may have
+        // newer edits since it sent the write, so it keeps its own state.
+        // (User report, 2026-10-30: edits dropped on changing images. Each
+        // save answer was applied over the page.)
+        if (envelope.author === this.clientId && incomingRevision === this.revision + 1) {
+          this.revision = incomingRevision;
+          this._lastState = clone(saved);
+          return 'self';
+        }
+        const savedText = JSON.stringify(saved);
+        if (envelope.author === this.clientId && savedText === JSON.stringify(this.snapshot())) {
+          this.revision = incomingRevision;
+          this._lastState = clone(saved);
+          return 'self';
+        }
+        // A guarded state is not applied, so it is not the common base. Keep
+        // the revision and the base. The next poll applies it, and a save
+        // merges against the state this page really has. 2026-10-28: a
+        // guarded server state held a new scan's orientation; the page's next
+        // save read it as deleted.
+        if (
+          this.dirty
+          || context.geometryDraft
+          || context.precalibrationDrag
+          || context.colorInteraction
+        ) {
+          return 'guarded';
+        }
+        this.revision = incomingRevision;
+
+        this.applying = true;
+        try {
+          for (const section of this.sections) {
+            await section.apply(clone(saved), envelope, context);
+          }
+          this._lastState = clone(saved);
+        } catch (error) {
+          this.reportError(error, 'apply');
+          throw error;
+        } finally {
+          this.applying = false;
+        }
+        return 'applied';
       } finally {
-        this.applying = false;
+        if (this._saveDeferred && !this.disposed && !this.applying && this.dirty && !this._saveCancel) {
+          this._saveDeferred = false;
+          this._saveCancel = this._schedule(() => {
+            this._saveCancel = null;
+            this.saveNow();
+          }, 0);
+        }
       }
-      return 'applied';
     }
 
     startPolling() {
@@ -319,12 +399,13 @@
     flushOnPageHide() {
       if (this.disposed || !this.hydrated || !this.sendBeacon) return false;
       this._cancelSave();
+      const pair = sparseFrameEditsPair(this._lastState, this.snapshot(), this.revision > 0);
       const payload = this.serializeUpdate({
         server_id: this.serverId,
         author: this.clientId,
         base_revision: this.revision,
-        base_state: clone(this._lastState),
-        state: this.snapshot(),
+        base_state: pair.base_state,
+        state: pair.state,
       });
       const body = new root.Blob([JSON.stringify(payload)], {type: 'application/json'});
       return Boolean(this.sendBeacon('/api/ui-state', body));

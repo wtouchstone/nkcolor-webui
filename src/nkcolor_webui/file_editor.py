@@ -153,6 +153,11 @@ class FileEditSession:
         return output
 
     @property
+    def full_pixels_retained(self) -> bool:
+        """Whether the full-resolution source array is currently kept in memory."""
+        return self._full_source is not None
+
+    @property
     def full_source(self) -> np.ndarray:
         if self._full_source is None:
             source = self._read_source()
@@ -246,6 +251,33 @@ class FileEditSession:
         density = np.einsum("kj,hwj->hwk", settings.matrix, density, optimize=True)
         anchors = placement(density, self.curve, applied_crop=0.0)
         return apply_curve_u16(density, self.curve, anchors)
+
+    def render_post_cms_with_scale(
+        self,
+        settings: EditSettings,
+        quality: str = "draft",
+    ) -> Tuple[np.ndarray, Optional[np.ndarray], Dict[str, object]]:
+        output, metadata = self.render_post_cms(settings, quality=quality)
+        return output, None, metadata
+
+    def render_preview_inversion_with_scale(
+        self,
+        settings: EditSettings,
+        quality: str = "editor",
+    ) -> Tuple[np.ndarray, Optional[np.ndarray], Dict[str, object]]:
+        output, metadata = self.render_preview_inversion(settings, quality=quality)
+        return output, None, metadata
+
+    def render_full_base_with_scale(
+        self,
+        settings: EditSettings,
+        tile_rows: int = 128,
+        progress=None,
+    ):
+        output, metadata = self.render_full_base(
+            settings, tile_rows=tile_rows, progress=progress
+        )
+        return output, None, metadata
 
     def render_post_cms(
         self,

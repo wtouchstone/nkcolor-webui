@@ -172,7 +172,10 @@ def test_a_damaged_preview_fails_when_it_is_read(tmp_path):
     source.write_bytes(b"pixels")
     store = PreparedImageStore(tmp_path / "prepared")
     store.save("item", source, _three(), np.zeros((3, 2)), (2, 3, 3))
-    np.save(tmp_path / "prepared" / "item" / "display.npy", np.zeros((5, 5, 3), dtype=np.uint16))
+    import json
+    folder = tmp_path / "prepared" / "item"
+    listed = json.loads((folder / "prepared.json").read_text())["files"]["display"]
+    np.save(folder / listed, np.zeros((5, 5, 3), dtype=np.uint16))
 
     loaded = store.load("item", source)
     assert int(loaded.sources["draft"][0, 0, 0]) == 7
@@ -220,3 +223,68 @@ def test_the_headroom_grid_is_kept_with_the_prepared_previews(tmp_path):
     assert np.array_equal(loaded.sources["editor"], sources["editor"])
     source.write_bytes(b"changed scan")
     assert store.load("item", source) is None
+
+
+def test_a_rescan_never_writes_over_a_mapped_preview(tmp_path, monkeypatch):
+    """User report 2026-12-04 (Windows): "access denied". A rescan to the same
+    file saved new previews over display.npy while the open frame still mapped
+    it, and Windows refuses to replace a mapped file. Each save now writes new
+    file names; the old ones go when nothing maps them."""
+    import json
+    import os
+    from nkcolor_webui import prepared_image
+
+    source = tmp_path / "scan.tiff"
+    source.write_bytes(b"pixels")
+    store = PreparedImageStore(tmp_path / "prepared")
+    store.save("item", source, _three(), np.zeros((3, 2)), (2, 3, 3))
+    folder = tmp_path / "prepared" / "item"
+    first = json.loads((folder / "prepared.json").read_text())["files"]
+    opened = store.load("item", source)
+    assert int(opened.sources["display"][0, 0, 0]) == 7
+
+    # Windows: a mapped file can be neither replaced nor removed
+    mapped = {folder / name for name in first.values()}
+    real_replace, real_unlink = os.replace, prepared_image.Path.unlink
+
+    def replace(source_path, target_path):
+        if prepared_image.Path(target_path) in mapped:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(source_path, target_path)
+
+    def unlink(path, missing_ok=False):
+        if path in mapped:
+            raise PermissionError(5, "Access is denied")
+        return real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(prepared_image.os, "replace", replace)
+    monkeypatch.setattr(prepared_image.Path, "unlink", unlink)
+
+    source.write_bytes(b"new pixels")  # the rescan
+    rescanned = {quality: np.full((2, 3, 3), 9, dtype=np.uint16) for quality in ("draft", "display", "editor")}
+    store.save("item", source, rescanned, np.zeros((3, 2)), (2, 3, 3))
+    second = json.loads((folder / "prepared.json").read_text())["files"]
+
+    assert set(first.values()).isdisjoint(second.values())
+    assert int(store.load("item", source).sources["display"][0, 0, 0]) == 9
+    assert int(opened.sources["display"][0, 0, 0]) == 7
+    # The mapped files stay until a later save can remove them
+    assert all((folder / name).exists() for name in first.values())
+    mapped.clear()
+    store.save("item", source, rescanned, np.zeros((3, 2)), (2, 3, 3))
+    assert not any((folder / name).exists() for name in first.values())
+
+
+def test_old_fixed_names_still_load(tmp_path):
+    import json
+    source = tmp_path / "scan.tiff"
+    source.write_bytes(b"pixels")
+    store = PreparedImageStore(tmp_path / "prepared")
+    store.save("item", source, _three(), np.zeros((3, 2)), (2, 3, 3))
+    folder = tmp_path / "prepared" / "item"
+    metadata = json.loads((folder / "prepared.json").read_text())
+    for name, filename in metadata.pop("files").items():
+        (folder / filename).rename(folder / f"{name}.npy")
+    (folder / "prepared.json").write_text(json.dumps(metadata))
+    fresh = PreparedImageStore(tmp_path / "prepared")
+    assert int(fresh.load("item", source).sources["editor"][0, 0, 0]) == 7

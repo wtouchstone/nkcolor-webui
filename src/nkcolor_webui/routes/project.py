@@ -55,14 +55,20 @@ def get(request: HttpRequest, state) -> RouteResponse:
         thumbnail_query = EditedThumbnailQuery.from_mapping(request.query)
         capture_id = thumbnail_query.id
         version = thumbnail_query.version
+        # A page can still ask for a capture that went away, such as a scanner
+        # preview cleared at eject. Answer at once: it is not work that failed
+        # (user report, 2026-12-04: failed "Update thumbnail" items).
+        if not state.capture_known(capture_id):
+            raise ValueError("unknown scan")
         thumbnail = state.work_queue.run(
             f"Update thumbnail {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL,
             lambda _context: state.capture_edited_thumbnail(
-                capture_id, allow_unprepared=True
+                capture_id, allow_unprepared=True,
+                nikon_balance=thumbnail_query.nikon_balance,
             ),
             category="thumbnail",
-            key=f"edited-thumbnail:{capture_id}:{version}",
+            key=f"edited-thumbnail:{capture_id}:{version}:{thumbnail_query.nikon_balance}",
             group="background",
         )
         return HttpResponse.bytes(
@@ -73,6 +79,8 @@ def get(request: HttpRequest, state) -> RouteResponse:
 
     if request.path == "/api/library/negative.tiff":
         query = NegativeDownloadQuery.from_mapping(request.query)
+        if not state.capture_known(query.id):
+            raise ValueError("unknown scan")
         body, filename = state.work_queue.run(
             f"Download negative {state.capture_label(query.id)}",
             WorkPriority.THUMBNAIL,
@@ -146,20 +154,28 @@ def post(request: HttpRequest, state) -> RouteResponse:
     if request.path == "/api/library/select":
         capture_id = CaptureIdRequest.from_mapping(request.json).id
         operation_id = str(request.json.get("operation_id", ""))[:80]
+        follow = bool(request.json.get("follow", False))
         started = time.perf_counter()
         log_status(
             LOGGER, "NKCOLOR_IMAGE_OPEN", "select-request",
             operation_id=operation_id, capture_id=capture_id,
         )
+        def _run_open(_context):
+            if follow:
+                try:
+                    return state.open_capture(capture_id, operation_id, follow=True)
+                except TypeError:
+                    pass
+            return (
+                state.open_capture(capture_id, operation_id)
+                if operation_id
+                else state.open_capture(capture_id)
+            )
         try:
             state.work_queue.run(
                 "Open selected image",
                 WorkPriority.IMMEDIATE,
-                lambda _context: (
-                    state.open_capture(capture_id, operation_id)
-                    if operation_id
-                    else state.open_capture(capture_id)
-                ),
+                _run_open,
                 category="image",
                 key=f"open-capture:{capture_id}",
             )
@@ -171,19 +187,45 @@ def post(request: HttpRequest, state) -> RouteResponse:
                 error=str(error),
             )
             raise
-        active_capture_id, active_serial = state.active_selection
+        # Read the requested capture's own item and editor rather than global
+        # active_selection so concurrent tabs cannot swap each other's open
+        # frame (multi-session bug, 2026-12-10).
+        resolver = getattr(state, "resolve_capture_context", None)
+        resolved_context = None
+        if callable(resolver):
+            try:
+                _resolved_id, resolved_context = resolver(capture_id)
+            except Exception:
+                resolved_context = None
+        lock = getattr(state, "capture_lock", None)
+        if lock is not None:
+            with lock:
+                _active_id, active_serial = state.active_selection
+                selected_item = state.captures.get(capture_id)
+                editor = (
+                    resolved_context.get("editor")
+                    if isinstance(resolved_context, dict) and resolved_context.get("editor") is not None
+                    else state.editor
+                )
+        else:
+            _active_id, active_serial = state.active_selection
+            selected_item = state.captures.get(capture_id)
+            editor = (
+                resolved_context.get("editor")
+                if isinstance(resolved_context, dict) and resolved_context.get("editor") is not None
+                else state.editor
+            )
         response = LibrarySelectionResponse.from_mapping(
             {
-                "active_capture_id": active_capture_id,
+                "active_capture_id": capture_id,
                 "active_serial": active_serial,
-                "cms_supported": bool(state.editor and state.editor.cms_supported),
+                "cms_supported": bool(editor and editor.cms_supported),
                 # Whether the LS-5000 black setting changes this image (LS-8000 only)
                 "ls5000_black_available": bool(
-                    getattr(state.editor, "ls5000_black_applies", False)
+                    getattr(editor, "ls5000_black_applies", False)
                 ),
                 "nikon_available": bool(
-                    active_capture_id
-                    and state.captures[active_capture_id].get("nikon_available")
+                    selected_item and selected_item.get("nikon_available")
                 ),
                 "library": state.library_items(),
             }

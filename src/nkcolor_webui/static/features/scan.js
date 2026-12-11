@@ -10,6 +10,8 @@
   const FULL_WIDTH_UNAVAILABLE = 'This scanner cannot read past the holder opening.';
   const FULL_WIDTH_SMALL_FORMAT = 'Choose a 120 format, or From holder.';
   const SMALL_FORMATS = Object.freeze(['135', 'half', 'IX240', '16']);
+  // The label of the empty format value, as index.html writes it
+  const FROM_HOLDER_LABEL = 'From holder';
 
   const ACTIVE_JOB_STATES = Object.freeze(['queued', 'starting', 'scanning', 'processing', 'cancelling']);
 
@@ -90,7 +92,7 @@
 
   function scanEta(item) {
     return item && item.phase === 'scan' && Number.isFinite(item.eta_seconds)
-      ? ` · ETA ${formatEta(item.eta_seconds)}`
+      ? ` · ${formatEta(item.eta_seconds)}`
       : '';
   }
 
@@ -264,6 +266,9 @@
       this._listeners = [];
       this._scrubNumbers = [];
       this._presetValues = [];
+      // The formats the loaded holder accepts, once nkscan has reported them
+      this._holderFormats = null;
+      this._holderFormatKey = '';
       this._nameIndexTouched = false;
       this._nameSuggestionGeneration = 0;
       // The starting index and the frames of the last renumbering.
@@ -662,11 +667,10 @@
 
     syncDustControls() {
       this.syncWhiteBalanceControl();
-      const allowed = this._control('film').value !== 'mono';
-      const control = this._control('irDustRemoval');
-      const mode = allowed ? control.value : 'none';
-      control.disabled = !allowed;
-      if (!allowed) control.value = 'none';
+      // Every film type may use infrared dust removal. Dye black and white
+      // films (XP2 Super) pass infrared as colour negative does (user
+      // direction, 2026-12-05).
+      const mode = this._control('irDustRemoval').value;
       this._control('dustSettings').classList.toggle('hidden', mode !== 'during_scan');
     }
 
@@ -741,6 +745,65 @@
       return !control.disabled && control.checked;
     }
 
+    /**
+     * Offer only the film formats that the loaded holder or adapter accepts,
+     * as nkscan reports them. A holder that takes one format (an SA-21, an
+     * MA-21, an FH-835) fixes it: the list holds that format alone and
+     * replaces the saved choice. Where the framing takes no format and the
+     * holder fixes none, the list holds the empty value alone. Without a
+     * report the list stays as it is.
+     */
+    applyHolderFormats(formats) {
+      const select = this._controls.format;
+      if (!select || select.tagName !== 'SELECT' || !formats || typeof formats !== 'object') return null;
+      const fixed = formats.fixed ? String(formats.fixed) : '';
+      const choices = Array.isArray(formats.choices)
+        ? formats.choices.map(value => String(value)).filter(Boolean)
+        : [];
+      // A fixed format wins also where the framing takes none (an MA-21
+      // holds one 35mm slide in a mount; user report, 2026-12-04)
+      let values;
+      if (fixed) values = [fixed];
+      else if (formats.used === false) values = [''];
+      else if (choices.length) values = choices;
+      else return null;
+      const key = values.join('|');
+      const before = String(select.value);
+      if (key !== this._holderFormatKey) {
+        const document = select.ownerDocument;
+        select.replaceChildren(...values.map(value => {
+          const option = document.createElement('option');
+          option.value = value;
+          option.textContent = value || FROM_HOLDER_LABEL;
+          return option;
+        }));
+        this._holderFormatKey = key;
+        // A new list selects its first entry: keep the earlier choice where
+        // the holder accepts it
+        if (values.includes(before)) select.value = before;
+      }
+      this._holderFormats = Object.freeze(values);
+      select.disabled = values.length === 1;
+      return this.syncFilmFormat(before);
+    }
+
+    /**
+     * Put the format on one the holder accepts, after anything wrote it.
+     * `before` is the value before a new list replaced the old one.
+     */
+    syncFilmFormat(before = null) {
+      const select = this._controls.format;
+      const values = this._holderFormats;
+      if (!select || !values) return select ? String(select.value) : null;
+      const previous = before === null ? String(select.value) : before;
+      if (!values.includes(String(select.value))) select.value = values[0];
+      if (String(select.value) !== previous) {
+        this.syncFullWidthControl();
+        this._scheduleState();
+      }
+      return String(select.value);
+    }
+
     populateDevices(devices) {
       const available = Array.isArray(devices) ? devices : [];
       // The server answered with no scanner: poll less often until one appears
@@ -810,6 +873,7 @@
         this._control('irDustRemoval').value = 'after_scan';
       }
 
+      if (caps.holder_formats) this.applyHolderFormats(caps.holder_formats);
       this.setExposureRange(caps.exposure_range);
       const dpiRange = Array.isArray(caps.x_dpi_range) ? caps.x_dpi_range : [1, caps.optical_dpi];
       const minimumDpi = Number(dpiRange[0]);
@@ -1033,6 +1097,7 @@
           }
         }
         if (result.job) this.syncJob(result.job);
+        if (result.holder_formats) this.applyHolderFormats(result.holder_formats);
         if (result.error) {
           this._notify('media-error', {message: String(result.error)});
         }

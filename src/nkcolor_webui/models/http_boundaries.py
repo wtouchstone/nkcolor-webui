@@ -91,6 +91,7 @@ STATIC_ASSETS = (
     "image-viewport.js",
     "crop-geometry.js",
     "nikon-evidence.js",
+    "frame-status.js",
     "features/hotkeys.js",
 )
 IMMUTABLE_CACHE = "private, max-age=31536000, immutable"
@@ -256,10 +257,23 @@ class LibraryThumbnailQuery:
 
 @dataclass(frozen=True)
 class EditedThumbnailQuery(LibraryThumbnailQuery):
+    """``nikon_balance`` "1" or "0" sets Nikon's color balance on or off
+    for this thumbnail over the frame's own setting: the Pre-calibration
+    preview (2026-11-27). Without it the saved edit decides. The saved edit
+    does not change."""
+
     @classmethod
     def from_mapping(cls, value: object) -> "EditedThumbnailQuery":
         result = LibraryThumbnailQuery.from_mapping(value)
+        view = result.extra_fields.get("nikon_balance")
+        if view is not None and view not in ("0", "1"):
+            raise ValueError("library-thumbnail nikon_balance must be 0 or 1")
         return cls(result.id, result.version, result.extra_fields)
+
+    @property
+    def nikon_balance(self) -> Optional[bool]:
+        view = self.extra_fields.get("nikon_balance")
+        return None if view is None else view == "1"
 
 
 #: The smallest long side a reduced negative download may ask for.

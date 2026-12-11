@@ -654,6 +654,36 @@ def test_charts_alone_need_no_analysis_and_meet_the_film_base(tmp_path, monkeypa
     assert status["result"]["source"] == "test charts"
 
 
+def test_charts_and_picked_greys_show_their_result_on_a_roll_changed_since_its_analysis(
+    tmp_path, monkeypatch
+):
+    """User report (2026-12-04): with test charts and picked greys checked on a
+    roll that changed since its analysis, Neutralize ran but showed no
+    result, only "The roll changed since the analysis"."""
+    state, calls = _chain_state(tmp_path, monkeypatch, analyzed=True)
+    from types import SimpleNamespace
+
+    state.grey_pick_service = SimpleNamespace(count=lambda eligible: 4, densities=lambda eligible, **kw: {})
+    added = tmp_path / "f2.tiff"
+    added.write_bytes(b"xyz")
+    paths = state._roll_analysis_paths() + [added]
+    monkeypatch.setattr(state, "_roll_analysis_paths", lambda: list(paths), raising=False)
+    monkeypatch.setattr(state, "_roll_analysis_capture_ids",
+                        lambda: {str(p): f"id{i}" for i, p in enumerate(paths)}, raising=False)
+
+    status = state.queue_roll_neutralize(daylight=False, tungsten=False, charts=True, greys=True)
+
+    assert not any(isinstance(call, tuple) and call[0] == "collect" for call in calls)
+    assert status["analyzed"] is False
+    assert status["result"]["source"] == "test charts and picked greys"
+    # A result that read the roll frames still needs a current analysis
+    service = state.roll_analysis_service
+    token = service.begin("neutralize", 1)
+    service.commit_neutralize(token, {"curves": {}, "source": "roll frames",
+                                      "inputs": {"daylight": True, "charts": False, "greys": False}})
+    assert state.roll_analysis_status()["result"] is None
+
+
 def test_roll_frames_alone_analyze_first_then_fit_the_curves(tmp_path, monkeypatch):
     state, calls = _chain_state(tmp_path, monkeypatch, analyzed=False)
     state.project_density_bounds = lambda: np.array([[-0.1, 2.0]] * 3)

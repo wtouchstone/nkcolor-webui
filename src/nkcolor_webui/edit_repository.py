@@ -103,7 +103,12 @@ class EditRepository:
         )
         try:
             connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=FULL")
+            # In WAL mode, synchronous=NORMAL is corruption-safe on crash and
+            # power loss while avoiding a blocking NTFS FlushFileBuffers disk
+            # queue drain on every UI edit save (especially during large scans).
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute("PRAGMA cache_size=-16000")
+            connection.execute("PRAGMA temp_store=MEMORY")
             if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise sqlite3.DatabaseError("the integrity check failed")
             connection.executescript(_TABLES)
@@ -225,11 +230,15 @@ class EditRepository:
                         "INSERT INTO history (key, value, saved_at, author) VALUES (?, ?, ?, ?)",
                         (key, text, saved_at, str(author)),
                     )
-                    connection.execute(
-                        "DELETE FROM history WHERE key = ? AND id NOT IN "
-                        "(SELECT id FROM history WHERE key = ? ORDER BY id DESC LIMIT ?)",
-                        (key, key, HISTORY_KEEP),
-                    )
+                    cutoff = connection.execute(
+                        "SELECT id FROM history WHERE key = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                        (key, HISTORY_KEEP),
+                    ).fetchone()
+                    if cutoff is not None:
+                        connection.execute(
+                            "DELETE FROM history WHERE key = ? AND id <= ?",
+                            (key, cutoff[0]),
+                        )
                     changed.append(key)
                 connection.execute("COMMIT")
             except BaseException:

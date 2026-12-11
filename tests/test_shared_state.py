@@ -87,6 +87,31 @@ def test_unchanged_shared_state_does_not_create_a_new_revision(tmp_path):
     assert second["author"] == "first"
 
 
+def test_each_save_logs_its_window_its_changes_and_its_step_times(tmp_path, caplog):
+    """User, 2026-12-05: "keep diving from trace logs". Bursts of 160 saves a
+    minute could not be traced to a window or a cause from the server log."""
+    state = app.State(None, "missing-nkscan", tmp_path)
+    caplog.set_level("INFO", logger="nkcolor.webui")
+    first = state.update_shared_ui_state(
+        {"author": "window-a", "state": {"edit": {"curves": {"red": [[0, 0], [1, 1]]}}}}
+    )
+    state.update_shared_ui_state({
+        "author": "window-b",
+        "base_state": first["state"],
+        "state": {**first["state"], "edit": {"curves": {"red": [[0, 0.1], [1, 1]]}}},
+    })
+    state.update_shared_ui_state({"author": "window-b", "base_state": first["state"], "state": first["state"]})
+    lines = [record.getMessage() for record in caplog.records if "NKCOLOR_STATE_SAVE" in record.getMessage()]
+    saved = [json.loads(line.split("NKCOLOR_STATE_SAVE ", 1)[1]) for line in lines]
+
+    # The third save changes nothing: its state is its own base
+    assert [(item["stage"], item["author"]) for item in saved] == [
+        ("saved", "window-a"), ("saved", "window-b"), ("unchanged", "window-b"),
+    ]
+    assert saved[1]["changed"] == ["edit.curves"]
+    assert {"check", "update", "copy", "persist", "answer"} <= set(saved[1]["stage_ms"])
+
+
 def test_persistence_writes_only_the_changed_image_record(tmp_path, monkeypatch):
     state = app.State(None, "missing-nkscan", tmp_path / "data", open_library_project=False)
     project_root = tmp_path / "project"

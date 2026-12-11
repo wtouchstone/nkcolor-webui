@@ -149,6 +149,7 @@
           signal: controller.signal,
         });
         if (!this._previewCurrent(generation, captureId)) return false;
+        if (result?.captureId && captureId && result.captureId !== captureId) return false;
         this.services.report('image.preview.browser', {
           stage: 'source-ready', operation_id: operationId, capture_id: captureId,
           path: result.client ? 'browser' : 'server',

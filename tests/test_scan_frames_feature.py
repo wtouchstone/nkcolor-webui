@@ -474,7 +474,7 @@ def test_activity_view_renders_progress_queue_timings_and_eta(browser):
     assert result == {
         "busy": {
             "summary": {"active": True, "busy": True, "failed": False, "queued": 1},
-            "text": "Frame 2 · scan · ETA 2m 5s",
+            "text": "Frame 2 · scan · 2m 5s",
             "dotClass": "scanner-activity-dot busy",
             "width": "42%",
             "indeterminate": False,
@@ -482,7 +482,7 @@ def test_activity_view_renders_progress_queue_timings_and_eta(browser):
             "rows": [
                 {
                     "name": "Frame 2",
-                    "status": "scan · 42% · ETA 2m 5s · meter 1.50s · pack 0.25s",
+                    "status": "scan · 42% · 2m 5s · meter\u00a01.50s · pack\u00a00.25s",
                     "title": "meter 1.50s · pack 0.25s",
                 },
                 {"name": "Frame 3", "status": "waiting", "title": ""},

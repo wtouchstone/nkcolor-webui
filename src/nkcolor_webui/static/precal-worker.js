@@ -398,13 +398,21 @@ function renderPixelsStrips(source,model,settings,context,light=null){
   if(!native)throw new Error('A full-size browser render needs the browser math module.');
   const width=source.width,height=source.height,rows=Math.max(1,Math.floor(STRIP_PIXELS/width));
   const rgba=new Uint8ClampedArray(width*height*4);
+  const wantScale=Boolean(model.unclippedHighlight&&model.extended);
+  const highlightScale=wantScale?new Float32Array(width*height):null;
   for(let row=0;row<height;row+=rows){
     const stop=Math.min(height,row+rows);
     let strip={...source,pixels:source.pixels.subarray(row*width*3,stop*width*3),height:stop-row,light:null,gpuBuffer:null};
     if(light)strip=lightStrip(native,strip,light);
-    rgba.set(renderPixels(strip,model,settings,context,false,true),row*width*4);
+    const out=renderPixels(strip,model,settings,context,false,true);
+    if(wantScale){
+      rgba.set(out.rgba,row*width*4);
+      highlightScale.set(out.highlightScale,row*width);
+    }else{
+      rgba.set(out,row*width*4);
+    }
   }
-  return rgba;
+  return wantScale?{rgba,highlightScale}:rgba;
 }
 
 function renderPixels(source,model,settings,context,returnCodes=false,strip=false){
@@ -429,7 +437,14 @@ function renderPixels(source,model,settings,context,returnCodes=false,strip=fals
   const tables=model.renderedTables,pixelCount=source.width*source.height,cml4=settings.cms?cml4ByProfile.get(context.profile):null;
   if(settings.cms&&!cml4)throw new Error(`Client CML4 assets are not loaded for ${context.profile}.`);
   const gray=settings.gray===true&&!cml4;
-  if(model.extended){const rgba=highlightRgba(nativeModule(),codes,model,pixelCount,cml4,gray);return returnCodes?{rgba,codes}:rgba}
+  if(model.extended){
+    if(model.unclippedHighlight){
+      const result=highlightUnclippedRgba(nativeModule(),codes,model,pixelCount,cml4,gray);
+      return returnCodes?{...result,codes}:result;
+    }
+    const rgba=highlightRgba(nativeModule(),codes,model,pixelCount,cml4,gray);
+    return returnCodes?{rgba,codes}:rgba;
+  }
   if(!cml4&&nativeModule()){const rgba=(gray?tableGrayRgbaNative:tableRgbaNative)(nativeModule(),codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
   if(gray){const rgba=tableGrayRgba(codes,tables,tableLength,pixelCount);return returnCodes?{rgba,codes}:rgba}
   const rgba=cml4?(cml4.implementation==='wasm'?renderCml4Wasm(codes,tables,tableLength,cml4,pixelCount):renderCml4(codes,tables,tableLength,cml4,pixelCount)):new Uint8ClampedArray(pixelCount*4);
@@ -557,11 +572,43 @@ function lightSource(native,source,light){
 }
 
 let identityTables=null;
-// Highlight recovery: corrected codes through the server's extended tables,
-// divided by the white point; then 8-bit or Nikon CMS as a 16-bit image.
+// Unclipped highlight recovery: chroma-preserving output_lut(u/m) + per-pixel
+// display-space scale (>= 1.0) so Edit runs ONE final ratio-preserving shoulder
+// after output curves, balance, Whites, and grading.
+function highlightUnclippedRgba(native,codes,model,pixelCount,cml4,gray=false){
+  const entries=model.extended.length/3,out=native.block('highlight codes',codes.length*2).pointer;
+  const scalePtr=native.block('highlight scale',pixelCount*4).pointer;
+  if(!model.outputLut||model.outputLut.length!==65536)throw new Error('The highlight recovery output table is missing.');
+  native.api.precal_highlight_unclipped_codes(
+    native.put('highlight input',codes),codes.length,
+    native.put('highlight rendered',model.renderedTables,model.renderedTables),
+    native.put('extended tables',model.extended,model.extended),
+    entries,
+    native.put('highlight output lut',model.outputLut,model.outputLut),
+    out,scalePtr,
+  );
+  const inGamut=native.view(Uint16Array,out,codes.length).slice();
+  const highlightScale=native.view(Float32Array,scalePtr,pixelCount).slice();
+  if(!identityTables){identityTables=new Uint16Array(3*65536);for(let channel=0;channel<3;channel++)for(let code=0;code<65536;code++)identityTables[channel*65536+code]=code}
+  const rgba=cml4
+    ?(cml4.implementation==='wasm'?renderCml4Wasm(inGamut,identityTables,65536,cml4,pixelCount):renderCml4(inGamut,identityTables,65536,cml4,pixelCount))
+    :(gray?tableGrayRgbaNative:tableRgbaNative)(native,inGamut,identityTables,65536,pixelCount);
+  return{rgba,highlightScale};
+}
+
+// Standalone highlight recovery: chroma-preserving output_lut(u/m)*scale + one
+// conservative ratio-preserving peak-adaptive smooth C1 shoulder (k_min=0.80).
 function highlightRgba(native,codes,model,pixelCount,cml4,gray=false){
   const entries=model.extended.length/3,out=native.block('highlight codes',codes.length*2).pointer;
-  native.api.precal_highlight_codes(native.put('highlight input',codes),codes.length,native.put('extended tables',model.extended,model.extended),entries,model.headroom,out);
+  if(!model.outputLut||model.outputLut.length!==65536)throw new Error('The highlight recovery output table is missing.');
+  native.api.precal_highlight_codes(
+    native.put('highlight input',codes),codes.length,
+    native.put('highlight rendered',model.renderedTables,model.renderedTables),
+    native.put('extended tables',model.extended,model.extended),
+    entries,model.headroom,
+    native.put('highlight output lut',model.outputLut,model.outputLut),
+    out,
+  );
   const recovered=native.view(Uint16Array,out,codes.length).slice();
   if(!identityTables){identityTables=new Uint16Array(3*65536);for(let channel=0;channel<3;channel++)for(let code=0;code<65536;code++)identityTables[channel*65536+code]=code}
   if(cml4)return cml4.implementation==='wasm'?renderCml4Wasm(recovered,identityTables,65536,cml4,pixelCount):renderCml4(recovered,identityTables,65536,cml4,pixelCount);
@@ -835,10 +882,16 @@ async function handle(data){
     const frame=frames.get(data.captureKey),source=frame?.sources.get(data.sourceKey);
     if(!frame?.context||!source)throw new Error('The client frame is not loaded.');
     const tableBytes=Number(data.tableBytes)||data.tableBuffer.byteLength;
+    const hasExtended=tableBytes<data.tableBuffer.byteLength;
+    const extendedBytes=hasExtended?tableBytes*4:0;
+    const outputLutOffset=tableBytes+extendedBytes;
     const model={
       renderedTables:new Uint16Array(data.tableBuffer,0,tableBytes/2),selectedExposures:data.selectedExposures,finalReference:data.finalReference,
       span:data.span||null,exposureBits:data.exposureBits||null,rolloff:data.rolloff?.length?Float64Array.from(data.rolloff):null,
-      extended:tableBytes<data.tableBuffer.byteLength?new Float64Array(data.tableBuffer.slice(tableBytes)):null,headroom:Number(data.headroom)||1,
+      extended:hasExtended?new Float64Array(data.tableBuffer.slice(tableBytes,outputLutOffset)):null,
+      outputLut:hasExtended&&outputLutOffset<data.tableBuffer.byteLength?new Uint16Array(data.tableBuffer.slice(outputLutOffset)):null,
+      headroom:Number(data.headroom)||1,
+      unclippedHighlight:Boolean(data.unclippedHighlight),
     };
     // Steps the browser has only in WebAssembly: the film process tables, the
     // shadow roll-off and highlight recovery. Without the module the server renders.
@@ -849,9 +902,11 @@ async function handle(data){
     // A large source takes the film process tables strip by strip.
     const pixels=data.lightKey&&!large?lightSource(nativeModule(),source,frame.light):source;
     const started=performance.now(),useGpu=!large&&!serverSteps&&!settings.cms&&!settings.gray&&data.backend==='gpu'&&isIdentity(settings.curves,settings.matrix);
-    const rgba=useGpu?await renderPixelsGpu(pixels,model):large?renderPixelsStrips(source,model,settings,frame.context,data.lightKey?frame.light:null):renderPixels(pixels,model,settings,frame.context);
+    const rendered=useGpu?await renderPixelsGpu(pixels,model):large?renderPixelsStrips(source,model,settings,frame.context,data.lightKey?frame.light:null):renderPixels(pixels,model,settings,frame.context);
+    const rgba=rendered.rgba||rendered;
     const response={job:data.job,width:source.width,height:source.height,rgba:rgba.buffer,modelMs:0,renderMs:performance.now()-started};
     const transfer=[rgba.buffer];
+    if(rendered.highlightScale){response.highlightScale=rendered.highlightScale.buffer;transfer.push(rendered.highlightScale.buffer)}
     if(data.returnTables){const tables=model.renderedTables.slice();response.tables=tables.buffer;transfer.push(tables.buffer)}
     return{...response,transfer};
   }

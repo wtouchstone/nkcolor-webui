@@ -73,8 +73,8 @@ let originalShown=false;
 let editViewportFeature=null;
 let bandingFeature=null;
 let rollNegativeFeature=null;
-// The frame whose light the page just changed, while the roll status for it loads
-let frameConversionChange=null;
+// The frames whose lights the page just changed, while the roll status loads
+const pendingFrameConversionChanges=new Set();
 let rollAnalysisFeature=null;
 let testChartIdentifier=null;
 let frameLists=null,scanFrameListFeature=null,frameLibraryFeature=null,scannerAddressDpi=4000;
@@ -134,8 +134,8 @@ function releaseThumbnail(image){thumbnailPipeline.release(image)}
 // matrix stay saved but no render or export gets them, and its tab is hidden.
 function precalibrationEnabled(){return workspaceState.getPreferences().experimental?.precalibration===true}
 function precalibrationSettings(){if(precalibrationEnabled())return{curves:state.curves,...(state.density_curves?{density_curves:state.density_curves}:{}),matrix:state.matrix,shadow_rolloff:state.shadow_rolloff===true};const defaults=editDefaults();return{curves:defaults.curves,matrix:defaults.matrix,shadow_rolloff:false}}
-function applyPrecalibrationPreference(){const on=precalibrationEnabled();document.querySelector('.tab[data-tab=precalibration]')?.classList.toggle('hidden',!on);$('preCalibrationPanel')?.classList.toggle('hidden',!on);$('preCalibration')?.classList.toggle('hidden',!on);if(!on&&$('mainLayout').classList.contains('precalibration-mode'))void shellFeature?.activate('edit');if(on&&currentProjectPath){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}frameLists?.invalidate()}
-function clientPrecalEdit(item){const saved=savedEditState.complete(savedEditState.read(savedEditState.keyFor(item)));const settings=precalibrationSettings();return{...saved,curves:JSON.parse(JSON.stringify(settings.curves)),...(settings.density_curves?{density_curves:JSON.parse(JSON.stringify(settings.density_curves))}:{}),matrix:JSON.parse(JSON.stringify(settings.matrix)),shadow_rolloff:settings.shadow_rolloff,density_bounds:precalibrationFeature?.densityBounds||null}}
+function applyPrecalibrationPreference(loadRollContext=true){const on=precalibrationEnabled();document.querySelector('.tab[data-tab=precalibration]')?.classList.toggle('hidden',!on);$('preCalibrationPanel')?.classList.toggle('hidden',!on);$('preCalibration')?.classList.toggle('hidden',!on);if(!on&&$('mainLayout').classList.contains('precalibration-mode'))void shellFeature?.activate('edit');if(on&&loadRollContext&&currentProjectPath){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}frameLists?.invalidate()}
+function clientPrecalEdit(item){const saved=savedEditState.complete(savedEditState.read(savedEditState.keyFor(item)));const settings=precalibrationSettings();return precalBalance({...saved,curves:JSON.parse(JSON.stringify(settings.curves)),...(settings.density_curves?{density_curves:JSON.parse(JSON.stringify(settings.density_curves))}:{}),matrix:JSON.parse(JSON.stringify(settings.matrix)),shadow_rolloff:settings.shadow_rolloff,density_bounds:precalibrationFeature?.densityBounds||null})}
 let initialClientPrecalibrationEnabled=true;try{initialClientPrecalibrationEnabled=localStorage.getItem('nkcolor-client-precalibration')!=='0'}catch{}
 function renderWorkActivity(work={}){shellFeature?.renderWork(work)}
 let sessionFeature=null;
@@ -156,9 +156,15 @@ function editPreviewSnapshot(){return editPreviewFeature?.viewSnapshot()||{resol
 function editGeometrySnapshot(){return editGeometryFeature?.interactionSnapshot()||{hasCurrentDraft:false,activeGesture:false,levelMode:false}}
 function editorIsAvailable(){return editWorkspace?.available||false}
 function activeCapture(){return editWorkspace?.activeId||null}
+// A rescan writes the same file, so the frame keeps its ID; its pixels' hash
+// changes (user, 2026-12-02: "every scan is showing me the same image ...
+// rescanning is a necessary part of the flow")
+function activeScanPixels(){const id=activeCapture();const item=id?libraryItems.find(entry=>entry.id===id):null;return item?`${item.id}:${item.scan_hash||''}`:null}
+const seenScanHashes=new Map();
+function noticeScanHashes(){const active=activeCapture();let activeChanged=false;for(const item of libraryItems){const hash=String(item.scan_hash||'');const before=seenScanHashes.get(item.id);seenScanHashes.set(item.id,hash);if(before===undefined||before===hash)continue;try{precalibrationFeature?.invalidateCapture(item.id)}catch{}if(item.id===active)activeChanged=true}if(activeChanged){editPreviewFeature?.clearRaw();editPixelsFeature?.invalidateBase();void editWorkspace?.requestNikonRebuild()}}
 function currentCropGeometry(){return editWorkspace?.cropGeometry||null}
 function cropEditIsActive(){return editWorkspace?.cropEditing||false}
-function writeApplicationRuntime(patch){if('scanFrames' in patch){scanFrames=patch.scanFrames;scanFeature?.syncFrameNumbers()}if('directScanner' in patch)directScanner=patch.directScanner;if('scannerConnected' in patch)scannerConnected=patch.scannerConnected;if('exportFormats' in patch)exportFormats=patch.exportFormats;if('currentProjectPath' in patch)throw new Error('Only applyOpenFolder sets the open folder.');if('libraryItems' in patch)libraryItems=patch.libraryItems;if('libraryItems' in patch&&precalibrationEnabled()){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}if('dustDrivers' in patch)dustDrivers=patch.dustDrivers;const editPatch={};if('libraryItems' in patch)editPatch.libraryItems=patch.libraryItems;if('activeCaptureId' in patch)editPatch.activeId=patch.activeCaptureId;if('editorAvailable' in patch)editPatch.available=patch.editorAvailable;if('exactNikonAvailable' in patch)editPatch.exactNikonAvailable=patch.exactNikonAvailable;if('sourceQuarterTurns' in patch)editPatch.sourceQuarterTurns=patch.sourceQuarterTurns;if('cropGeometry' in patch)editPatch.cropGeometry=patch.cropGeometry;if('cropEditing' in patch)editPatch.cropEditing=patch.cropEditing;if(Object.keys(editPatch).length)editWorkspace?.hydrate(editPatch,{render:false})}
+function writeApplicationRuntime(patch){if('scanFrames' in patch){scanFrames=patch.scanFrames;scanFeature?.syncFrameNumbers()}if('directScanner' in patch)directScanner=patch.directScanner;if('scannerConnected' in patch)scannerConnected=patch.scannerConnected;if('exportFormats' in patch)exportFormats=patch.exportFormats;if('currentProjectPath' in patch)throw new Error('Only applyOpenFolder sets the open folder.');if('libraryItems' in patch){libraryItems=patch.libraryItems;noticeScanHashes()};if('libraryItems' in patch&&precalibrationEnabled()){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}if('dustDrivers' in patch)dustDrivers=patch.dustDrivers;const editPatch={};if('libraryItems' in patch)editPatch.libraryItems=patch.libraryItems;if('activeCaptureId' in patch)editPatch.activeId=patch.activeCaptureId;if('editorAvailable' in patch)editPatch.available=patch.editorAvailable;if('exactNikonAvailable' in patch)editPatch.exactNikonAvailable=patch.exactNikonAvailable;if('sourceQuarterTurns' in patch)editPatch.sourceQuarterTurns=patch.sourceQuarterTurns;if('cropGeometry' in patch)editPatch.cropGeometry=patch.cropGeometry;if('cropEditing' in patch)editPatch.cropEditing=patch.cropEditing;if(Object.keys(editPatch).length)editWorkspace?.hydrate(editPatch,{render:false})}
 function frameQuarterTurns(item){const value=Number(item?.quarterTurns);return Number.isFinite(value)?((Math.round(value)%4)+4)%4:defaultScanQuarterTurns}
 function formatFrameOffset(value){const mm=(Number(value)||0)*25.4/scannerAddressDpi;return (Math.abs(mm)<.005?0:mm).toFixed(2)}
 function parseFrameOffset(value){return Math.round((Number(value)||0)*scannerAddressDpi/25.4)}
@@ -172,11 +178,11 @@ function mergeSharedFrames(saved){
   let reused=0,created=0;
   const merged=saved.map(raw=>{
     const incoming=normalizeFrame(raw),existing=localFrames.get(incoming.frame);
-    if(!existing){created++;return{...incoming,queued:true}}
-    const queued=existing.queued;
-    for(const key of Object.keys(existing))if(key!=='queued'&&!(key in incoming))delete existing[key];
-    Object.assign(existing,incoming);
-    existing.queued=queued;
+    if(!existing){created++;return{...NkcolorFrameStatus.shared(incoming),queued:true}}
+    // A window keeps its own queue check and its own scanner job fields
+    const local=NkcolorFrameStatus.localKeys,kept=Object.fromEntries(local.filter(key=>key in existing).map(key=>[key,existing[key]]));
+    for(const key of Object.keys(existing))if(!local.includes(key)&&!(key in incoming))delete existing[key];
+    Object.assign(existing,NkcolorFrameStatus.shared(incoming),kept);
     reused++;
     return existing;
   });
@@ -187,7 +193,7 @@ function clearEditorState(){return editWorkspace?.clear()}
 async function observeSessionEnvelope(envelope){
   const project=applyOpenFolder(envelope.project_path,envelope.project_generation);
   let libraryChanged=false;
-  if(project&&Array.isArray(envelope.library)){const encoded=JSON.stringify(envelope.library);if(encoded!==lastSharedLibrary){lastSharedLibrary=encoded;libraryItems=envelope.library;libraryChanged=true}}
+  if(project&&Array.isArray(envelope.library)){const encoded=JSON.stringify(envelope.library);if(encoded!==lastSharedLibrary){lastSharedLibrary=encoded;libraryItems=envelope.library;libraryChanged=true;noticeScanHashes()}}
   let jobChanged=false;
   if(envelope.job){const encoded=JSON.stringify(envelope.job);if(encoded!==lastSharedJob){lastSharedJob=encoded;syncJob(envelope.job);jobChanged=true}}
   if(libraryChanged){lensCorrectionFeature?.observeLibrary(libraryItems,activeCapture());projectFeature?.setProject(currentProjectPath,libraryItems);workspaceState.setProject({path:currentProjectPath,library:libraryItems});editWorkspace?.update({libraryItems},{render:false})}if(libraryChanged&&!jobChanged)renderFrameLists();
@@ -198,14 +204,18 @@ async function observeSessionEnvelope(envelope){
   // awaited: the shared state is still being applied, and edits made while
   // the image opens must be saved.
   const newerSelection=noteActiveSerial(envelope.active_serial);
-  if(project&&followSession&&newerSelection&&!selection.active&&envelope.active_capture_id&&envelope.active_capture_id!==activeCapture()){const item=libraryItems.find(entry=>entry.id===envelope.active_capture_id);if(item)void selectLibraryItem(item,false)}
+  if(project&&envelope.active_capture_id)lastServerActiveId=envelope.active_capture_id;
+  if(project&&followSession&&newerSelection&&!selection.active&&envelope.active_capture_id&&envelope.active_capture_id!==activeCapture()){const item=libraryItems.find(entry=>entry.id===envelope.active_capture_id);if(item)void selectLibraryItem(item,false,{follow:true})}
   else if(project&&!envelope.active_capture_id&&activeCapture()&&!libraryItems.some(item=>item.id===activeCapture())){clearEditorState();renderFrameLists(true)}
   publishProjectSection();publishScannerSection(envelope.job||null);
 }
 async function applySharedState(envelope){return sessionFeature.apply(envelope)}
-// The largest selection count of this server that the page has seen.
-let knownActiveSerial=-1;
+// The largest selection count of this server that the page has seen, and the
+// capture id last reported as active on the server (so turning Follow on
+// immediately catches up without waiting for another tab to click again).
+let knownActiveSerial=-1,lastServerActiveId=null;
 function noteActiveSerial(value){const serial=Number(value);if(!Number.isFinite(serial)||serial<=knownActiveSerial)return false;knownActiveSerial=serial;return true}
+function withActiveCapture(payload,captureId=activeCapture()){return captureId?{...payload,capture_id:captureId}:payload}
 
 function api(path,body,options){return apiClient.request(path,body,options)}
 function showViewerProcessing(show,message='Processing image…'){$('viewerProcessing').title=message;$('viewerProcessing').setAttribute('aria-label',message);$('viewerProcessing').classList.toggle('hidden',!show)}
@@ -276,7 +286,7 @@ const preferencesFeature=new PreferencesFeature({
     {id:'auto-black',label:'Auto black',title:'Set all channel black points from the active crop',run:()=>editColorFeature?.autoToneEndpoint('black')},
   ],
   isAvailable:editorIsAvailable,
-  onSave:saved=>{workspaceState.setPreferences(saved);preferences=workspaceState.getPreferences();hotkeysFeature?.apply(preferences);applyOpenZoomMode();applyPrecalibrationPreference();scheduleSharedState();if(editorIsAvailable()){editPixelsFeature?.invalidateBase();loadFullPreview(false,true)}},
+  onSave:saved=>{const precalWasOn=precalibrationEnabled();workspaceState.setPreferences(saved);preferences=workspaceState.getPreferences();hotkeysFeature?.apply(preferences);applyOpenZoomMode();const precalNowOn=precalibrationEnabled(),precalToggled=precalNowOn!==precalWasOn;applyPrecalibrationPreference(!precalToggled);if(precalToggled){void pushSharedState().then(()=>{if(precalNowOn&&currentProjectPath){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}if(editorIsAvailable()){editPixelsFeature?.invalidateBase();loadFullPreview(false,true)}});return}scheduleSharedState();if(editorIsAvailable()){editPixelsFeature?.invalidateBase();loadFullPreview(false,true)}},
 });
 // The top histogram's height scale, a button on the histogram (user direction, 2026-11-18)
 const HISTOGRAM_SCALE_COPY={log:{label:'Log',title:'Height: log of the pixel count. Click for the pixel count.'},linear:{label:'Linear',title:'Height: pixel count. Click for the log of the pixel count.'}};
@@ -356,6 +366,14 @@ forceClientProcessingControl.addEventListener('change',()=>{
 function setRenderStatus(message){$('renderStatus').textContent=message}
 function curveIsIdentity(points){return points.length>=2&&points[0][0]===0&&points[0][1]===0&&points.at(-1)[0]===1&&points.at(-1)[1]===1&&points.every(point=>Math.abs(point[0]-point[1])<1e-12)}
 const {hueCurveIsIdentity}=globalThis.NkcolorHueCurve;
+// "Preview without Nikon color balance" in the Pre-calibration header
+// (user direction, 2026-11-27: "nikon color balance preview should override
+// the individual image edit settings ... make it clickable button"). It sets
+// Nikon's balance for every Pre-calibration card, on or off, over each
+// frame's own setting. The saved edits do not change; Edit and export use them.
+let precalNoNikonBalance=(()=>{try{return localStorage.getItem('nkcolor-precal-no-nikon-balance')==='1'}catch{return false}})();
+function precalBalance(edit){return{...edit,inversion_balance:precalNoNikonBalance?{nikon:false,red:0,blue:0}:{nikon:true}}}
+function precalThumbnailUrl(item){return frameLibraryFeature?.thumbnailSource(item,{nikonBalance:!precalNoNikonBalance})||''}
 function editPayload(quality='display',original=false){return editWorkspace?.payload(quality,original)}
 function queueRender(quality='draft',original=false){return editWorkspace?.queueRender(quality,original)||false}
 function loadFullPreview(original=false,preserveView=true){return editWorkspace?.loadFullPreview(original,preserveView)}
@@ -367,7 +385,7 @@ async function refreshClientEditorBase(original=false){
   try{
     const key=editPixelsFeature.baseKeyFor(edit,original),requestedAt=editPixelsFeature.requestStamp();
     const result=await precalibrationClientRenderer.renderEditor(item,edit,{onPreview:preview=>{if(item.id!==activeCapture())return;if(editPixelsFeature.acceptClientBase(preview,key,{requestedAt,exact:false}))editPixelsFeature.renderLive()}});
-    if(!result||result.serverFallback)return false;
+    if(!result||result.serverFallback||item.id!==activeCapture())return false;
     if(!editPixelsFeature.acceptClientBase(result,key,{requestedAt,exact:true}))return false;
     editPixelsFeature.renderLive();
     $('emptyPreview').style.display='none';
@@ -422,9 +440,9 @@ editPreviewFeature=new EditPreviewFeature({
     isAvailable:editorIsAvailable,
     activeId:activeCapture,
     loadPreview:async({original,resolution,signal})=>{
-      const item=libraryItems.find(entry=>entry.id===activeCapture()),edit=editPayload('display',original);
+      const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId),edit=editPayload('display',original);
       edit.operation_id=imageOpenOperationId;
-      const requestGeometry=()=>api('/api/geometry',apiModels.serializeGeometry(state.geometry),{signal});
+      const requestGeometry=()=>api('/api/geometry',withActiveCapture(apiModels.serializeGeometry(state.geometry),captureId),{signal});
       let geometryRequest=null;
       // Full detail and the original render in the browser too; the live
       // image shows the original without the Edit output controls.
@@ -432,10 +450,12 @@ editPreviewFeature=new EditPreviewFeature({
         originalShown=original;
         statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'browser',resolution});
         geometryRequest=requestGeometry();
+        geometryRequest.catch(()=>{});
         try{
           statusEvent('image.preview.browser',{stage:'browser-source-start',operation_id:imageOpenOperationId,capture_id:item?.id||null});
           const ready=await editPixelsFeature.ensureBase(original);
           statusEvent('image.preview.browser',{stage:'browser-source-done',operation_id:imageOpenOperationId,capture_id:item?.id||null,ready:Boolean(ready)});
+          if(signal.aborted){const err=new Error('The preview was cancelled.');err.name='AbortError';throw err}
           if(ready){
             editPixelsFeature.renderLive();
             const geometry=await geometryRequest,canvas=$('livePreview');
@@ -445,11 +465,11 @@ editPreviewFeature=new EditPreviewFeature({
       }
       originalShown=false;
       statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'server',resolution});
-      const [response,geometry]=await Promise.all([api('/api/crop-source.jpg',apiModels.serializeRenderRequest(edit),{signal}),geometryRequest||requestGeometry()]);
+      const [response,geometry]=await Promise.all([api('/api/crop-source.jpg',withActiveCapture(apiModels.serializeRenderRequest(edit),captureId),{signal}),geometryRequest||requestGeometry()]);
       statusEvent('image.preview.browser',{stage:'headers-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,status:response.status});
-      const bodyStarted=performance.now(),blob=await response.blob();recordPerformance('editor preview body',performance.now()-bodyStarted,blob.size);statusEvent('image.preview.browser',{stage:'body-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,bytes:blob.size});return{blob,geometry,renderMs:response.headers.get('X-Nkcolor-Render-Ms'),serverTiming:response.headers.get('Server-Timing')||''}
+      const bodyStarted=performance.now(),blob=await response.blob();recordPerformance('editor preview body',performance.now()-bodyStarted,blob.size);statusEvent('image.preview.browser',{stage:'body-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,bytes:blob.size});return{blob,geometry,captureId:response.headers.get('X-Nkcolor-Capture-Id'),renderMs:response.headers.get('X-Nkcolor-Render-Ms'),serverTiming:response.headers.get('Server-Timing')||''}
     },
-    loadRaw:async({signal})=>{const response=await api('/api/raw-negative.jpg',apiModels.serializeEmptyJsonRequest({}),{signal});return{blob:await response.blob(),captureId:response.headers.get('X-Nkcolor-Capture-Id')}},
+    loadRaw:async({captureId=activeCapture(),signal}={})=>{const response=await api('/api/raw-negative.jpg',withActiveCapture(apiModels.serializeEmptyJsonRequest({}),captureId),{signal});return{blob:await response.blob(),captureId:response.headers.get('X-Nkcolor-Capture-Id')}},
     sourceFor:({result,image})=>{const cropGeometry=currentCropGeometry(),width=result.client?result.width:image.naturalWidth,height=result.client?result.height:image.naturalHeight,geometry=displayedGeometry();return{width,height,mode:'source',geometry,detail:sourceDetail(width,height,geometry),crop:!cropEditIsActive()&&cropGeometry?.real_crop?cropGeometry.real_crop:[0,0,1,1]}},
     acceptGeometry:geometry=>editWorkspace?.acceptPreviewGeometry(geometry),
     invalidateBase:()=>editPixelsFeature.invalidateBase(),
@@ -487,10 +507,11 @@ editRenderFeature=new EditRenderFeature({
     clearRaw:()=>editPreviewFeature.clearRaw(),
     payloadFor:editPayload,
     serializePayload:apiModels.serializeRenderRequest,
-    requestRender:(payload,{signal}={})=>api('/api/render',payload,{signal}),
+    requestRender:(payload,{signal}={})=>api('/api/render',withActiveCapture(payload),{signal}),
     setCropGeometry:geometry=>editWorkspace?.acceptPreviewGeometry(geometry),
     publishDisplay:(blob,options)=>editPreviewFeature.publishRendered(blob,options),
     setCropEditing:value=>editWorkspace?.setCropEditing(value),
+    isCropEditing:cropEditIsActive,
     setStatus:setRenderStatus,
     recordPerformance,
     createImage:()=>new Image(),
@@ -516,7 +537,7 @@ editPixelsFeature=new EditPixelsFeature({
   elements:{liveCanvas:$('livePreview'),liveContainer:$('imageFrame')},
   objectUrls,
   curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
-  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const item=libraryItems.find(entry=>entry.id===activeCapture());const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview});return local?{clientPixels:local}:api('/api/edit-base.jpg',apiModels.serializeRenderRequest(payload))},output:()=>originalShown?editDefaults().output:state.output,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',apiModels.serializePixelProbeRequest(payload)),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,gpuRender:editGpuRender},
+  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId);const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview,signal:options.signal});return local?{clientPixels:local}:api('/api/edit-base.jpg',withActiveCapture(apiModels.serializeRenderRequest(payload),captureId),{signal:options.signal})},output:()=>originalShown?editDefaults().output:state.output,highlightRecovery:()=>Boolean(state.highlight_recovery&&!originalShown),geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,pixelsKey:activeScanPixels,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',withActiveCapture(apiModels.serializePixelProbeRequest(payload))),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,gpuRender:editGpuRender},
 });
 editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
 // The Edit pixel math in WebAssembly (user direction, 2026-11-03). It loads
@@ -548,7 +569,7 @@ editColorFeature=new EditColorFeature({
   readCropPixels:()=>editPixelsFeature.cropPixels(),
   lifecycle:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,queueLive:()=>editPixelsFeature.queueLive(),loadSettledPreview:loadSettledEditorPreview,queueHistograms:()=>editPixelsFeature.queueHistograms(),markNikonRebuild:()=>editWorkspace?.markNikonRebuild(),reload:()=>location.reload()},
   exact:{available:()=>editWorkspace?.exactNikonAvailable||false,note:()=>String(libraryItems.find(entry=>entry.id===activeCapture())?.nikon_note||'')},
-  inversion:{requestNikonBalance:async()=>(await api('/api/builder',apiModels.serializeBuilderViewRequest({...editWorkspace.payload('display'),inversion_balance:null,channel:0}))).nikon_balance,setBanding:async enabled=>{const id=activeCapture();if(!id)return false;await api('/api/edit/banding',{capture_id:id,enabled:Boolean(enabled)});precalibrationClientRenderer?.clearSources('banding correction changed');editPixelsFeature?.invalidateBase();return true}},
+  inversion:{requestNikonBalance:async()=>(await api('/api/builder',withActiveCapture(apiModels.serializeBuilderViewRequest({...editWorkspace.payload('display'),inversion_balance:null,channel:0})))).nikon_balance,setBanding:async enabled=>{const id=activeCapture();if(!id)return false;await api('/api/edit/banding',{capture_id:id,enabled:Boolean(enabled)});precalibrationClientRenderer?.clearSources('banding correction changed');editPixelsFeature?.invalidateBase();return true}},
   callbacks:{synced:()=>{hslFeature.sync();lensCorrectionFeature?.sync()}},
 }).bind();
 applyHistogramScale();
@@ -570,8 +591,10 @@ editGeometryFeature=new EditGeometryFeature({
     relayout:()=>editViewportFeature.relayout({resize:true}),
     setZoomMode:value=>editViewportFeature.setZoomMode(value),
     getZoomMode:()=>editViewportFeature.zoomMode,
+    enterCropMode:()=>editViewportFeature.enterCropMode(),
+    cancelRender:()=>editRenderFeature.clear(),
     loadFullPreview:({original,preserveView})=>loadFullPreview(original,preserveView),
-    requestGeometry:({geometry})=>editPreviewSnapshot().sourceMode==='raw'?api('/api/geometry',apiModels.serializeGeometry(geometry)):null,
+    requestGeometry:({geometry})=>editPreviewSnapshot().sourceMode==='raw'?api('/api/geometry',withActiveCapture(apiModels.serializeGeometry(geometry))):null,
     computeGeometry:({geometry,current})=>{
       const source=current||currentCropGeometry();
       if(!Array.isArray(source?.detected_raw)||!Array.isArray(source?.source_shape))return null;
@@ -584,8 +607,6 @@ editGeometryFeature=new EditGeometryFeature({
     setLabel:value=>{$('viewLabel').textContent=value},
     setError:value=>{if(editorIsAvailable())$('renderStatus').textContent=value},
     onEditing:value=>editWorkspace?.setCropEditing(value),
-    // A crop draft is part of the shared state. Save it like any other edit.
-    onDraft:()=>scheduleSharedState(),
     editShortcut:event=>{const delta=event.key==='['?1:-1,scanTarget=scanRotationTarget||scanFrames[0];if(document.body.classList.contains('scan-mode')&&scanTarget){event.preventDefault();rotateScanFrame(scanTarget,delta);return false}return true},
   },
 }).bind();
@@ -618,7 +639,7 @@ function syncFocusControls(){scanFeature?.syncFocusControls()}
 const unconfirmedCaptures=new Set();
 function mergeFrameSources(){const available=new Set(libraryItems.map(source=>source.id));for(const id of available)unconfirmedCaptures.delete(id);const missing=id=>!!id&&!available.has(id)&&!unconfirmedCaptures.has(id);for(const item of scanFrames){if(missing(item.preview_capture_id)){delete item.preview_capture_id;delete item.preview_offset}if(missing(item.scan_capture_id)){delete item.scan_capture_id;delete item.scan_offset}}}
 function frameCapture(item){const id=item.scan_capture_id||item.preview_capture_id;return id?libraryItems.find(entry=>entry.id===id)||null:null}
-function captureMatchesFrameOffset(item,kind){const id=item[`${kind}_capture_id`],captured=item[`${kind}_offset`];return !!id&&Number(captured===undefined?item.offset:captured)===Number(item.offset||0)}
+function captureMatchesFrameOffset(item,kind){return NkcolorFrameStatus.captureMatchesOffset(item,kind)}
 function scanFrameCapture(item){const id=captureMatchesFrameOffset(item,'scan')?item.scan_capture_id:captureMatchesFrameOffset(item,'preview')?item.preview_capture_id:null;return id?libraryItems.find(entry=>entry.id===id)||null:null}
 function editedThumbnailUrl(item){return frameLibraryFeature?.thumbnailSource(item)||''}
 function captureItem(captureId,fallbackFrame){return libraryItems.find(entry=>entry.id===captureId)||{id:captureId,frame:fallbackFrame}}
@@ -626,17 +647,17 @@ function frameImageUrl(item){if(item.scan_capture_id)return editedThumbnailUrl(c
 function scanFrameImageUrl(item){const capture=scanFrameCapture(item);return capture?editedThumbnailUrl(capture):''}
 function stripVersionFor(item){return String(item?.thumbnailVersion||scanFrames.find(frame=>frame.thumbnailVersion)?.thumbnailVersion||0)}
 function loadFramingStrip(version){const key=String(version||0);if(!key||key==='0'||framingStripLoading||framingStripVersion===key&&framingStripImage.complete&&framingStripImage.naturalWidth)return;framingStripLoading=true;framingStripVersion=key;framingStripImage.onload=()=>{framingStripLoading=false;renderFrameLists(true)};framingStripImage.onerror=()=>{framingStripLoading=false;framingStripVersion=''};framingStripImage.src=`/api/scanner/strip-thumbnail.jpg?v=${encodeURIComponent(key)}`}
-function drawFramingThumbnail(canvas,item){if(!framingStripImage.complete||!framingStripImage.naturalWidth||!Array.isArray(item.rect)||!Array.isArray(item.thumbnailBounds))return false;const [top,,bottom]=adjustedFrameRect(item).map(Number),height=framingStripImage.naturalHeight;let sourceX,sourceWidth;if(Array.isArray(item.thumbnailFrame)&&item.thumbnailFrame.length===3){const [start,end,extent]=item.thumbnailFrame.map(Number);sourceWidth=end-start;sourceX=start+(top-Number(item.rect[0]))*sourceWidth/Math.max(1,extent)}else{const [boundTop,,boundBottom]=item.thumbnailBounds.map(Number),scale=(boundBottom-boundTop)/Math.max(1,framingStripImage.naturalWidth);if(!Number.isFinite(scale)||scale<=0)return false;sourceX=(top-boundTop)/scale;sourceWidth=(bottom-top)/scale}if(!Number.isFinite(sourceX)||!Number.isFinite(sourceWidth)||sourceWidth<=0)return false;const width=Math.max(1,Math.round(sourceWidth)),turns=frameQuarterTurns(item),sideways=turns%2===1;canvas.width=sideways?height:width;canvas.height=sideways?width:height;const context=canvas.getContext('2d');context.clearRect(0,0,canvas.width,canvas.height);context.translate(canvas.width/2,canvas.height/2);context.rotate(-turns*Math.PI/2);context.drawImage(framingStripImage,sourceX,0,sourceWidth,height,-width/2,-height/2,width,height);return true}
+// The strip's rows run across the film. A holder with several strips side by side (FH-835S) puts each strip in its own band of rows, so a frame takes its band as well as its columns. The sensor reads out opposite to increasing X, so the first row is the highest X address (nkscan thumbnail::row_addresses).
+function framingThumbnailRows(left,right,bounds,stripHeight){const boundLeft=Number(bounds[1]),boundRight=Number(bounds[3]),scale=(boundRight-boundLeft)/Math.max(1,stripHeight);if(!Number.isFinite(left)||!Number.isFinite(right)||!Number.isFinite(scale)||scale<=0)return[0,stripHeight];const clamp=value=>Math.max(0,Math.min(stripHeight,Math.round((boundRight-value)/scale))),row0=clamp(Math.max(left,right)),row1=clamp(Math.min(left,right));return[row0,row1-row0]}
+function drawFramingThumbnail(canvas,item){if(!framingStripImage.complete||!framingStripImage.naturalWidth||!Array.isArray(item.rect)||!Array.isArray(item.thumbnailBounds))return false;const [top,left,bottom,right]=adjustedFrameRect(item).map(Number),stripHeight=framingStripImage.naturalHeight;let sourceX,sourceWidth,sourceY=0,height=stripHeight;if(Array.isArray(item.thumbnailFrame)&&item.thumbnailFrame.length===3){const [start,end,extent]=item.thumbnailFrame.map(Number);sourceWidth=end-start;sourceX=start+(top-Number(item.rect[0]))*sourceWidth/Math.max(1,extent)}else{const [boundTop,,boundBottom]=item.thumbnailBounds.map(Number),scale=(boundBottom-boundTop)/Math.max(1,framingStripImage.naturalWidth);if(!Number.isFinite(scale)||scale<=0)return false;sourceX=(top-boundTop)/scale;sourceWidth=(bottom-top)/scale;[sourceY,height]=framingThumbnailRows(left,right,item.thumbnailBounds,stripHeight);if(height<=0)return false}if(!Number.isFinite(sourceX)||!Number.isFinite(sourceWidth)||sourceWidth<=0)return false;const width=Math.max(1,Math.round(sourceWidth)),turns=frameQuarterTurns(item),sideways=turns%2===1;canvas.width=sideways?height:width;canvas.height=sideways?width:height;const context=canvas.getContext('2d');context.clearRect(0,0,canvas.width,canvas.height);context.translate(canvas.width/2,canvas.height/2);context.rotate(-turns*Math.PI/2);context.drawImage(framingStripImage,sourceX,sourceY,sourceWidth,height,-width/2,-height/2,width,height);return true}
 let frameThumbnailUpdate=0;
 function updateFrameOffsetThumbnails(item){cancelAnimationFrame(frameThumbnailUpdate);frameThumbnailUpdate=requestAnimationFrame(()=>{const model=scanFrames.find(candidate=>candidate.frame===item.frame)||item;document.querySelectorAll(`canvas[data-framing-frame="${model.frame}"]`).forEach(canvas=>drawFramingThumbnail(canvas,model))})}
-function frameStateText(item){if(item.state==='processing')return'Processing';if(item.state==='scanning')return'Scanning';if(item.scan_capture_id)return'Scanned';if(item.preview_capture_id)return'Preview';return item.queued?'Queued':'Not queued'}
-function scanFrameStateText(item){if(item.state==='processing')return'Processing';if(item.state==='preview-queued')return'Preview queued';if(item.state==='scanning'||item.state==='previewing')return item.state==='previewing'?'Previewing':'Scanning';if(captureMatchesFrameOffset(item,'scan'))return'Scanned';if(captureMatchesFrameOffset(item,'preview'))return'Preview';if(item.scan_capture_id||item.preview_capture_id)return'Position changed';return item.queued?'Queued':'Not queued'}
-function selectLibraryItem(item,showEditor=true){return editWorkspace?.select(item,showEditor)}
+function selectLibraryItem(item,showEditor=true,options={}){return editWorkspace?.select(item,showEditor,options)}
 // The frame list shows the edited render only (user report, 2026-11-13: it
 // followed the Raw negative button). The live canvas holds the edited render
 // while it is on screen. The image element can hold the raw negative or the
 // original Nikon output, so it is used only when it holds the edited render.
-function editedRenderSource(){if($('imageFrame').classList.contains('live')){const canvas=$('livePreview');return canvas.width&&canvas.height?{element:canvas,width:canvas.width,height:canvas.height}:null}const image=$('preview');return editPreviewFeature?.imageShowsEdit()&&image.naturalWidth?{element:image,width:image.naturalWidth,height:image.naturalHeight}:null}
+function editedRenderSource(){if(originalShown)return null;if($('imageFrame').classList.contains('live')){const canvas=$('livePreview');return canvas.width&&canvas.height?{element:canvas,width:canvas.width,height:canvas.height}:null}const image=$('preview');return editPreviewFeature?.imageShowsEdit()&&image.naturalWidth?{element:image,width:image.naturalWidth,height:image.naturalHeight}:null}
 function updateActiveThumbnail(){const activeCaptureId=activeCapture(),cropGeometry=currentCropGeometry(),source=editedRenderSource();if(!activeCaptureId||!source||!cropGeometry)return;const image=source.element,geometry=displayedGeometry(),[outputWidth,outputHeight]=transformedSize(source.width,source.height,geometry),crop=cropGeometry.real_crop||[0,0,1,1],cropWidth=Math.max(1,(crop[2]-crop[0])*outputWidth),cropHeight=Math.max(1,(crop[3]-crop[1])*outputHeight),scale=Math.min(1,280/Math.max(cropWidth,cropHeight)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(cropWidth*scale));canvas.height=Math.max(1,Math.round(cropHeight*scale));const context=canvas.getContext('2d');context.translate(-crop[0]*outputWidth*scale,-crop[1]*outputHeight*scale);context.translate(outputWidth*scale/2,outputHeight*scale/2);context.rotate(geometry.rotation*Math.PI/180);context.scale(geometry.flip_horizontal?-1:1,geometry.flip_vertical?-1:1);context.rotate(-geometry.quarter_turns*Math.PI/2);context.drawImage(image,-source.width*scale/2,-source.height*scale/2,source.width*scale,source.height*scale);const thumbnailUrl=canvas.toDataURL('image/jpeg',.82);if(!editGeometrySnapshot().hasCurrentDraft)frameLibraryFeature?.setCaptureThumbnail(activeCaptureId,thumbnailUrl);document.querySelectorAll('.edit-frame-card').forEach(card=>{if(card.dataset.captureId===activeCaptureId){const thumbnail=card.querySelector('img');if(thumbnail)loadThumbnail(thumbnail,thumbnailUrl)}})}
 function openFrameMenu(event,item){return frameLibraryFeature?.openContextMenu(event,item)}
 function selectableCaptures(){return frameLibraryFeature?.selectableCaptures()||[]}
@@ -664,11 +685,11 @@ rollNegativeFeature=new RollNegativeFeature({
       // draws again (2026-11-21: each light click cleared every browser
       // scan and redrew every frame). A new shared density range redraws
       // the cards through the Pre-calibration feature.
-      const frame=frameConversionChange;frameConversionChange=null;
-      if(frame){
-        precalibrationFeature?.invalidateCapture(frame);
+      const frames=[...pendingFrameConversionChanges];pendingFrameConversionChanges.clear();
+      if(frames.length){
+        for(const frame of frames)precalibrationFeature?.invalidateCapture(frame);
         await applicationStartup?.refreshStatus();
-        if(activeCapture()===frame){editPixelsFeature?.invalidateBase();await editWorkspace?.requestNikonRebuild()}
+        if(frames.includes(activeCapture())){editPixelsFeature?.invalidateBase();await editWorkspace?.requestNikonRebuild()}
         renderFrameLists(true);
         return;
       }
@@ -689,7 +710,7 @@ rollAnalysisFeature=new RollAnalysisFeature({
     requestStatus:()=>api('/api/precalibration/roll-analysis'),
     requestNeutralize:inputs=>api('/api/precalibration/roll-analysis/neutralize',apiModels.serializeNeutralizeRequest(inputs)),
     onRollConversionChanged:()=>rollNegativeFeature?.refresh(),
-    onFrameConversionChanged:id=>{frameConversionChange=String(id);return Promise.resolve(rollNegativeFeature?.refresh()).finally(()=>{frameConversionChange=null})},
+    onFrameConversionChanged:id=>{const key=String(id);pendingFrameConversionChanges.add(key);return Promise.resolve(rollNegativeFeature?.refresh()).finally(()=>{pendingFrameConversionChanges.delete(key)})},
     requestLight:(captureId,light)=>api('/api/precalibration/roll-analysis/light',apiModels.serializeRollFrameLightRequest({capture_id:captureId,light})),
     requestTestChart:marks=>api('/api/precalibration/test-chart',apiModels.serializeTestChartMarksRequest(marks)),
     // Picked greys, a Neutralize input (user direction, 2026-11-23)
@@ -705,7 +726,7 @@ rollAnalysisFeature=new RollAnalysisFeature({
     onError:error=>{setRenderStatus(error.message)},
   },
 });
-const precalibrationFeature=new PrecalibrationFeature({elements:{panel:$('preCalibrationPanel'),controls:$('preCalibration'),grid:$('preCalibrationGrid'),status:$('preCalibrationWorkspaceStatus'),clientToggle:$('clientPrecalibration'),analysisUnavailable:$('analysisRectangleUnavailable'),analysisViewer:$('analysisRectangleViewer'),analysisImage:$('analysisImage'),analysisOverlay:$('analysisOverlay'),analysisRectangle:$('analysisRectangle'),analysisReadout:$('analysisRectangleReadout'),analysisReset:$('resetAnalysisRectangle'),densityPlot:$('curvePlot'),densityCurveLine:$('curveLine'),densityHistogram:$('histogram'),densityHandles:$('handles'),densityProbe:$('densityPixelProbe'),densitySources:$('densitySources'),densitySourceKey:$('densitySourceKey'),densityChannel:$('curveChannel'),densityAdd:$('addPoint'),densityUndo:$('densityUndo'),densityReset:$('resetCurve'),densityEditor:$('densityCurveEditor'),densityHome:$('densityCurveHome'),densityPopout:$('densityPopout'),matrixHost:$('matrixControls'),shadowRolloff:$('shadowRolloff'),presetSelect:$('preset'),presetStock:$('presetStock'),presetDevelopment:$('presetDevelopment'),presetSave:$('savePreset')},components:{FrameCard,KeyedList,createPrecalModeAdapter,RectangleTool,createAnalysisRectangleAdapter,CurveEditor,evaluateCurve,curveFunctionsEqual:sharedCurveFunctionsEqual,HistogramView,histogramValueAt:sharedHistogramValueAt,RangeControl,ObjectUrlStore},thumbnails:thumbnailPipeline,services:{captureForFrame:frameCapture,clientEdit:clientPrecalEdit,clientEligible:(item,edit,enabled)=>precalibrationClientRenderer.eligible(item,edit,enabled),thumbnailSource:editedThumbnailUrl,renderClientThumbnail:(item,edit,generation,options)=>precalibrationClientRenderer.render(item,edit,generation,options),preloadClient:(item,edit)=>precalibrationClientRenderer.preload(item,edit),frameLight:item=>rollAnalysisFeature?.frameLight(item.id)??null,toggleFrameLight:item=>rollAnalysisFeature?.toggleFrameLight(item.id),identifyFrame:item=>Boolean(testChartIdentifier?.open(item)),selectItem:selectLibraryItem,requestHistogram:()=>api('/api/histograms'),currentCaptureId:activeCapture,currentSelectionVersion:()=>editSelectionSnapshot().version,requestAnalysis:async(captureId,{signal})=>{const response=await api(`/api/analysis-image.jpg?v=${encodeURIComponent(captureId)}`,undefined,{signal});return{captureId:response.headers.get('X-Nkcolor-Capture-Id'),shape:JSON.parse(response.headers.get('X-Nkcolor-Analysis-Shape')||'null'),rect:JSON.parse(response.headers.get('X-Nkcolor-Analysis-Rect')||'null'),blob:await response.blob()}},readAnalysisRect:()=>state.analysis_rect,writeAnalysisRect:rect=>{state.analysis_rect=rect},saveAnalysisRect:()=>savedEditState.saveCurrent(),scheduleSharedState,updateExactMode:()=>editColorFeature?.syncExactStatus(),rebuild:rebuildNikon,onAnalysisEditing:value=>{precalibrationDragActive=value},readDensityCurve:readDensityCurve,writeDensityCurve:writeDensityCurve,onDensityBoundsChanged:densityBoundsChanged,markDensityCustom,setStatus:setRenderStatus,createSvgNode:svgElement,readMatrix:()=>state.matrix,writeMatrix:value=>{state.matrix=value},readShadowRolloff:()=>state.shadow_rolloff===true,writeShadowRolloff:value=>{state.shadow_rolloff=value===true},commitBatchEdits:()=>savedEditState.commitBatch(),onMatrixDrag:value=>{precalibrationDragActive=value},onDensityDrag:value=>{precalibrationDragActive=value},requestPrecalPoint:payload=>api('/api/precalibration/point',apiModels.serializePrecalPointRequest(payload)),pickGrey:(captureId,point)=>rollAnalysisFeature?.addGreyPick(captureId,point),onDropperEscape:()=>rollAnalysisFeature?.setPicking(false),requestPresetList:()=>api('/api/presets'),serializePreset:apiModels.serializeSavePrecalPresetRequest,requestPresetSave:payload=>api('/api/presets',payload),persistClientEnabled:enabled=>{try{localStorage.setItem('nkcolor-client-precalibration',enabled?'1':'0')}catch{}},clearClientSources:()=>precalibrationClientRenderer.clearSources(),invalidate:()=>frameLists?.invalidate(['scan','edit']),onError:error=>{$('renderStatus').textContent=error.message}},initialClientEnabled:initialClientPrecalibrationEnabled,isEnabled:precalibrationEnabled});
+const precalibrationFeature=new PrecalibrationFeature({elements:{panel:$('preCalibrationPanel'),controls:$('preCalibration'),grid:$('preCalibrationGrid'),status:$('preCalibrationWorkspaceStatus'),clientToggle:$('clientPrecalibration'),analysisUnavailable:$('analysisRectangleUnavailable'),analysisViewer:$('analysisRectangleViewer'),analysisImage:$('analysisImage'),analysisOverlay:$('analysisOverlay'),analysisRectangle:$('analysisRectangle'),analysisReadout:$('analysisRectangleReadout'),analysisReset:$('resetAnalysisRectangle'),densityPlot:$('curvePlot'),densityCurveLine:$('curveLine'),densityHistogram:$('histogram'),densityHandles:$('handles'),densityProbe:$('densityPixelProbe'),densitySources:$('densitySources'),densitySourceKey:$('densitySourceKey'),densityChannel:$('curveChannel'),densityAdd:$('addPoint'),densityUndo:$('densityUndo'),densityReset:$('resetCurve'),densityEditor:$('densityCurveEditor'),densityHome:$('densityCurveHome'),densityPopout:$('densityPopout'),matrixHost:$('matrixControls'),shadowRolloff:$('shadowRolloff'),presetSelect:$('preset'),presetStock:$('presetStock'),presetDevelopment:$('presetDevelopment'),presetSave:$('savePreset')},components:{FrameCard,KeyedList,createPrecalModeAdapter,RectangleTool,createAnalysisRectangleAdapter,CurveEditor,evaluateCurve,curveFunctionsEqual:sharedCurveFunctionsEqual,HistogramView,histogramValueAt:sharedHistogramValueAt,RangeControl,ObjectUrlStore},thumbnails:thumbnailPipeline,services:{captureForFrame:frameCapture,clientEdit:clientPrecalEdit,clientEligible:(item,edit,enabled)=>precalibrationClientRenderer.eligible(item,edit,enabled),thumbnailSource:precalThumbnailUrl,renderClientThumbnail:(item,edit,generation,options)=>precalibrationClientRenderer.render(item,edit,generation,options),preloadClient:(item,edit)=>precalibrationClientRenderer.preload(item,edit),frameLight:item=>rollAnalysisFeature?.frameLight(item.id)??null,toggleFrameLight:item=>rollAnalysisFeature?.toggleFrameLight(item.id),identifyFrame:item=>Boolean(testChartIdentifier?.open(item)),selectItem:selectLibraryItem,requestHistogram:()=>{const id=activeCapture();return api(id?`/api/histograms?id=${encodeURIComponent(id)}`:'/api/histograms')},currentCaptureId:activeCapture,currentSelectionVersion:()=>editSelectionSnapshot().version,requestAnalysis:async(captureId,{signal})=>{const response=await api(`/api/analysis-image.jpg?id=${encodeURIComponent(captureId)}&v=${encodeURIComponent(captureId)}`,undefined,{signal});return{captureId:response.headers.get('X-Nkcolor-Capture-Id'),shape:JSON.parse(response.headers.get('X-Nkcolor-Analysis-Shape')||'null'),rect:JSON.parse(response.headers.get('X-Nkcolor-Analysis-Rect')||'null'),blob:await response.blob()}},readAnalysisRect:()=>state.analysis_rect,writeAnalysisRect:rect=>{state.analysis_rect=rect},saveAnalysisRect:()=>savedEditState.saveCurrent(),scheduleSharedState,updateExactMode:()=>editColorFeature?.syncExactStatus(),rebuild:rebuildNikon,onAnalysisEditing:value=>{precalibrationDragActive=value},readDensityCurve:readDensityCurve,writeDensityCurve:writeDensityCurve,onDensityBoundsChanged:densityBoundsChanged,markDensityCustom,setStatus:setRenderStatus,createSvgNode:svgElement,readMatrix:()=>state.matrix,writeMatrix:value=>{state.matrix=value},readShadowRolloff:()=>state.shadow_rolloff===true,writeShadowRolloff:value=>{state.shadow_rolloff=value===true},commitBatchEdits:()=>savedEditState.commitBatch(),onMatrixDrag:value=>{precalibrationDragActive=value},onDensityDrag:value=>{precalibrationDragActive=value},requestPrecalPoint:payload=>api('/api/precalibration/point',apiModels.serializePrecalPointRequest(payload)),pickGrey:(captureId,point)=>rollAnalysisFeature?.addGreyPick(captureId,point),onDropperEscape:()=>rollAnalysisFeature?.setPicking(false),requestPresetList:()=>api('/api/presets'),serializePreset:apiModels.serializeSavePrecalPresetRequest,requestPresetSave:payload=>api('/api/presets',payload),persistClientEnabled:enabled=>{try{localStorage.setItem('nkcolor-client-precalibration',enabled?'1':'0')}catch{}},clearClientSources:()=>precalibrationClientRenderer.clearSources(),invalidate:()=>frameLists?.invalidate(['scan','edit']),onError:error=>{$('renderStatus').textContent=error.message}},initialClientEnabled:initialClientPrecalibrationEnabled,isEnabled:precalibrationEnabled});
 testChartIdentifier=new TestChartIdentifier({
   elements:{dialog:$('testChartDialog'),title:$('testChartTitle'),close:$('testChartClose'),viewer:$('testChartViewer'),stage:$('testChartStage'),frame:$('testChartFrame'),layer:$('testChartLayer'),image:$('testChartImage'),marks:$('testChartMarks'),tools:document.querySelectorAll('#testChartDialog [data-tool]'),reset:$('testChartReset'),hint:$('testChartHint')},
   services:{
@@ -716,7 +737,8 @@ testChartIdentifier=new TestChartIdentifier({
     onError:error=>{setRenderStatus(error.message)},
   },
 });
-frameLibraryFeature=new FrameLibraryFeature({elements:{editList:$('editFrameList'),editPanel:$('editPanel'),selectionBar:$('editSelectionBar'),selectionCount:$('editSelectionCount'),selectAllButton:$('selectAllEdits'),batchToggle:$('batchEdits'),contextMenu:$('frameContextMenu')},components:{FrameCard,KeyedList,createEditModeAdapter},thumbnails:thumbnailPipeline,readEdit:item=>savedEditState.read(savedEditState.keyFor(item))||{},readServerId:()=>sessionFeature?.serverId||'',readPrecalibration:precalibrationSettings,light:{read:item=>rollAnalysisFeature?.frameLight(item.id)??null,toggle:item=>rollAnalysisFeature?.toggleFrameLight(item.id)},editKey:item=>savedEditState.keyFor(item),media:{create:createFrameMedia,loadFraming:(element,item)=>drawFrameMedia(element,item),release:()=>{}},actions:{activate:item=>selectLibraryItem(item),unavailable:item=>{$('renderStatus').textContent=`Frame ${item.frame} is ${frameStateText(item).toLowerCase()}.`},preview:previewFrame,scan:scanOneFrame,remove:deleteFrameScan,selectionChanged:detail=>{savedEditState.setSelection(detail.selected.map(item=>savedEditState.keyFor(item)),detail.batchEdits);frameLists?.invalidate('edit');updateExportSummary()}}});
+frameLibraryFeature=new FrameLibraryFeature({elements:{editList:$('editFrameList'),editPanel:$('editPanel'),selectionBar:$('editSelectionBar'),selectionCount:$('editSelectionCount'),selectAllButton:$('selectAllEdits'),batchToggle:$('batchEdits'),contextMenu:$('frameContextMenu')},components:{FrameCard,KeyedList,createEditModeAdapter},thumbnails:thumbnailPipeline,readEdit:item=>savedEditState.read(savedEditState.keyFor(item))||{},readServerId:()=>sessionFeature?.serverId||'',readPrecalibration:precalibrationSettings,light:{read:item=>rollAnalysisFeature?.frameLight(item.id)??null,toggle:item=>rollAnalysisFeature?.toggleFrameLight(item.id)},editKey:item=>savedEditState.keyFor(item),media:{create:createFrameMedia,loadFraming:(element,item)=>drawFrameMedia(element,item),release:()=>{}},actions:{activate:item=>selectLibraryItem(item),unavailable:item=>{$('renderStatus').textContent=`Frame ${item.frame} is ${NkcolorFrameStatus.text(item).toLowerCase()}.`},preview:previewFrame,scan:scanOneFrame,remove:deleteFrameScan,selectionChanged:detail=>{savedEditState.setSelection(detail.selected.map(item=>savedEditState.keyFor(item)),detail.batchEdits);frameLists?.invalidate('edit');updateExportSummary()}}});
+{const button=$('precalNoNikonBalance');const sync=()=>button.setAttribute('aria-pressed',String(precalNoNikonBalance));sync();button.addEventListener('click',()=>{precalNoNikonBalance=!precalNoNikonBalance;sync();try{localStorage.setItem('nkcolor-precal-no-nikon-balance',precalNoNikonBalance?'1':'0')}catch{}frameLists?.invalidate('precalibration');frameLists?.render({sections:['precalibration'],force:true})})}
 function renderEditFrames(force=false){return frameLists?.render({force,sections:['edit']})}
 async function autofocusFrame(item){
   try{
@@ -777,7 +799,7 @@ async function rotateScanFrame(item,delta){const model=scanFrames.find(candidate
 // name, with no frame number and no scan state.
 function activeScanFrames(){return scannerConnected?scanFrames:[]}
 function scanFrameModel(item){return scanFrames.find(candidate=>candidate.frame===item.frame)||item.sourceItem||item}
-function scanFrameView(item){const url=scanFrameImageUrl(item),rawIndex=Number(item.scanIndex ?? item.frame),view={key:`frame:${item.index}`,sourceItem:item,contextItem:item,frame:item.frame,scanIndex:!item.queued?'':Number.isFinite(rawIndex)?Math.max(0,Math.trunc(rawIndex)):item.frame,scanIndexDisabled:!item.queued,queued:item.queued,offset:Number(item.offset)||0,status:scanFrameStateText(item),interactive:false,focusDisabled:!Array.isArray(item.rect)||item.rect.length!==4};if(url)view.image={source:url,alt:`Frame ${item.frame}`};else if(item.hasThumbnail)view.image={kind:'canvas',alt:`Frame ${item.frame}`,version:`${stripVersionFor(item)}:${item.offset}:${frameQuarterTurns(item)}`};return view}
+function scanFrameView(item){const url=scanFrameImageUrl(item),rawIndex=Number(item.scanIndex ?? item.frame),view={key:`frame:${item.index}`,sourceItem:item,contextItem:item,frame:item.frame,scanIndex:!item.queued?'':Number.isFinite(rawIndex)?Math.max(0,Math.trunc(rawIndex)):item.frame,scanIndexDisabled:!item.queued,queued:item.queued,offset:Number(item.offset)||0,status:NkcolorFrameStatus.text(item),interactive:false,focusDisabled:!Array.isArray(item.rect)||item.rect.length!==4};if(url)view.image={source:url,alt:`Frame ${item.frame}`};else if(item.hasThumbnail)view.image={kind:'canvas',alt:`Frame ${item.frame}`,version:`${stripVersionFor(item)}:${item.offset}:${frameQuarterTurns(item)}`};return view}
 function handleScanFrameList(type,detail){const model=detail?.model;if(type==='context'){openFrameMenu(detail.event,model);return}if(type==='preview'){previewFrame(model);return}if(type==='autofocus'){autofocusFrame(model);return}if(type==='rotate'){rotateScanFrame(model,detail.delta);return}if(type==='rotation-target'){scanRotationTarget=model;return}if(type==='scan-index-change'){scheduleSharedState();debugEvent('frame.scan-index.change',{frame:detail.frame,index:detail.value});renderFrameLists(true);return}if(type==='control-begin'){debugEvent('scan-control.begin',{kind:detail.kind,frame:detail.frame});if(detail.kind.startsWith('queue')){const controller=scanFrameListFeature.card(`frame:${model?.index??detail.frame-1}`);debugEvent('frame.queue.pointerdown',{frame:detail.frame,model:model?.queued,dom_checked:controller?.element.querySelector('[data-frame-control="queue"]')?.checked})}return}if(type==='control-end'){debugEvent('scan-control.end',{kind:detail.kind,frame:detail.frame,render_pending:detail.renderPending});return}if(type==='render-deferred'){debugEvent('frame-list.defer',{active:detail.active});return}if(type==='queue-change'){scanFeature.renumberFrames();frameLists?.invalidate('edit');renderEditFrames();debugEvent('frame.queue.change',{frame:detail.frame,before:detail.before,after:detail.after,dom_checked:detail.after});return}if(type==='offset-input'){frameLists?.invalidate(['edit','precalibration']);updateFrameOffsetThumbnails(model);debugEvent('frame.offset.input',{frame:detail.frame,display:detail.value,model:model.offset});return}if(type==='offset-commit'){updateFrameOffsetThumbnails(model);frameLists?.invalidate(['edit','precalibration']);frameLists?.render({sections:['edit','precalibration']});scheduleSharedState();debugEvent('frame.offset.commit',{frame:detail.frame,reason:detail.reason,before:detail.before,after:detail.after,display:detail.value,automatic:model.autoOffset,rect:adjustedFrameRect(model),scan_current:captureMatchesFrameOffset(model,'scan'),preview_current:captureMatchesFrameOffset(model,'preview')})}}
 scanFrameListFeature=new ScanFrameListFeature({
   elements:{grid:$('scanFrameGrid'),summary:$('scanWorkspaceStatus')},
@@ -811,7 +833,7 @@ editWorkspace=new EditWorkspaceCoordinator({
   features:{render:editRenderFeature,pixels:editPixelsFeature,geometry:{saveCurrentDraft:()=>editGeometryFeature.saveCurrentDraft(),hasDraft:()=>editGeometrySnapshot().hasCurrentDraft,clearSelection:()=>editGeometryFeature.clearSelection(),select:context=>editGeometryFeature.select(context),sync:()=>editGeometryFeature.sync(),setCropGeometry:value=>editGeometryFeature.setCropGeometry(value),displayedGeometry:()=>editGeometryFeature.displayedGeometry(),open:()=>editGeometryFeature.open(),finish:()=>editGeometryFeature.finish(),quarterTurn:value=>editGeometryFeature.quarterTurn(value)},preview:editPreviewFeature,viewport:editViewportFeature,precalibration:precalibrationFeature,color:editColorFeature,preferences:{apply:value=>{hotkeysFeature.apply(value);return preferencesFeature.apply(value)}},frameLibrary:frameLibraryFeature,frameLists},
   elements:{window,editPanel:$('editPanel'),levelOverlay:$('levelOverlay'),emptyPreview:$('emptyPreview'),viewLabel:$('viewLabel'),timing:$('timing'),renderStatus:$('renderStatus'),cms:$('cms'),highlightRecovery:$('highlightRecovery')},
   runtime:{readLibrary:()=>workspaceState.getProject().library,writeLibrary:value=>{workspaceState.setLibrary(value);libraryItems=workspaceState.getProject().library}},
-  services:{selectImage:async(item,context)=>{const result=await api('/api/library/select',apiModels.serializeCaptureIdRequest({id:item.id,operation_id:context.operationId}));noteActiveSerial(result?.active_serial);return result},activateEdit:()=>document.querySelector('.tab[data-tab=edit]').click(),scheduleState:scheduleSharedState,pushState:pushSharedState,readPreferences:()=>preferences,defaultEdit:editDefaults,readDensityBounds:()=>precalibrationFeature.densityBounds,setProcessing:showViewerProcessing,setStatus:setRenderStatus,setCropEditingClass:value=>$('viewer').classList.toggle('crop-editing',value),isPrecalibrationActive:()=>$('mainLayout').classList.contains('precalibration-mode'),isCropOpen:()=>$('geometrySection').open,renderPrecalibration:renderPreCalibrationFrames,updateActiveThumbnail,recordTiming:recordPerformance,createOperationId:version=>{imageOpenOperationId=`${clientId.slice(0,8)}-${version}`;return imageOpenOperationId},report:statusEvent},
+  services:{selectImage:async(item,context)=>{const result=await api('/api/library/select',apiModels.serializeCaptureIdRequest({id:item.id,operation_id:context.operationId,...(context.follow?{follow:true}:{})}));noteActiveSerial(result?.active_serial);return result},activateEdit:()=>document.querySelector('.tab[data-tab=edit]').click(),scheduleState:scheduleSharedState,pushState:pushSharedState,readPreferences:()=>preferences,defaultEdit:editDefaults,readDensityBounds:()=>precalibrationFeature.densityBounds,setProcessing:showViewerProcessing,setStatus:setRenderStatus,setCropEditingClass:value=>$('viewer').classList.toggle('crop-editing',value),isPrecalibrationActive:()=>$('mainLayout').classList.contains('precalibration-mode'),isCropOpen:()=>$('geometrySection').open,renderPrecalibration:renderPreCalibrationFrames,updateActiveThumbnail,recordTiming:recordPerformance,createOperationId:version=>{imageOpenOperationId=`${clientId.slice(0,8)}-${version}`;return imageOpenOperationId},report:statusEvent},
 });
 function scannerFrameRequest(item){return{frame:item.frame,scan_index:scanIndexValue(item.scanIndex,item.frame),rect:item.rect,adjustment:clampFrameAdjustment(item,item.offset),quarter_turns:frameQuarterTurns(item),thumbnail:item.hasThumbnail,preview:!!item.preview_capture_id,replace_scan_capture_id:item.scan_capture_id||null}}
 function scannerFrameTableItem(item){const value={frame:item.frame,rect:item.rect};if(Array.isArray(item.baseDensity))value.base_density=item.baseDensity;return value}
@@ -859,8 +881,8 @@ scanApplicationState=new ScanApplicationState({
 const sessionDocumentSection=new SessionDocumentSection({
   schema:sharedStateSchema,
   savedEdits:savedEditState,
-  geometry:{snapshotDrafts:()=>editGeometryFeature?.snapshotDrafts()||{},restoreDrafts:value=>editGeometryFeature?.restoreDrafts(value),activeContext:()=>({key:savedEditState.activeKey,geometry:state.geometry,sourceQuarterTurns:editWorkspace?.sourceQuarterTurns||0,cropGeometry:currentCropGeometry()}),select:context=>editGeometryFeature?.select(context)},
-  scanner:{snapshot:scannerSnapshot,normalize:normalizedScanner,applyControls:value=>{for(const id of sharedScannerIds){const element=$(id),saved=value?.[id];if(!element||saved===undefined)continue;if(element.type==='checkbox')element.checked=!!saved;else if(id!=='device'||Array.from(element.options).some(option=>option.value===String(saved)))element.value=saved}scanFeature.syncExposureControls();scanFeature.syncOverscanControls();scanFeature.syncFullWidthControl();scanFeature.syncNameControls();syncFocusControls()},mergeFrames:mergeSharedFrames,setFrames:value=>{scanFrames=value}},
+  geometry:{activeContext:()=>({key:savedEditState.activeKey,geometry:state.geometry,sourceQuarterTurns:editWorkspace?.sourceQuarterTurns||0,cropGeometry:currentCropGeometry()}),select:context=>editGeometryFeature?.select(context)},
+  scanner:{snapshot:scannerSnapshot,normalize:normalizedScanner,applyControls:value=>{for(const id of sharedScannerIds){const element=$(id),saved=value?.[id];if(!element||saved===undefined)continue;if(element.type==='checkbox')element.checked=!!saved;else if(id!=='device'||Array.from(element.options).some(option=>option.value===String(saved)))element.value=saved}scanFeature.syncExposureControls();scanFeature.syncOverscanControls();scanFeature.syncFilmFormat();scanFeature.syncFullWidthControl();scanFeature.syncNameControls();syncFocusControls()},mergeFrames:mergeSharedFrames,setFrames:value=>{scanFrames=value}},
   frames:{read:()=>scanFrames,render:()=>renderFrameLists()},
   preferences:{read:()=>workspaceState.getPreferences(),normalize:value=>mergedDefaults(preferenceDefaults,value),write:value=>{workspaceState.setPreferences(value);preferences=workspaceState.getPreferences()},apply:value=>{hotkeysFeature?.apply(value);const applied=preferencesFeature?.apply(value);applyPrecalibrationPreference();applyHistogramScale();return applied}},
   precalibration:{clearDensityHistory:()=>precalibrationFeature?.clearDensityHistory()},
@@ -874,7 +896,7 @@ sessionFeature=new SessionFeature({
   sections:{document:{snapshot:()=>sessionDocumentSection.snapshot(),observe:observeSessionEnvelope,apply:(saved,envelope)=>sessionDocumentSection.apply(saved,envelope)}},
   guards:{hasGeometryDraft:()=>editGeometrySnapshot().hasCurrentDraft,hasPrecalibrationDrag:()=>precalibrationDragActive,hasColorInteraction:()=>Boolean(editColorFeature?.interactionActive),hasScanQueueAction:()=>!!scanFrameListFeature?.active},
   activity:{renderWork:renderWorkActivity,renderServerRender:syncRenderActivity},
-  report:(name,detail)=>{if(name==='server.changed'){lastSharedLibrary='';lastSharedJob='';knownActiveSerial=-1}debugEvent(name,detail)},
+  report:(name,detail)=>{if(name==='server.changed'){lastSharedLibrary='';lastSharedJob='';knownActiveSerial=-1;lastServerActiveId=null}debugEvent(name,detail)},
   reportError:error=>{$('connection').textContent=error.message},
 });
 shellFeature=new ShellFeature({
@@ -890,14 +912,14 @@ shellFeature=new ShellFeature({
   initialViewerOnly:new URLSearchParams(location.search).get('viewer')==='1',
   flushSession:()=>sessionFeature.flushOnPageHide(),
   cleanup:[()=>applicationStartup?.dispose(),()=>scanFeature.dispose(),()=>editWorkspace.dispose(),()=>preferencesFeature.dispose(),()=>hotkeysFeature.dispose(),()=>editRenderFeature.dispose(),()=>editPixelsFeature.dispose(),()=>editViewportFeature.dispose(),()=>bandingFeature.dispose(),()=>rollNegativeFeature.dispose(),()=>precalibrationFeature.dispose(),()=>precalibrationClientRenderer.dispose(),()=>frameLists.dispose(),()=>workspaceState.dispose(),()=>thumbnailPipeline.dispose(),()=>objectUrls.clear()],
-  notify:(type,detail)=>{if(type==='following')followSession=detail.active;else if(type==='activate'){renderFrameLists();updateExportSummary()}else if(type==='error')$('connection').textContent=detail.error.message},
+  notify:(type,detail)=>{if(type==='following'){followSession=detail.active;if(followSession&&lastServerActiveId&&lastServerActiveId!==activeCapture()&&!editSelectionSnapshot().active){const item=libraryItems.find(entry=>entry.id===lastServerActiveId);if(item)void selectLibraryItem(item,false,{follow:true})}}else if(type==='activate'){renderFrameLists();updateExportSummary()}else if(type==='error')$('connection').textContent=detail.error.message},
 }).bind();
 applicationStartup=new ApplicationStartupController({
   elements:{cms:$('cms'),connection:$('connection'),scanFolder:$('scanFolder'),exportFolder:$('exportFolder'),scannerStatus:$('scannerStatus')},
   sharedControls:sharedScannerIds.map(id=>$(id)).filter(Boolean),
   features:{session:sessionFeature,scan:scanFeature,project:projectFeature,export:exportFeature,color:editColorFeature,edit:editWorkspace,geometry:editGeometryFeature,preferences:{apply:value=>{hotkeysFeature.apply(value);return preferencesFeature.apply(value)}},precalibration:precalibrationFeature,frames:frameLists,shell:shellFeature},
   state:{workspace:workspaceState,savedEdits:savedEditState,readEditState:()=>state,readCropGeometry:currentCropGeometry,readExportFormats:()=>exportFormats,readPreferences:()=>preferences,readDustDrivers:()=>dustDrivers,readLibrary:()=>libraryItems,write:writeApplicationRuntime,applyOpenFolder},
-  services:{requestStatus:async()=>{const status=await api('/api/status');noteActiveSerial(status?.active_serial);return status},sourceQuarterTurns:frameQuarterTurns,scheduleSharedState,publish:publishAppSections,clearEditor:clearEditorState,settle:settled,reportStart:detail=>debugEvent('client.start',detail),recordPerformance},
+  services:{requestStatus:async()=>{const status=await api('/api/status');noteActiveSerial(status?.active_serial);if(status?.active_capture_id)lastServerActiveId=status.active_capture_id;return status},sourceQuarterTurns:frameQuarterTurns,scheduleSharedState,publish:publishAppSections,clearEditor:clearEditorState,settle:settled,reportStart:detail=>debugEvent('client.start',detail),recordPerformance},
   client:{build:clientBuild,userAgent:navigator.userAgent,location:location.href},
 });
 applicationStartup.start().then(()=>precalibrationClientRenderer.benchmarkEnvironment(location.origin)).catch(()=>{});

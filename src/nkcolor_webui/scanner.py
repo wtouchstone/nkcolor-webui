@@ -25,6 +25,7 @@ from nkcolor.nikon.pipeline import (
 from nkcolor.nikon.slides import FILMS as SLIDE_FILMS, slide_family
 
 from .dust import nkscan_dust_supported, selected_mode
+from .image_primitives import thumbnail_rows
 
 
 LOGGER = logging.getLogger("nkcolor.scanner")
@@ -110,6 +111,28 @@ class DeviceListWatch:
 
 FILMS = ("positive", "negative", "kodachrome", "mono")
 FORMATS = ("", "135", "half", "IX240", "16", "645", "66", "67", "68", "69")
+
+# Only these framings measure frames, so only they use a film format
+# (nkscan `PyCapabilities::film_formats`).
+_FORMAT_FRAMINGS = ("thumbnail", "perforation")
+
+
+def formats_of_holder(caps: object) -> Optional[Dict[str, object]]:
+    """The film formats the loaded holder or adapter accepts, as nkscan reports them.
+
+    ``fixed`` is the one format the holder takes (an SA-21, an FH-835),
+    ``choices`` the formats it accepts where it takes more than one (an
+    FH-869), and ``used`` is false where the framing takes no format. The
+    value is None when nkscan does not report formats.
+    """
+    if not hasattr(caps, "film_formats"):
+        return None
+    fixed = getattr(caps, "film_format", None)
+    return {
+        "fixed": None if fixed is None else str(fixed),
+        "choices": [str(value) for value in getattr(caps, "film_formats", None) or ()],
+        "used": str(getattr(caps, "framing", "")) in _FORMAT_FRAMINGS,
+    }
 
 
 def _number(value: object, low: int, high: int, name: str) -> int:
@@ -430,7 +453,12 @@ class DirectNkscan:
         self.thumbnail_column_addresses: Optional[List[int]] = None
         self.thumbnail_row_addresses: Optional[List[int]] = None
         self.base_density = None
+        # ``lock`` is held while a command runs on the scanner, and opening a
+        # session can wait on the unit for a minute. ``state_lock`` guards
+        # only the discovered frames and thumbnail above, so a reader of them
+        # never waits on the scanner. Take ``lock`` first when both are held.
         self.lock = threading.Lock()
+        self.state_lock = threading.Lock()
         self._list_watch = DeviceListWatch("live binding")
         if self.module is None:
             LOGGER.warning("scanner lifecycle: the nkscan Python binding is not installed")
@@ -545,7 +573,7 @@ class DirectNkscan:
         if not self.available:
             raise RuntimeError("Install the nkscan Python package with Python 3.13 to use live previews")
         with self.lock:
-            caps = self._use(location, lambda session: session.capabilities)
+            caps = self._use(location, self._current_capabilities)
             names = (
                 "vendor", "product", "revision", "model", "x_dpi_range", "y_dpi_range",
                 "optical_dpi", "max_frames", "thumbnail_dpi", "focus_range", "max_samples",
@@ -563,7 +591,32 @@ class DirectNkscan:
             result["nikon_negative_meter"] = supports_nikon_negative_meter(caps.product)
             result["nikon_monochrome_meter"] = uses_nikon_negative_meter(caps.product, "mono")
             result["nkscan_dust"] = nkscan_dust_supported(caps.product)
+            formats = formats_of_holder(caps)
+            if formats is not None:
+                result["holder_formats"] = formats
             return result
+
+    @staticmethod
+    def _current_capabilities(session):
+        """The session's capabilities after one command to the unit.
+
+        nkscan reads the capabilities again when the unit reports a holder or
+        adapter change, and the unit reports it only in answer to a command.
+        Without one, a holder put in since the last command keeps the old
+        holder's formats.
+        """
+        try:
+            session.media_loaded()
+        except Exception as error:
+            LOGGER.debug("scanner lifecycle: media check before capabilities failed: %s", error)
+        return session.capabilities
+
+    def holder_formats(self, location: str) -> Optional[Dict[str, object]]:
+        """The loaded holder's film formats; call it after ``media_loaded``."""
+        if not self.available:
+            return None
+        with self.lock:
+            return formats_of_holder(self._use(location, lambda session: session.capabilities))
 
     def media_loaded(self, location: str) -> bool:
         if not self.available:
@@ -628,7 +681,10 @@ class DirectNkscan:
                         f"opening={getattr(caps, 'x_boundary', 0)}x"
                         f"{getattr(caps, 'y_boundary', 0)}"
                     )
-                    format_arg = film_format or None
+                    # A holder or adapter that takes one format fixes it. A
+                    # format chosen for an earlier holder must not reach it.
+                    formats = formats_of_holder(caps) or {}
+                    format_arg = formats.get("fixed") or film_format or None
                     progress_arg = "callback" if progress is not None else "None"
                     # The film selects the thumbnail exposure and the frame
                     # search: a negative is inverted through Nikon's lookup
@@ -651,21 +707,23 @@ class DirectNkscan:
             finally:
                 self._discard_session()
                 record("NKSCAN_THUMBNAIL session closed")
-            self.frames = [tuple(int(value) for value in frame) for frame in discovery.frames]
+            frames = [tuple(int(value) for value in frame) for frame in discovery.frames]
             thumbnail = None if discovery.thumbnail is None else self._rgb(discovery.thumbnail)
             bounds = getattr(discovery, "thumbnail_bounds", None)
             thumbnail_frames = getattr(discovery, "thumbnail_frames", None)
-            self.thumbnail = thumbnail
-            self.thumbnail_bounds = None if bounds is None else tuple(int(value) for value in bounds)
-            self.thumbnail_frames = None if thumbnail_frames is None else [
-                tuple(int(value) for value in item) for item in thumbnail_frames
-            ]
             columns = getattr(discovery, "column_addresses", None)
             rows = getattr(discovery, "row_addresses", None)
-            self.thumbnail_column_addresses = None if columns is None else [int(v) for v in columns]
-            self.thumbnail_row_addresses = None if rows is None else [int(v) for v in rows]
             base = getattr(discovery, "base_density", None)
-            self.base_density = None if base is None else [float(value) for value in base]
+            with self.state_lock:
+                self.frames = frames
+                self.thumbnail = thumbnail
+                self.thumbnail_bounds = None if bounds is None else tuple(int(value) for value in bounds)
+                self.thumbnail_frames = None if thumbnail_frames is None else [
+                    tuple(int(value) for value in item) for item in thumbnail_frames
+                ]
+                self.thumbnail_column_addresses = None if columns is None else [int(v) for v in columns]
+                self.thumbnail_row_addresses = None if rows is None else [int(v) for v in rows]
+                self.base_density = None if base is None else [float(value) for value in base]
             offsets = [0 for _frame in self.frames]
             record(f"NKSCAN_THUMBNAIL film base density={self.base_density}")
             record(
@@ -675,7 +733,7 @@ class DirectNkscan:
             return self.frames, thumbnail, offsets, self.thumbnail_bounds, self.thumbnail_frames
 
     def frame_thumbnail(self, frame_index: int, offset: object) -> Optional[np.ndarray]:
-        with self.lock:
+        with self.state_lock:
             if self.thumbnail is None or self.thumbnail_bounds is None:
                 return None
             if frame_index < 0 or frame_index >= len(self.frames):
@@ -703,6 +761,13 @@ class DirectNkscan:
                 column1 = round((bottom - bound_top) / scale)
             height, width = self.thumbnail.shape[:2]
             row0, row1 = 0, height
+            if thumbnail_frames is None or frame_index >= len(thumbnail_frames):
+                # Without a perforation table the frame's X range picks its
+                # rows too: a holder can hold several strips side by side.
+                row0, row1 = thumbnail_rows(
+                    left, right, self.thumbnail_bounds, height,
+                    getattr(self, "thumbnail_row_addresses", None),
+                )
             column0, column1 = sorted((max(0, min(width, column0)), max(0, min(width, column1))))
             if row1 <= row0 or column1 <= column0:
                 return None
@@ -721,13 +786,14 @@ class DirectNkscan:
         if not self.available:
             raise RuntimeError("Install the nkscan Python package with Python 3.13 to use previews")
         with self.lock:
-            if not self.frames:
-                raise RuntimeError("Fetch the framing thumbnail first")
-            top, left, bottom, right = self.frames[frame_index]
+            with self.state_lock:
+                if not self.frames:
+                    raise RuntimeError("Fetch the framing thumbnail first")
+                top, left, bottom, right = self.frames[frame_index]
+                base = self.base_density
             x, y = _frame_offset(offset)
             frame = (top + y, left + x, bottom + y, right + x)
             lock = film != "negative"
-            base = self.base_density
             def run(session):
                 return session.scan_frame(
                     frame,

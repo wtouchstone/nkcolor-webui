@@ -58,6 +58,7 @@
         setCropGeometry: optionalFunction(services.setCropGeometry, 'setCropGeometry'),
         publishDisplay: requireFunction(services.publishDisplay, 'publishDisplay'),
         setCropEditing: optionalFunction(services.setCropEditing, 'setCropEditing'),
+        isCropEditing: optionalFunction(services.isCropEditing, 'isCropEditing', () => false),
         setStatus: optionalFunction(services.setStatus, 'setStatus'),
         recordPerformance: optionalFunction(services.recordPerformance, 'recordPerformance'),
         createImage: optionalFunction(services.createImage, 'createImage', () => new root.Image()),
@@ -151,6 +152,8 @@
           {signal},
         );
         if (!this._isCurrent(generation, captureId)) return false;
+        const responseCaptureId = response?.headers?.get?.('X-Nkcolor-Capture-Id');
+        if (responseCaptureId && captureId && responseCaptureId !== captureId) return false;
 
         const cropHeader = response.headers.get('X-Nkcolor-Crop');
         const cropGeometry = cropHeader ? JSON.parse(cropHeader) : null;
@@ -167,6 +170,9 @@
         if (next.quality === 'draft') {
           if (!await this._publishDraft(blob, generation, captureId)) return false;
         } else {
+          // Never overwrite an active crop session with a cropped /api/render
+          // image or clear cropEditing out from under Crop & Rotate mode.
+          if (this.services.isCropEditing()) return false;
           this.services.publishDisplay(blob, {original: next.original});
           this.services.setCropEditing(false);
           this.imageFrame.classList.remove('live');

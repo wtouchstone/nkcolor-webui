@@ -323,8 +323,8 @@ def test_clients_share_editor_and_scanner_state_through_the_server():
     assert "'/api/ui-state'" in session
     snapshot = session_document.split("    snapshot()", 1)[1].split("    async apply", 1)[0]
     assert "ui:" not in snapshot
-    assert "({queued: _queued, ...item})" in snapshot
-    assert "selectLibraryItem(item,false)" in javascript
+    assert "NkcolorFrameStatus.shared(item)" in snapshot
+    assert "selectLibraryItem(item,false,{follow:true})" in javascript
     assert "this.hydrated = true" in session
     assert "this.sendBeacon('/api/ui-state'" in session
     assert "this.serverId" in session
@@ -438,8 +438,7 @@ def test_scan_controls_do_not_reset_or_share_queue_clicks():
         "function clearEditorState", 1
     )[0]
     assert "localFrames=new Map(scanFrames.map(item=>[item.frame,item]))" in merge
-    assert "Object.assign(existing,incoming)" in merge
-    assert "existing.queued=queued" in merge
+    assert "Object.assign(existing,NkcolorFrameStatus.shared(incoming),kept)" in merge
     assert "return existing" in merge
     submit = javascript.split("async function submitScan", 1)[1].split(
         "async function scanOneFrame", 1
@@ -489,7 +488,10 @@ def test_scanner_results_do_not_auto_open_and_thumbnails_use_saved_edits():
     )[0]
     assert "selectLibraryItem" not in preview
     assert "selectLibraryItem" not in poll
-    assert "self.open_capture" not in register
+    # A scan result opens nothing by itself. The one exception (2026-12-02):
+    # the frame that was open when its rescan began opens again
+    assert register.count("self.open_capture") == 1
+    assert "open-after-scan:" in register and "_reopen_after_scan" in register
     assert "syncControls:syncEditorControls" in javascript
     assert "syncSharedControls()" not in edit
     assert "beginSelection: context =>" in edit_workspace
@@ -1239,7 +1241,7 @@ def test_scan_progress_shows_an_eta_from_nkscan_bytes():
     scanner_service = (STATIC.parent / "services" / "scan_service.py").read_text()
 
     assert "function formatEta(value)" in javascript
-    assert "ETA ${formatEta(item.eta_seconds)}" in javascript
+    assert "` · ${formatEta(item.eta_seconds)}`" in javascript
     assert "eta_seconds=eta" in scanner_service
     assert 'r"NKSCAN_PROGRESS frame=(\\d+) phase=(\\w+) bytes=(\\d+) total=(\\d+)"' in scanner_service
 
@@ -1395,14 +1397,16 @@ def test_every_performance_setting_lives_in_preferences():
         assert f'id="{control}"' in dialog
         assert html.count(f'id="{control}"') == 1
     assert 'id="clientPrecalibration"' not in sidebar
-    assert 'id="clientPrecalibrationHelp"' in dialog
+    # Full-sentence explanations live in tooltips, not floating paragraphs (2026-12-10).
+    assert 'id="clientPrecalibrationHelp"' not in dialog
 
 
 def test_preview_settings_have_honest_names_and_a_speed_readout():
     html = (STATIC / "index.html").read_text()
     start = html.index('<dialog id="preferencesDialog"')
     dialog = html[start:html.index("</dialog>", start)]
-    roll = dialog[dialog.index('id="clientPrecalibration"') - 300:dialog.index('id="clientPrecalibrationHelp"') + 300]
+    idx = dialog.index('id="clientPrecalibration"')
+    roll = dialog[max(0, idx - 300):idx + 300]
 
     assert "Force exact browser previews" not in html
     assert "Force browser rendering for previews" in dialog

@@ -127,6 +127,7 @@
       this._loadedLight = new Set();
       this._sourceCacheBytes = 0;
       this._contextCacheBytes = 0;
+      this._sourceGeneration = 0;
       this._pool = null;
       this._disposed = false;
       this._environment = null;
@@ -267,7 +268,10 @@
         String(root.navigator?.userAgent || ''),
       ].join(':');
       if (this._environment && this._decisionKey === decisionKey) return this._environment;
+      if (this._benchmarkPromise && this._benchmarkKey === decisionKey) return this._benchmarkPromise;
       this._decisionKey = decisionKey;
+      this._benchmarkKey = decisionKey;
+      const run = (async () => {
       try {
         const saved = JSON.parse(this._storage?.getItem(this._decisionKey) || 'null');
         if (['cpu', 'gpu'].includes(saved?.backend) && Number.isInteger(saved.workerCount)) {
@@ -328,6 +332,13 @@
       this._saveDecision();
       this._showDecision('measured');
       return this._environment;
+      })();
+      this._benchmarkPromise = run;
+      try {
+        return await run;
+      } finally {
+        if (this._benchmarkPromise === run) this._benchmarkPromise = null;
+      }
     }
 
     async render(item, edit, _generation, options = {}) {
@@ -347,12 +358,14 @@
           }, () => {});
         } : null,
       });
-      const blob = await this._thumbnailBlob(this._edited(result.rgba, edit), result.width, result.height, 480);
-      if (!blob) throw new Error('The client preview could not be encoded.');
       if (result.pendingDecision && this._effectiveDecision(result.decisionArea) !== 'client') {
         const server = await result.serverResult;
-        return this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height, 480);
+        const serverBlob = await this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height, 480);
+        if (!serverBlob) throw new Error('The client preview could not be encoded.');
+        return serverBlob;
       }
+      const blob = await this._thumbnailBlob(this._edited(result.rgba, edit), result.width, result.height, 480);
+      if (!blob) throw new Error('The client preview could not be encoded.');
       return blob;
     }
 
@@ -377,6 +390,7 @@
           quality,
           applyGeometry: false,
           area: 'editor',
+          unclippedHighlight: Boolean(edit.highlight_recovery),
           onPreview: !full && typeof options.onPreview === 'function' && this.decisionFor('editor', Boolean(edit.cms)) === 'client'
             ? options.onPreview
             : null,
@@ -415,9 +429,12 @@
     }
 
     clearSources(reason = 'client pixel cache cleared') {
+      this._sourceGeneration += 1;
       if (this._pool) this._pool.close(reason);
       this._pool = null;
+      this._fullSource = null;
       this._sourceCache.clear();
+      this._sourceTimings.clear();
       this._contextCache.clear();
       this._loadedAssets.clear();
       this._loadedCml4Assets.clear();
@@ -534,7 +551,28 @@
       }
       let pendingDecision = this._effectiveDecision(decisionArea) === null;
       while (pendingDecision && this._checking[decisionArea]) {
-        await new Promise(resolve => this._areaWaiters[decisionArea].push(resolve));
+        await new Promise((resolve, reject) => {
+          const signal = options.signal;
+          if (signal?.aborted) {
+            reject(abortError());
+            return;
+          }
+          const waiters = this._areaWaiters[decisionArea];
+          let onAbort = null;
+          const finish = value => {
+            if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+            resolve(value);
+          };
+          if (signal) {
+            onAbort = () => {
+              const index = waiters.indexOf(finish);
+              if (index >= 0) waiters.splice(index, 1);
+              reject(abortError());
+            };
+            signal.addEventListener('abort', onAbort, {once: true});
+          }
+          waiters.push(finish);
+        });
         if (options.signal?.aborted) throw abortError();
         if (this._effectiveDecision(decisionArea) === 'server') {
           throw new Error(`The browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} render does not match the server, so the server renders this image.`);
@@ -550,7 +588,24 @@
         : null;
       let prepared;
       try {
-        prepared = await this._prepareFrame(item, options, edit);
+        const preparePromise = this._prepareFrame(item, options, edit);
+        const signal = options.signal;
+        if (signal) {
+          prepared = await new Promise((resolve, reject) => {
+            if (signal.aborted) {
+              reject(abortError());
+              return;
+            }
+            const onAbort = () => reject(abortError());
+            signal.addEventListener('abort', onAbort, {once: true});
+            preparePromise.then(
+              value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+              error => { signal.removeEventListener('abort', onAbort); reject(error); },
+            );
+          });
+        } else {
+          prepared = await preparePromise;
+        }
       } catch (error) {
         if (pendingDecision) this._checkEnded(decisionArea);
         throw error;
@@ -559,7 +614,7 @@
       if (pendingDecision) {
         return this._measureBuilder(item, edit, prepared, options.signal, serverResult, decisionArea, serverModel);
       }
-      if (serverModel) return this._runServerModel(item, edit, prepared.sourceKey, options.signal);
+      if (serverModel) return this._runServerModel(item, edit, prepared.sourceKey, options.signal, null, null, false, Boolean(options.unclippedHighlight));
       if (this._effectiveDecision(decisionArea) === 'client') {
         return this._runLocal(item.id, prepared.sourceKey, edit, options.signal, false, options.onPreview || null);
       }
@@ -716,7 +771,7 @@
       }, {affinity: this._affinity(captureKey), signal, onProgress: progressive ? onPreview : null});
     }
 
-    async _runServerModel(item, edit, sourceKey, signal, suppliedResponse = null, suppliedBuffer = null, returnTables = false) {
+    async _runServerModel(item, edit, sourceKey, signal, suppliedResponse = null, suppliedBuffer = null, returnTables = false, unclippedHighlight = false) {
       const response = suppliedResponse || await this._request(
         '/api/library/precal-model.bin',
         this._serializeModel({id: item.id, edit}),
@@ -741,6 +796,7 @@
         rolloff: rolloff.length ? rolloff : null,
         lightKey,
         headroom: Number(response.headers.get('X-Nkcolor-Highlight-Headroom')) || 1,
+        unclippedHighlight,
         ...curvesAndBounds(edit, response),
         matrix: edit.matrix,
         cms: Boolean(edit.cms),
@@ -755,10 +811,14 @@
 
     async _prepareFrame(item, options, edit) {
       const geometry = this._cleanGeometry(options.geometry || identityGeometry());
-      const sourceKey = `${item.id}:${options.quality}:${options.applyGeometry ? JSON.stringify(geometry) : 'raw'}`;
+      // A rescan writes the same file and keeps the frame's ID: the pixels'
+      // hash keys the cached pixels too (user, 2026-12-02: "every scan is
+      // showing me the same image")
+      const pixels = String(item.scan_hash || '');
+      const sourceKey = `${item.id}:${pixels}:${options.quality}:${options.applyGeometry ? JSON.stringify(geometry) : 'raw'}`;
       const affinity = this._affinity(item.id);
       const [context] = await Promise.all([
-        this._context(item.id, affinity),
+        this._context(item.id, affinity, pixels),
         this._source(item.id, sourceKey, geometry, options.quality, options.applyGeometry, affinity),
       ]);
       await this._assets(item.id, context.profile, affinity);
@@ -768,9 +828,11 @@
       return {sourceKey, context};
     }
 
-    _context(captureKey, affinity) {
-      const cached = this._contextCache.get(captureKey);
+    _context(captureKey, affinity, pixels = '') {
+      const cacheKey = `${captureKey}:${pixels}`;
+      const cached = this._contextCache.get(cacheKey);
       if (cached) return cached;
+      const generation = this._sourceGeneration;
       const loading = (async () => {
         const response = await this._request(
           '/api/library/precal-context.bin',
@@ -778,6 +840,9 @@
         );
         const shape = parseNumbers(response, 'X-Nkcolor-Shape');
         const contextBuffer = await response.arrayBuffer();
+        if (this._disposed || generation !== this._sourceGeneration) {
+          throw new Error('The client frame is not loaded.');
+        }
         if (shape.length !== 3 || shape[2] !== 3) throw new Error('The client Nikon meter has an invalid shape.');
         const context = {
           profile: response.headers.get('X-Nkcolor-Profile') || '',
@@ -799,16 +864,19 @@
           {action: 'load-context', captureKey, context, contextBuffer},
           {affinity, transfer: [contextBuffer]},
         );
-        this._contextCacheBytes += bytes;
+        if (generation === this._sourceGeneration) this._contextCacheBytes += bytes;
         return context;
       })();
-      this._contextCache.set(captureKey, loading);
-      loading.catch(() => this._contextCache.delete(captureKey));
+      this._contextCache.set(cacheKey, loading);
+      loading.catch(() => {
+        if (this._contextCache.get(cacheKey) === loading) this._contextCache.delete(cacheKey);
+      });
       return loading;
     }
 
     // One frame's film process tables, loaded once into the frame's worker.
     _light(captureKey, lightKey, affinity) {
+      const generation = this._sourceGeneration;
       const slot = this._workerPool().affinityIndex?.(affinity) ?? 0;
       const loadedKey = `${lightKey}:${slot}`;
       if (this._loadedLight.has(loadedKey)) return Promise.resolve(true);
@@ -828,17 +896,21 @@
         loading.catch(() => this._lightCache.delete(lightKey));
       }
       return loading.then(async buffer => {
+        if (this._disposed || generation !== this._sourceGeneration) {
+          throw new Error('The client frame is not loaded.');
+        }
         if (this._loadedLight.has(loadedKey)) return true;
         await this._workerPool().run(
           {action: 'load-light', captureKey, lightKey, tablesBuffer: buffer.slice(0)},
           {affinity},
         );
-        this._loadedLight.add(loadedKey);
+        if (generation === this._sourceGeneration) this._loadedLight.add(loadedKey);
         return true;
       });
     }
 
     _assets(captureKey, profile, affinity) {
+      const generation = this._sourceGeneration;
       const slot = this._workerPool().affinityIndex?.(affinity) ?? 0;
       const loadedKey = `${profile}:${slot}`;
       if (this._loadedAssets.has(loadedKey)) return Promise.resolve(true);
@@ -861,6 +933,9 @@
         loading.catch(() => this._assetCache.delete(profile));
       }
       return loading.then(async assets => {
+        if (this._disposed || generation !== this._sourceGeneration) {
+          throw new Error('The client frame is not loaded.');
+        }
         if (this._loadedAssets.has(loadedKey)) return true;
         await this._workerPool().run({
           action: 'load-assets',
@@ -868,12 +943,13 @@
           lengths: assets.lengths,
           assetsBuffer: assets.buffer,
         }, {affinity});
-        this._loadedAssets.add(loadedKey);
+        if (generation === this._sourceGeneration) this._loadedAssets.add(loadedKey);
         return true;
       });
     }
 
     _cml4Assets(captureKey, profile, nativeBits, affinity) {
+      const generation = this._sourceGeneration;
       const slot = this._workerPool().affinityIndex?.(affinity) ?? 0;
       const loadedKey = `${profile}:${slot}`;
       if (this._loadedCml4Assets.has(loadedKey)) return Promise.resolve(true);
@@ -901,6 +977,9 @@
         loading.catch(() => this._cml4AssetCache.delete(profile));
       }
       return loading.then(async assets => {
+        if (this._disposed || generation !== this._sourceGeneration) {
+          throw new Error('The client frame is not loaded.');
+        }
         if (this._loadedCml4Assets.has(loadedKey)) return true;
         const result = await this._workerPool().run({
           action: 'load-cml4-assets',
@@ -910,7 +989,7 @@
           assetsBuffer: assets.buffer,
           wasmBuffer: assets.wasmBuffer,
         }, {affinity});
-        this._loadedCml4Assets.add(loadedKey);
+        if (generation === this._sourceGeneration) this._loadedCml4Assets.add(loadedKey);
         if (result?.implementation) {
           this._environment = {
             ...this._environment,
@@ -929,6 +1008,7 @@
     _source(captureKey, sourceKey, geometry, quality, applyGeometry, affinity) {
       const cached = this._sourceCache.get(sourceKey);
       if (cached) return cached;
+      const generation = this._sourceGeneration;
       // A whole scan is hundreds of megabytes: the workers keep one.
       if (quality === 'full') {
         const previous = this._fullSource;
@@ -954,6 +1034,9 @@
         );
         const shape = parseNumbers(response, 'X-Nkcolor-Shape');
         const sourceBuffer = await response.arrayBuffer();
+        if (this._disposed || generation !== this._sourceGeneration) {
+          throw new Error('The client frame is not loaded.');
+        }
         if (shape.length !== 3 || shape[2] !== 3) throw new Error('The client preview source has an invalid shape.');
         const bytes = sourceBuffer.byteLength;
         const totalMs = now() - started;
@@ -977,11 +1060,13 @@
           sourceBuffer,
           ...source,
         }, {affinity, transfer: [sourceBuffer]});
-        this._sourceCacheBytes += bytes;
+        if (generation === this._sourceGeneration) this._sourceCacheBytes += bytes;
         return source;
       })();
       this._sourceCache.set(sourceKey, loading);
-      loading.catch(() => this._sourceCache.delete(sourceKey));
+      loading.catch(() => {
+        if (this._sourceCache.get(sourceKey) === loading) this._sourceCache.delete(sourceKey);
+      });
       return loading;
     }
 

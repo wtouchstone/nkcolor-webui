@@ -277,18 +277,160 @@ pub fn light_codes(pixels: &[u16], tables: &[u16], out: &mut [u16]) {
     }
 }
 
-/// Highlight recovery (`custom_recovery.recover`): each code through the
-/// extended float64 tables, divided by the white point,
-/// `rint(clip(value / headroom, 0, 65535))`. The server's Rust is
-/// `nkcolor_highlight_render_rgb16`.
-pub fn highlight_codes(codes: &[u16], tables: &[f64], entries: usize, headroom: f64, out: &mut [u16]) {
-    for (pixel, target) in codes.chunks_exact(3).zip(out.chunks_exact_mut(3)) {
+pub(crate) const HIGHLIGHT_KNEE_MIN: f64 = 0.80;
+pub(crate) const HIGHLIGHT_KNEE_ALPHA: f64 = 1.5;
+pub(crate) const MAX_HIGHLIGHT_HEADROOM: f64 = 16.0;
+const OUTPUT_LUT_LEN: usize = 65_536;
+const OUTPUT_LUT_SLOPE_STEP: usize = 256;
+
+#[inline]
+fn output_lut_top_slope(output_lut: &[u16]) -> f64 {
+    let top = output_lut[OUTPUT_LUT_LEN - 1] as f64;
+    let prev = output_lut[OUTPUT_LUT_LEN - 1 - OUTPUT_LUT_SLOPE_STEP] as f64;
+    let slope = (top - prev) / (OUTPUT_LUT_SLOPE_STEP as f64);
+    if slope > 0.0 { slope } else { 0.0 }
+}
+
+#[inline]
+pub(crate) fn adaptive_knee(peak: f64) -> f64 {
+    if peak <= 1.0 {
+        return 1.0;
+    }
+    let span = 1.0 - HIGHLIGHT_KNEE_MIN;
+    HIGHLIGHT_KNEE_MIN + span / (1.0 + (HIGHLIGHT_KNEE_ALPHA / span) * (peak - 1.0))
+}
+
+#[inline]
+pub(crate) fn ratio_c1_shoulder(value: f64, knee: f64, peak: f64) -> f64 {
+    if value <= knee {
+        return if value > 0.0 { value } else { 0.0 };
+    }
+    if value >= peak || peak <= 1.0 || knee >= 1.0 {
+        return 1.0;
+    }
+    let span_in = peak - knee;
+    let span_out = 1.0 - knee;
+    let r = span_in / span_out;
+    let u = (value - knee) / span_in;
+    knee + span_out * (1.0 - (1.0 - u).powf(r))
+}
+
+/// Unclipped highlight recovery (`nkcolor_highlight_unclipped_rgb16`): outputs
+/// chroma-preserving in-gamut RGB16 plus per-pixel display-space scale (`>= 1.0`).
+pub fn highlight_unclipped_codes(
+    codes: &[u16],
+    rendered: &[u16],
+    tables: &[f64],
+    entries: usize,
+    output_lut: &[u16],
+    out: &mut [u16],
+    scale_out: &mut [f32],
+) {
+    let s_top = output_lut_top_slope(output_lut);
+    let last = entries - 1;
+    for ((pixel, target), scale_slot) in codes
+        .chunks_exact(3)
+        .zip(out.chunks_exact_mut(3))
+        .zip(scale_out.iter_mut())
+    {
+        let c0 = (pixel[0] as usize).min(last);
+        let c1 = (pixel[1] as usize).min(last);
+        let c2 = (pixel[2] as usize).min(last);
+        let u0 = tables[c0];
+        let u1 = tables[entries + c1];
+        let u2 = tables[2 * entries + c2];
+        let first = if u1 > u0 { u1 } else { u0 };
+        let m = if u2 > first { u2 } else { first };
+        if m <= 1.0 {
+            target[0] = rendered[c0];
+            target[1] = rendered[entries + c1];
+            target[2] = rendered[2 * entries + c2];
+            *scale_slot = 1.0;
+            continue;
+        }
+        let inv_m = 1.0 / m;
+        let channels = [u0, u1, u2];
         for c in 0..3 {
-            let code = (pixel[c] as usize).min(entries - 1);
-            let scaled = tables[c * entries + code] / headroom;
-            let low = if scaled > 0.0 { scaled } else { 0.0 };
-            let clipped = if low < FS16 { low } else { FS16 };
-            target[c] = clipped.round_ties_even() as u16;
+            let clamped = (channels[c] * inv_m).clamp(0.0, 1.0);
+            let index = (clamped * FS16).round_ties_even() as usize;
+            target[c] = output_lut[index.min(OUTPUT_LUT_LEN - 1)];
+        }
+        let m_cap = if m < MAX_HIGHLIGHT_HEADROOM { m } else { MAX_HIGHLIGHT_HEADROOM };
+        *scale_slot = (1.0 + (m_cap - 1.0) * s_top) as f32;
+    }
+}
+
+/// Standalone highlight recovery (`nkcolor_highlight_render_rgb16`): chroma-preserving
+/// `output_lut(u / m) * (1 + (m - 1) * s_top)` + conservative ratio-preserving
+/// peak-adaptive smooth C1 shoulder (`k_min = 0.80`).
+pub fn highlight_codes(
+    codes: &[u16],
+    rendered: &[u16],
+    tables: &[f64],
+    entries: usize,
+    headroom: f64,
+    output_lut: &[u16],
+    out: &mut [u16],
+) {
+    let s_top = output_lut_top_slope(output_lut);
+    let h_cap = if headroom < MAX_HIGHLIGHT_HEADROOM { headroom } else { MAX_HIGHLIGHT_HEADROOM };
+    let disp_peak = if h_cap > 1.0 && s_top > 0.0 {
+        1.0 + (h_cap - 1.0) * s_top
+    } else {
+        1.0
+    };
+    let knee = adaptive_knee(disp_peak);
+    let active = disp_peak > 1.0 + 1e-9 && knee < 1.0 - 1e-9;
+    let last = entries - 1;
+    for (pixel, target) in codes.chunks_exact(3).zip(out.chunks_exact_mut(3)) {
+        let c0 = (pixel[0] as usize).min(last);
+        let c1 = (pixel[1] as usize).min(last);
+        let c2 = (pixel[2] as usize).min(last);
+        if !active {
+            target[0] = rendered[c0];
+            target[1] = rendered[entries + c1];
+            target[2] = rendered[2 * entries + c2];
+            continue;
+        }
+        let u0 = tables[c0];
+        let u1 = tables[entries + c1];
+        let u2 = tables[2 * entries + c2];
+        let first = if u1 > u0 { u1 } else { u0 };
+        let m_lin = if u2 > first { u2 } else { first };
+        let (d0, d1, d2) = if m_lin <= 1.0 {
+            let r0 = rendered[c0];
+            let r1 = rendered[entries + c1];
+            let r2 = rendered[2 * entries + c2];
+            let max_r = r0.max(r1).max(r2);
+            if (max_r as f64) / FS16 <= knee {
+                target[0] = r0;
+                target[1] = r1;
+                target[2] = r2;
+                continue;
+            }
+            (r0 as f64 / FS16, r1 as f64 / FS16, r2 as f64 / FS16)
+        } else {
+            let inv_m = 1.0 / m_lin;
+            let m_cap = if m_lin < MAX_HIGHLIGHT_HEADROOM { m_lin } else { MAX_HIGHLIGHT_HEADROOM };
+            let scale = 1.0 + (m_cap - 1.0) * s_top;
+            let mut d = [0.0_f64; 3];
+            let channels = [u0, u1, u2];
+            for c in 0..3 {
+                let clamped = (channels[c] * inv_m).clamp(0.0, 1.0);
+                let index = (clamped * FS16).round_ties_even() as usize;
+                d[c] = (output_lut[index.min(OUTPUT_LUT_LEN - 1)] as f64 / FS16) * scale;
+            }
+            (d[0], d[1], d[2])
+        };
+        let m_disp = d0.max(d1).max(d2);
+        let factor = if m_disp > knee {
+            ratio_c1_shoulder(m_disp, knee, disp_peak) / m_disp
+        } else {
+            1.0
+        };
+        let vals = [d0 * factor, d1 * factor, d2 * factor];
+        for c in 0..3 {
+            target[c] = (vals[c].clamp(0.0, 1.0) * FS16).round_ties_even() as u16;
         }
     }
 }
@@ -427,7 +569,7 @@ pub fn rendered_tables(params: &[f64], fixed: &[u16], gamma: &[u16], out: &mut [
     let control_x = reader.take(96);
     let control_y = reader.take(96);
     let native_max = ((1u32 << native_bits) - 1) as f64;
-    let table_length = (1usize << native_bits) as usize;
+    let table_length = 1usize << native_bits;
     let shift = 16 - native_bits;
     let step = js::fround(FS16 / native_max);
     for channel in 0..3 {

@@ -88,6 +88,74 @@ def _settled_revision(state, before: str) -> str:
     return before if after == before else "changing"
 
 
+def _active_snapshot(state):
+    """Snapshot ``(capture_id, context)`` atomically so worker lambdas never
+    read a different capture after a concurrent frame switch."""
+    snapshot = getattr(state, "active_context_snapshot", None)
+    if callable(snapshot):
+        capture_id, context = snapshot()
+        if context is not None:
+            return capture_id, context
+        return capture_id, {}
+    lock = getattr(state, "capture_lock", None)
+    if lock is not None:
+        with lock:
+            return state.active_capture_id, {
+                "editor": getattr(state, "editor", None),
+                "autocrop": getattr(state, "autocrop", None),
+                "render_cache": getattr(state, "render_cache", None),
+                "editor_preview_cache": getattr(state, "editor_preview_cache", None),
+                "full_base_cache": getattr(state, "full_base_cache", None),
+                "crop_preview_cache": getattr(state, "crop_preview_cache", None),
+                "raw_preview_cache": getattr(state, "raw_preview_cache", None),
+            }
+    return getattr(state, "active_capture_id", None), {
+        "editor": getattr(state, "editor", None),
+        "autocrop": getattr(state, "autocrop", None),
+        "render_cache": getattr(state, "render_cache", None),
+        "editor_preview_cache": getattr(state, "editor_preview_cache", None),
+        "full_base_cache": getattr(state, "full_base_cache", None),
+        "crop_preview_cache": getattr(state, "crop_preview_cache", None),
+        "raw_preview_cache": getattr(state, "raw_preview_cache", None),
+    }
+
+
+def _capture_snapshot(state, capture_id: Optional[str] = None):
+    """Resolve ``(capture_id, context)`` for an explicit capture when given,
+    keeping independent browser tabs from reading each other's active image.
+    Falls back to the active capture when ``capture_id`` is omitted."""
+    target = str(capture_id).strip() if capture_id is not None else ""
+    if target:
+        resolver = getattr(state, "resolve_capture_context", None)
+        if callable(resolver):
+            resolved_id, context = resolver(target)
+            if context is not None:
+                return resolved_id, context
+            return resolved_id, {}
+    return _active_snapshot(state)
+
+
+def _query_capture_id(query: dict) -> Optional[str]:
+    raw = query.get("id")
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    text_value = str(raw or "").strip()
+    return text_value or None
+
+
+def _pop_capture_id(data: dict) -> Optional[str]:
+    raw = data.pop("capture_id", None)
+    if raw is None:
+        return None
+    text_value = str(raw).strip()
+    return text_value or None
+
+
+def _render_revision(state) -> str:
+    fn = getattr(state, "client_render_revision", None)
+    return str(fn()) if callable(fn) else ""
+
+
 def _compute_timing(milliseconds: float) -> str:
     return f"compute;dur={milliseconds:.1f}"
 
@@ -101,15 +169,26 @@ def get(request: HttpRequest, state) -> RouteResult:
         return None
     if request.path == "/api/histograms":
         EmptyRequest.from_mapping(request.query)
-        if state.editor is None:
+        requested_id = _query_capture_id(request.query)
+        capture_id, context = _capture_snapshot(state, requested_id)
+        if context.get("editor") is None:
             return HttpResponse.error(RuntimeError("no capture is open"), status=404)
-        capture_id = state.active_capture_id
+        revision = _render_revision(state)
+        def _run_histograms(_context):
+            if requested_id:
+                try:
+                    return state.current_histograms(
+                        wait_for_project=False, capture_id=requested_id
+                    )
+                except TypeError:
+                    pass
+            return state.current_histograms(wait_for_project=False)
         response = state.work_queue.run(
             "Measure current histogram",
             WorkPriority.IMMEDIATE,
-            lambda _context: state.current_histograms(wait_for_project=False),
+            _run_histograms,
             category="image",
-            key=f"histogram:{capture_id}",
+            key=f"histogram:{capture_id}:{revision}",
         )
         model = (
             HistogramPendingResponse.from_mapping(response)
@@ -120,12 +199,20 @@ def get(request: HttpRequest, state) -> RouteResult:
 
     if request.path == "/api/analysis-image.jpg":
         AnalysisImageQuery.from_mapping(request.query)
-        if not isinstance(state.editor, NikonEditSession):
+        requested_id = _query_capture_id(request.query)
+        _capture_id, context = _capture_snapshot(state, requested_id)
+        if not isinstance(context.get("editor"), NikonEditSession):
             return HttpResponse.error(
                 RuntimeError("the open image has no Nikon analysis capture"),
                 status=404,
             )
-        image, metadata = state.current_analysis_image()
+        if requested_id:
+            try:
+                image, metadata = state.current_analysis_image(capture_id=requested_id)
+            except TypeError:
+                image, metadata = state.current_analysis_image()
+        else:
+            image, metadata = state.current_analysis_image()
         return HttpResponse.bytes(
             image,
             "image/jpeg",
@@ -173,48 +260,56 @@ def post(
         return None
     # With pre-calibration off, no request carries its settings into a render
     data = state.render_payload(dict(request.json))
-    if request.path in ("/api/render", "/api/crop-source.jpg", "/api/edit-base.jpg") and (
-        "fringe_correction" in data or "_fringe" in data
-    ):
-        # The open image renders with its colour fringe measurement when the
-        # correction is on; a missing measurement starts in the background.
-        # Only the server sets the measurement token.
-        data = state.resolve_fringe(data, state.active_capture_id)
+    active_capture_id = None
+    active_context = None
+    if request.path in ("/api/render", "/api/crop-source.jpg", "/api/edit-base.jpg"):
+        requested_capture_id = _pop_capture_id(data)
+        active_capture_id, active_context = _capture_snapshot(state, requested_capture_id)
+        if "fringe_correction" in data or "_fringe" in data:
+            # The open image renders with its colour fringe measurement when the
+            # correction is on; a missing measurement starts in the background.
+            # Only the server sets the measurement token.
+            data = state.resolve_fringe(data, active_capture_id)
     if request.path == "/api/render":
         RenderRequest.from_mapping(data)
-        if state.render_cache is None:
+        render_cache = None if active_context is None else active_context.get("render_cache")
+        if render_cache is None:
             raise RuntimeError("no capture is open")
         work_key = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        revision = _render_revision(state)
         png, metadata = state.work_queue.run(
             "Render current image",
             WorkPriority.IMMEDIATE,
-            lambda _context: state.render_cache.get(data),
+            lambda _context, cache=render_cache: cache.get(data),
             category="image",
-            key=f"render:{state.active_capture_id}:{work_key}",
+            key=f"render:{active_capture_id}:{revision}:{work_key}",
         )
+        render_headers = {
+            "X-Nkcolor-Render-Ms": f"{metadata['render_ms']:.1f}",
+            "X-Nkcolor-Quality": metadata["quality"],
+            "X-Nkcolor-Exposures": ",".join(map(str, metadata["final_exposures"])),
+            "X-Nkcolor-Crop": json.dumps(
+                {
+                    key: metadata[key]
+                    for key in (
+                        "detected_crop",
+                        "detected_polygon",
+                        "real_crop",
+                        "safe_crop",
+                        "movement_crop",
+                        "buffered_crop",
+                        "debug_crop",
+                    )
+                },
+                separators=(",", ":"),
+            ),
+        }
+        if active_capture_id is not None:
+            render_headers["X-Nkcolor-Capture-Id"] = str(active_capture_id)
         return HttpResponse.bytes(
             png,
             "image/png",
-            headers={
-                "X-Nkcolor-Render-Ms": f"{metadata['render_ms']:.1f}",
-                "X-Nkcolor-Quality": metadata["quality"],
-                "X-Nkcolor-Exposures": ",".join(map(str, metadata["final_exposures"])),
-                "X-Nkcolor-Crop": json.dumps(
-                    {
-                        key: metadata[key]
-                        for key in (
-                            "detected_crop",
-                            "detected_polygon",
-                            "real_crop",
-                            "safe_crop",
-                            "movement_crop",
-                            "buffered_crop",
-                            "debug_crop",
-                        )
-                    },
-                    separators=(",", ":"),
-                ),
-            },
+            headers=render_headers,
         )
 
     if request.path == "/api/precalibration/roll-analysis/collect":
@@ -279,9 +374,9 @@ def post(
 
     if request.path == "/api/raw-negative.jpg":
         EmptyJsonRequest.from_mapping(data)
-        with state.capture_lock:
-            capture_id = state.active_capture_id
-            raw_cache = state.raw_preview_cache
+        requested_capture_id = _pop_capture_id(data)
+        capture_id, context = _capture_snapshot(state, requested_capture_id)
+        raw_cache = context.get("raw_preview_cache")
         if capture_id is None or raw_cache is None:
             raise RuntimeError("no capture is open")
         # In the request's own thread: it is 0.4 s of work on a 60 MP scan,
@@ -300,11 +395,14 @@ def post(
 
     if request.path in ("/api/crop-source.jpg", "/api/edit-base.jpg"):
         RenderRequest.from_mapping(data)
-        if state.editor_preview_cache is None:
+        capture_id = active_capture_id
+        preview_cache = None if active_context is None else active_context.get("editor_preview_cache")
+        crop_cache = None if active_context is None else active_context.get("crop_preview_cache")
+        full_base_cache = None if active_context is None else active_context.get("full_base_cache")
+        if preview_cache is None:
             raise RuntimeError("no capture is open")
         full = str(data.get("preview_resolution", "fast")) == "full"
         operation_id = str(data.get("operation_id", ""))[:80]
-        capture_id = state.active_capture_id
         started = time.perf_counter()
         log_status(
             LOGGER, "NKCOLOR_IMAGE_PREVIEW", "request",
@@ -313,37 +411,37 @@ def post(
         )
         try:
             if request.path == "/api/crop-source.jpg":
-                if full and state.crop_preview_cache is None:
+                if full and crop_cache is None:
                     raise RuntimeError("no capture is open")
                 if full:
                     jpeg, metadata = state.work_queue.run(
                         "Render current full preview",
                         WorkPriority.IMMEDIATE,
-                        lambda _context: state.crop_preview_cache.get(data),
+                        lambda _context, cache=crop_cache: cache.get(data),
                         category="image",
                     )
                 else:
                     jpeg, metadata = state.work_queue.run(
                         "Render current editor preview",
                         WorkPriority.IMMEDIATE,
-                        lambda _context: state.editor_preview_cache.get(data, apply_output=True),
+                        lambda _context, cache=preview_cache: cache.get(data, apply_output=True),
                         category="image",
                     )
             else:
-                if full and state.full_base_cache is None:
+                if full and full_base_cache is None:
                     raise RuntimeError("no capture is open")
                 if full:
                     _image, jpeg, metadata = state.work_queue.run(
                         "Build current full image",
                         WorkPriority.IMMEDIATE,
-                        lambda _context: state.full_base_cache.get(data),
+                        lambda _context, cache=full_base_cache: cache.get(data),
                         category="image",
                     )
                 else:
                     jpeg, metadata = state.work_queue.run(
                         "Build current editor image",
                         WorkPriority.IMMEDIATE,
-                        lambda _context: state.editor_preview_cache.get(data, apply_output=False),
+                        lambda _context, cache=preview_cache: cache.get(data, apply_output=False),
                         category="image",
                     )
         except Exception as error:
@@ -361,15 +459,18 @@ def post(
             route=request.path, bytes=len(jpeg), quality=metadata.get("quality"),
             elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
         )
+        headers = {
+            "X-Nkcolor-Render-Ms": f"{metadata['render_ms']:.1f}",
+            "X-Nkcolor-Quality": metadata["quality"],
+            "X-Nkcolor-Shape": ",".join(map(str, metadata["shape"])),
+            "Server-Timing": timing_header(metadata),
+        }
+        if capture_id is not None:
+            headers["X-Nkcolor-Capture-Id"] = str(capture_id)
         return HttpResponse.bytes(
             jpeg,
             "image/jpeg",
-            headers={
-                "X-Nkcolor-Render-Ms": f"{metadata['render_ms']:.1f}",
-                "X-Nkcolor-Quality": metadata["quality"],
-                "X-Nkcolor-Shape": ",".join(map(str, metadata["shape"])),
-                "Server-Timing": timing_header(metadata),
-            },
+            headers=headers,
         )
 
     if request.path == "/api/library/precal-source.bin":
@@ -494,14 +595,32 @@ def post(
         model = ClientPrecalModelRequest.from_mapping(data)
         capture_id = model.id
         payload = model.edit.to_mapping()
-        model_key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        key_payload = {
+            k: payload[k]
+            for k in (
+                "curves",
+                "matrix",
+                "density_bounds",
+                "analysis_rect",
+                "cms",
+                "highlight_recovery",
+                "shadow_rolloff",
+                "inversion_balance",
+                "ls5000_black",
+                "infrared_dust",
+            )
+            if k in payload
+        }
+        if payload.get("highlight_recovery") and isinstance(payload.get("geometry"), dict):
+            key_payload["geometry"] = {**payload["geometry"], "debug_crop": False}
+        model_key = hashlib.sha256(json.dumps(key_payload, sort_keys=True).encode()).hexdigest()
         revision = state.client_render_revision()
         body, metadata = state.work_queue.run(
             f"Build client preview {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL,
             lambda _context: state.client_precalibration_model(capture_id, payload),
             category="thumbnail",
-            key=f"client-precal-model:{capture_id}:{model_key}",
+            key=f"client-precal-model:{capture_id}:{revision}:{model_key}",
             group="background",
         )
         return HttpResponse.bytes(
@@ -534,14 +653,18 @@ def post(
         )
 
     if request.path == "/api/geometry":
+        requested_capture_id = _pop_capture_id(data)
         payload = GeometryState.from_mapping(data).to_mapping()
-        if state.editor is None or state.autocrop is None:
+        _capture_id, context = _capture_snapshot(state, requested_capture_id)
+        editor = context.get("editor")
+        autocrop = context.get("autocrop")
+        if editor is None or autocrop is None:
             raise RuntimeError("no capture is open")
         value = GeometryResult.from_mapping(
             geometry_handler(
                 payload,
-                state.autocrop.bounds,
-                state.editor.full_source_shape,
+                autocrop.bounds,
+                editor.full_source_shape,
             )
         ).to_mapping()
         return HttpResponse.json_response(value)
@@ -566,13 +689,16 @@ def post(
         return HttpResponse.json_response(value)
 
     if request.path == "/api/builder":
-        if state.editor is None:
+        requested_capture_id = _pop_capture_id(data)
+        _capture_id, context = _capture_snapshot(state, requested_capture_id)
+        editor = context.get("editor")
+        if editor is None:
             raise RuntimeError("no capture is open")
         model = BuilderViewRequest.from_mapping(data)
         response = state.work_queue.run(
             "Build current Nikon tables",
             WorkPriority.INTERACTIVE,
-            lambda _context: state.editor.builder_view(
+            lambda _context, target=editor: target.builder_view(
                 model.edit.settings, model.channel
             ),
             category="image",

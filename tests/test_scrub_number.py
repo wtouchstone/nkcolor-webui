@@ -295,3 +295,34 @@ def test_destroy_cancels_active_work_and_removes_the_element_listener(browser):
         "active": False,
         "destroyed": True,
     }
+
+
+def test_a_refused_pointer_lock_is_not_an_unhandled_rejection(browser):
+    """Crop fuzzing, 2026-12-06: Chrome answers `requestPointerLock` with a
+    promise and can refuse the lock. The refusal was not caught."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ScrubNumber} = globalThis.NkcolorScrubNumber;
+          const input = document.createElement('input');
+          input.type = 'text'; input.value = '1';
+          document.body.append(input);
+          const unhandled = [];
+          const listener = event => { unhandled.push(String(event.reason)); event.preventDefault(); };
+          addEventListener('unhandledrejection', listener);
+          input.requestPointerLock = () => Promise.reject(new Error('lock refused'));
+          input.setPointerCapture = () => {}; input.hasPointerCapture = () => false;
+          const set = [];
+          const scrub = new ScrubNumber(input, {get: () => 1, valueAt: (start, dx) => start + dx, set: value => set.push(value)});
+          input.dispatchEvent(new PointerEvent('pointerdown', {button: 0, pointerId: 3, clientX: 100, bubbles: true, cancelable: true}));
+          document.dispatchEvent(new PointerEvent('pointermove', {pointerId: 3, clientX: 110, bubbles: true, cancelable: true}));
+          document.dispatchEvent(new PointerEvent('pointerup', {pointerId: 3, bubbles: true, cancelable: true}));
+          await new Promise(resolve => setTimeout(resolve, 50));
+          removeEventListener('unhandledrejection', listener);
+          scrub.destroy(); input.remove();
+          return {unhandled, set};
+        })()
+        """
+    )
+
+    assert result == {"unhandled": [], "set": [11]}

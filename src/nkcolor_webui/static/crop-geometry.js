@@ -138,6 +138,10 @@
     }
     rotationSafe = intersection(clampBounds(rotationSafe), [0, 0, 1, 1]);
     movement = intersection(clampBounds(movement), [0, 0, 1, 1]);
+    // Every crop lies inside the area a manual crop may use. The auto crop
+    // reached a few pixels past it on a turned frame, and the first drag of
+    // that crop cut them off (crop fuzzing, 2026-12-06).
+    rotationSafe = intersection(rotationSafe, movement);
     const manual = clampBounds(data.crop);
     const selected = autoEnabled
       ? expandedRotationGeometry(autoBase, angle, orientedShape).safe

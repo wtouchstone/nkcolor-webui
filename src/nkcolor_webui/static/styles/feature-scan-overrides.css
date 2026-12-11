@@ -13,3 +13,6 @@
 /* The header status stays one line: a long task name ends in an ellipsis; the open list wraps it (user report, 2026-11-13). */
 #scannerActivityText,#workActivityText{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .scanner-task>span:first-child{min-width:0;overflow-wrap:anywhere}
+/* A task row: the name takes its own width up to half the row; the status takes the rest, wraps at its spaces and lines up right (user report, 2026-12-05: the frame names collapsed to nothing beside long step times). */
+.scanner-task{grid-template-columns:fit-content(50%) minmax(0,1fr)}
+.scanner-task>span:last-child{min-width:0;text-align:right;overflow-wrap:break-word}

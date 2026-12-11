@@ -13,6 +13,13 @@ from .dependencies import (
     SourceKey,
     after_cms,
 )
+from .geometry import (
+    apply_geometry,
+    displayed_point_to_raw,
+    geometry_metadata,
+    recovery_raw_bounds,
+    rotate_bilinear_python,
+)
 from .stage_cache import StageCache
 
 
@@ -29,4 +36,9 @@ __all__ = (
     "SourceKey",
     "StageCache",
     "after_cms",
+    "apply_geometry",
+    "displayed_point_to_raw",
+    "geometry_metadata",
+    "recovery_raw_bounds",
+    "rotate_bilinear_python",
 )

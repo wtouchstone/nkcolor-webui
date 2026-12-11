@@ -512,11 +512,14 @@
         baseImage: () => this.baseImage,
         baseKey: () => this.baseKey ?? externalBaseKey?.(),
         output: requireFunction(services.output, 'output'),
+        highlightRecovery: optionalFunction(services.highlightRecovery, 'highlightRecovery', () => false),
         geometry: requireFunction(services.geometry, 'geometry'),
         cropGeometry: requireFunction(services.cropGeometry, 'cropGeometry'),
         outputSize: requireFunction(services.outputSize, 'outputSize'),
         createCanvas: requireFunction(services.createCanvas, 'createCanvas'),
         activeId: requireFunction(services.activeId, 'activeId'),
+        // The open frame's scan pixels, for the base key (2026-12-02)
+        pixelsKey: optionalFunction(services.pixelsKey, 'pixelsKey', () => null),
         densityBounds: requireFunction(services.densityBounds, 'densityBounds'),
         requestProbe: requireFunction(services.requestProbe, 'requestProbe'),
         setHistograms: optionalFunction(services.setHistograms, 'setHistograms'),
@@ -555,6 +558,7 @@
       this._exactTimer = null;
       this.histogramLimit = Math.max(1, Number(options.histogramLimit) || 512);
       this.basePixels = null;
+      this.baseHighlightScale = null;
       this.liveImageData = null;
       this.cropBasePixels = null;
       this.cropBaseWidth = 0;
@@ -571,6 +575,7 @@
       this._baseUrl = null;
       this._baseGeneration = 0;
       this._basePending = null;
+      this._baseController = null;
       this._viewer = null;
       this._viewerMove = null;
       this._viewerLeave = null;
@@ -594,6 +599,9 @@
     // no output edit, so an output edit never fetches a new base.
     _baseRequestKey(payload, original) {
       return JSON.stringify({
+        // The open frame's scan pixels: a rescan keeps the frame's ID and
+        // changes this (2026-12-02)
+        pixels: this.services.pixelsKey(),
         curves: payload.curves,
         density_curves: payload.density_curves,
         matrix: payload.matrix,
@@ -602,6 +610,9 @@
         density_bounds: payload.density_bounds,
         cms: payload.cms,
         highlight_recovery: payload.highlight_recovery,
+        ...(payload.highlight_recovery ? {
+          geometry: payload.geometry ? {...payload.geometry, debug_crop: false} : null,
+        } : {}),
         enhancement: payload.enhancement ?? null,
         infrared_dust: payload.infrared_dust ?? null,
         inversion_balance: payload.inversion_balance ?? null,
@@ -634,19 +645,29 @@
       ) return true;
       if (this._basePending?.key === key) return this._basePending.promise;
 
+      const captureId = this.services.activeId();
       const generation = ++this._baseGeneration;
+      if (this._baseController) this._baseController.abort();
+      const controller = typeof root.AbortController === 'function' ? new root.AbortController() : null;
+      this._baseController = controller;
       const promise = (async () => {
         const started = this.services.now(), requestedAt = this.requestStamp();
         // A fast GPU image of the base may arrive first; the exact base
         // replaces it below.
         const onPreview = preview => {
           if (this.disposed || generation !== this._baseGeneration || !preview?.rgba) return;
-          if (this.acceptClientBase(preview, key, {requestedAt, exact: false})) this.renderLive();
+          if (this.acceptClientBase(preview, key, {requestedAt, exact: false, full: payload.preview_resolution === 'full'})) this.renderLive();
         };
-        const response = await this._requestBase(payload, {onPreview});
+        let response;
+        try {
+          response = await this._requestBase(payload, {onPreview, signal: controller?.signal});
+        } catch (error) {
+          if (this.disposed || generation !== this._baseGeneration || error?.name === 'AbortError') return false;
+          throw error;
+        }
         if (response?.clientPixels) {
           if (this.disposed || generation !== this._baseGeneration) return false;
-          if (!this.acceptClientBase(response.clientPixels, key, {requestedAt, exact: true})) return false;
+          if (!this.acceptClientBase(response.clientPixels, key, {requestedAt, exact: true, full: payload.preview_resolution === 'full'})) return false;
           this.services.recordTiming(
             'editor client base',
             this.services.now() - started,
@@ -654,8 +675,10 @@
           );
           return true;
         }
+        const responseCaptureId = response?.headers?.get?.('X-Nkcolor-Capture-Id');
+        if (responseCaptureId && captureId && responseCaptureId !== captureId) return false;
         const blob = await response.blob();
-        if (this.disposed || generation !== this._baseGeneration) return false;
+        if (this.disposed || generation !== this._baseGeneration || this.services.activeId() !== captureId) return false;
         const url = this._objectUrls.set('editor-base', blob);
         const image = this._createBaseImage
           ? this._createBaseImage()
@@ -687,6 +710,7 @@
         return await promise;
       } finally {
         if (this._basePending?.promise === promise) this._basePending = null;
+        if (this._baseController === controller) this._baseController = null;
       }
     }
 
@@ -694,6 +718,10 @@
       this._baseGeneration += 1;
       this._baseCacheKey = null;
       this._basePending = null;
+      if (this._baseController) {
+        this._baseController.abort();
+        this._baseController = null;
+      }
       return true;
     }
 
@@ -733,7 +761,7 @@
       // sometimes": a base from the server was cut to the live limit; a base
       // from the browser never was).
       const canvas=this.liveCanvas,limit=this._baseFull?Infinity:this.liveLimit,scale=Math.min(1,limit/Math.max(width,height));canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
-      const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
+      const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.baseHighlightScale=null;this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
     }
 
     // A strictly rising request time in milliseconds.
@@ -772,9 +800,14 @@
       this._baseImage = canvas;
       this._baseUrl = null;
       this._baseCacheKey = String(key);
+      if (render.full !== undefined) this._baseFull = Boolean(render.full);
       this.liveCanvas.width = width;
       this.liveCanvas.height = height;
       this.basePixels = pixels;
+      this.baseHighlightScale = result.highlightScale instanceof ArrayBuffer
+        && result.highlightScale.byteLength === width * height * 4
+        ? new Float32Array(result.highlightScale)
+        : null;
       this.liveImageData = this.liveCanvas.getContext('2d').createImageData(width, height);
       this.invalidateCrop();
       this.queueHistograms();
@@ -788,6 +821,14 @@
     // that arrive meanwhile wait, and only the latest one renders next.
     // (2026-11-03: dropping out-of-date GPU images held the view still for
     // the whole drag.)
+    _useHdrLive() {
+      return Boolean(
+        this.services.highlightRecovery()
+        && typeof this.math.editPixelsHdr === 'function'
+        && typeof this.math.hdrOutputLuts === 'function'
+      );
+    }
+
     renderLive() {
       this.livePending = false;
       if (this.disposed || !this.basePixels || !this.liveImageData) return false;
@@ -796,8 +837,12 @@
         return true;
       }
       const started = this.services.now(), output = this.services.output(), base = this.basePixels, imageData = this.liveImageData;
-      const luts = this.math.outputLuts(output), offsets = this.math.gradingOffsets(output);
       const stamp = this.requestStamp();
+      if (this._useHdrLive()) {
+        this._clearExactTimer();
+        return this._renderExact(started, stamp);
+      }
+      const luts = this.math.outputLuts(output), offsets = this.math.gradingOffsets(output);
       const pending = this.services.gpuRender(base, luts, offsets, output);
       if (!pending) {
         this._clearExactTimer();
@@ -833,8 +878,24 @@
       if (!EditPixelsFeature.supersedes(this._liveShown, stamp, true)) return false;
       this._lastLiveRequest = Math.max(this._lastLiveRequest, stamp);
       this._liveShown = {stamp, exact: true};
-      const output = this.services.output(), luts = this.math.outputLuts(output);
-      this.math.editPixels(this.basePixels, this.liveImageData.data, luts, this.math.gradingOffsets(output), output);
+      const output = this.services.output();
+      if (this._useHdrLive()) {
+        const crop = this.services.cropGeometry()?.real_crop || [0, 0, 1, 1];
+        this.math.editPixelsHdr(
+          this.basePixels,
+          this.baseHighlightScale,
+          this.liveCanvas.width,
+          this.liveCanvas.height,
+          crop,
+          this.math.hdrOutputLuts(output),
+          this.math.gradingOffsets(output),
+          output,
+          this.liveImageData.data,
+        );
+      } else {
+        const luts = this.math.outputLuts(output);
+        this.math.editPixels(this.basePixels, this.liveImageData.data, luts, this.math.gradingOffsets(output), output);
+      }
       this.liveCanvas.getContext('2d').putImageData(this.liveImageData, 0, 0);
       this.liveContainer?.classList.add('live');
       this.queueHistograms();
@@ -1009,7 +1070,9 @@
       this.liveImageData = null;
       this.livePending = false;
       this.histogramPending = false;
-      this._lastLiveRequest = this.requestStamp();
+      const clearedAt = this.requestStamp();
+      this._baseShown = {stamp: clearedAt, exact: true};
+      this._lastLiveRequest = clearedAt;
       this._gpuWanted = false;
       this._clearExactTimer();
       this.liveCanvas.width = 0;

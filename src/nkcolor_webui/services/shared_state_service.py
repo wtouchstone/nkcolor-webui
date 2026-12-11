@@ -53,7 +53,7 @@ def _crop_geometry_map(state: StateMapping) -> dict:
     if not isinstance(frame_edits, Mapping):
         return {}
     return {
-        str(key)[len("capture:") :]: copy.deepcopy(edit.get("geometry", {}))
+        str(key)[len("capture:") :]: edit.get("geometry", {})
         for key, edit in frame_edits.items()
         if str(key).startswith("capture:")
         and isinstance(edit, Mapping)
@@ -85,6 +85,10 @@ class SharedStateChange:
     revision: int
     author: str
     state: StateMapping
+    #: The parts of the state this update changed, two levels deep (for
+    #: example ``frame_edits.capture:ab12``). The server log names them so a
+    #: burst of saves shows what each save changed (2026-12-05).
+    changed_paths: Tuple[str, ...] = ()
 
     def to_mapping(self) -> dict:
         return {
@@ -95,6 +99,23 @@ class SharedStateChange:
             "author": self.author,
             "state": _copy_mapping(self.state),
         }
+
+
+def _changed_paths(before: StateMapping, after: StateMapping) -> Tuple[str, ...]:
+    """The keys that differ between two states, two levels deep."""
+    paths = []
+    for key in sorted(set(before) | set(after)):
+        old, new = before.get(key), after.get(key)
+        if old == new:
+            continue
+        if isinstance(old, Mapping) and isinstance(new, Mapping):
+            inner = [f"{key}.{name}" for name in sorted(set(old) | set(new)) if old.get(name) != new.get(name)]
+            paths.extend(inner or [key])
+        elif isinstance(old, (list, tuple)) and isinstance(new, (list, tuple)) and len(old) == len(new):
+            paths.extend(f"{key}[{index}]" for index, (a, b) in enumerate(zip(old, new)) if a != b)
+        else:
+            paths.append(key)
+    return tuple(paths)
 
 
 class SharedStateService:
@@ -214,7 +235,7 @@ class SharedStateService:
         if not isinstance(base, Mapping):
             raise ValueError("shared base state must be an object")
         try:
-            encoded = json.dumps(state, separators=(",", ":"))
+            encoded = json.dumps(_thaw(state) if isinstance(state, MappingProxyType) else state, separators=(",", ":"))
         except (TypeError, ValueError) as error:
             raise ValueError("shared state must contain JSON values") from error
         if len(encoded) > 1_000_000:
@@ -225,15 +246,12 @@ class SharedStateService:
 
         with self._lock:
             old_crop_geometries = _crop_geometry_map(self._state)
-            merged = self._merge(
-                _copy_mapping(self._state),
-                _copy_mapping(base),
-                _copy_mapping(state),
-            )
+            merged = self._merge(self._state, base, state)
             prepared = self._sanitize(merged)
             if not isinstance(prepared, Mapping):
                 raise TypeError("shared-state sanitizer must return an object")
-            prepared = _copy_mapping(prepared)
+            if type(prepared) is not dict:
+                prepared = _copy_mapping(prepared)
             if media_loaded is False:
                 prepared["scan_frames"] = []
             new_crop_geometries = _crop_geometry_map(prepared)
@@ -247,6 +265,7 @@ class SharedStateService:
                 )
             )
             changed = prepared != self._state
+            changed_paths = _changed_paths(self._state, prepared) if changed else ()
             if changed:
                 self._state = prepared
                 self._revision += 1
@@ -258,6 +277,7 @@ class SharedStateService:
                 revision=self._revision,
                 author=self._author,
                 state=self._frozen_locked(),
+                changed_paths=changed_paths,
             )
 
     def scanner_folder(self) -> str:

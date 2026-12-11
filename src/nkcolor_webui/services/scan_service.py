@@ -489,6 +489,11 @@ class ScanService:
         with self._state_lock:
             self._scanner_models[device] = model
         options["scanner_model"] = model
+        # A holder or adapter that takes one format fixes it, whatever the
+        # saved settings say (an SA-21 or an FH-835 takes 135 only).
+        formats = caps.get("holder_formats")
+        if isinstance(formats, Mapping) and formats.get("fixed"):
+            options["format"] = str(formats["fixed"])
         return options
 
     def queue_thumbnails(self, options: Dict[str, object]) -> Dict[str, object]:
@@ -1031,7 +1036,7 @@ class ScanService:
     def _has_ephemera(self) -> bool:
         with self._state_lock:
             transient = bool(self._preview_ids)
-        with self._direct.lock:
+        with self._direct.state_lock:
             direct = bool(self._direct.frames)
         return transient or direct
 
@@ -1099,12 +1104,24 @@ class ScanService:
         self.set_media_loaded(loaded)
         if not loaded and (external_ephemera or self._has_ephemera()):
             self.clear_ephemera()
-        return {
+        result: Dict[str, object] = {
             "media_loaded": loaded,
             "busy": False,
             "devices": devices,
             "job": job,
         }
+        # The media check above is a command, so nkscan has read the holder
+        # again if it changed. Report its formats with each poll.
+        read_formats = getattr(self._direct, "holder_formats", None)
+        if read_formats is not None:
+            try:
+                formats = read_formats(selected)
+            except Exception as error:
+                LOGGER.debug("scanner lifecycle: holder formats failed location=%r: %s", selected, error)
+                formats = None
+            if formats is not None:
+                result["holder_formats"] = formats
+        return result
 
     def register_preview_root(self, root: Path) -> Path:
         value = Path(root)
@@ -1193,7 +1210,7 @@ class ScanService:
                     return self._strip_cache
             with self._state_lock:
                 generation = self._ephemera_generation
-            with self._direct.lock:
+            with self._direct.state_lock:
                 if self._direct.thumbnail is None:
                     return None
                 thumbnail = self._direct.thumbnail.copy()
@@ -1251,7 +1268,7 @@ class ScanService:
             self._preview_ids.clear()
             self._scan_ids.clear()
             self._ephemera_generation += 1
-            with self._direct.lock:
+            with self._direct.state_lock:
                 self._direct.frames = []
                 self._direct.thumbnail = None
                 self._direct.thumbnail_bounds = None
@@ -1929,7 +1946,9 @@ class ScanJob:
                 f".{visible.name}.{uuid.uuid4().hex}.tmp"
             )
             try:
-                pack_capture_tiff(bundle, packed_target, progress=packing_progress)
+                pack_capture_tiff(
+                    bundle, packed_target, progress=packing_progress, verified=True
+                )
                 if replace_image is not None or bool(options.get("overwrite_existing", False)):
                     os.replace(packed_target, visible)
                 else:
@@ -1939,14 +1958,6 @@ class ScanJob:
             shutil.rmtree(work_parent, ignore_errors=True)
             work_parent = None
             finish("saving scan", phase_started)
-            if self.banding_records is not None:
-                # Record how much banding this scan needs (user, 2026-11-03).
-                self.banding_records.submit(target, staging / f"scan_{number}.tiff", {
-                    "scanner_model": scanner_model,
-                    "dpi": int(options.get("dpi") or 0),
-                    "frame": source_frame,
-                    "film": str(options.get("film") or ""),
-                })
 
             thumbnail = None
             prepared_editor = None
@@ -2022,6 +2033,16 @@ class ScanJob:
                     if callable(release_full_source):
                         release_full_source()
                 _close_memmap(scan_pixels)
+            if self.banding_records is not None:
+                # Submit after thumbnail and edit cache work finish so the
+                # 360 MB scan read does not contend with building the pyramid
+                # and previews on the same Windows disk (2026-12-09 trace).
+                self.banding_records.submit(target, staging / f"scan_{number}.tiff", {
+                    "scanner_model": scanner_model,
+                    "dpi": int(options.get("dpi") or 0),
+                    "frame": source_frame,
+                    "film": str(options.get("film") or ""),
+                })
             timings["total"] = (time.perf_counter() - total_started) * 1000.0
             self._append(
                 f"NKCOLOR_PROCESS frame={number} phase=total ms={timings['total']:.1f}"

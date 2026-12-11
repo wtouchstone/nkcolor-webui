@@ -38,6 +38,7 @@ _FIELDS = (
     "cache_ready",
     "cache_error",
     "thumbnail_version",
+    "scan_hash",
 )
 
 
@@ -65,6 +66,10 @@ class ProjectItemApiRecord:
     cache_ready: bool = False
     cache_error: Optional[str] = None
     thumbnail_version: int = 0
+    #: The scan pixels' hash. A rescan writes the same file, so it keeps its
+    #: ID; the browser keys its pixels and thumbnails on this too (user,
+    #: 2026-12-02: "rescanning is a necessary part of the flow")
+    scan_hash: Optional[str] = None
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
 
     @classmethod
@@ -120,6 +125,7 @@ class ProjectItemApiRecord:
                 data.get("cache_error"), "project item cache error"
             ),
             thumbnail_version=thumbnail_version,
+            scan_hash=optional_text(data.get("scan_hash"), "project item scan hash"),
             extra_fields=extras_from(data, _FIELDS),
         )
 
@@ -145,6 +151,9 @@ class ProjectItemApiRecord:
                 "thumbnail_version": self.thumbnail_version,
             }
         )
+        # Sent only when known, so other items keep their earlier shape
+        if self.scan_hash:
+            result["scan_hash"] = self.scan_hash
         # Sent only for a scan known to be Super Fine (2026-11-06)
         if self.super_fine:
             result["super_fine"] = True

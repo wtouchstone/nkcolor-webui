@@ -380,3 +380,135 @@ def test_builder_and_preset_routes_validate_models():
 def test_editor_routes_reject_invalid_requests(path, body):
     with pytest.raises((TypeError, ValueError)):
         _post(path, body, _State())
+
+
+def test_editor_routes_isolate_concurrent_sessions_by_capture_id():
+    """Multi-session regression (2026-12-10): when session B switches the
+    server's global active capture to frame-b, session A's requests carrying
+    capture_id=frame-a must still resolve frame-a, never frame-b."""
+    from types import SimpleNamespace
+
+    class _NamedCache:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def get(self, payload=None, apply_output=False):
+            if payload is None:
+                return f"raw:{self.tag}".encode()
+            if apply_output is False and payload.get("quality") == "draft":
+                return f"render:{self.tag}".encode(), {
+                    "render_ms": 1.0,
+                    "quality": "draft",
+                    "final_exposures": [1, 1, 1],
+                    "detected_crop": [0, 0, 1, 1],
+                    "detected_polygon": [[0, 0], [1, 0], [1, 1], [0, 1]],
+                    "real_crop": [0, 0, 1, 1],
+                    "safe_crop": [0, 0, 1, 1],
+                    "movement_crop": [0, 0, 1, 1],
+                    "buffered_crop": [0, 0, 1, 1],
+                    "debug_crop": False,
+                }
+            return f"preview:{self.tag}:{int(apply_output)}".encode(), {
+                "render_ms": 1.0,
+                "quality": "fast",
+                "shape": [10, 20, 3],
+            }
+
+    class _MultiSessionState(_State):
+        def __init__(self):
+            super().__init__()
+            self.active_capture_id = "frame-b"
+            self._contexts = {
+                "frame-a": {
+                    "editor": SimpleNamespace(full_source_shape=(100, 200)),
+                    "autocrop": SimpleNamespace(bounds=(0.0, 0.0, 1.0, 1.0)),
+                    "render_cache": _NamedCache("frame-a"),
+                    "editor_preview_cache": _NamedCache("frame-a"),
+                    "full_base_cache": _NamedCache("frame-a"),
+                    "crop_preview_cache": _NamedCache("frame-a"),
+                    "raw_preview_cache": _NamedCache("frame-a"),
+                },
+                "frame-b": {
+                    "editor": SimpleNamespace(full_source_shape=(300, 400)),
+                    "autocrop": SimpleNamespace(bounds=(0.0, 0.0, 1.0, 1.0)),
+                    "render_cache": _NamedCache("frame-b"),
+                    "editor_preview_cache": _NamedCache("frame-b"),
+                    "full_base_cache": _NamedCache("frame-b"),
+                    "crop_preview_cache": _NamedCache("frame-b"),
+                    "raw_preview_cache": _NamedCache("frame-b"),
+                },
+            }
+
+        def active_context_snapshot(self):
+            return self.active_capture_id, self._contexts[self.active_capture_id]
+
+        def resolve_capture_context(self, capture_id=None):
+            target = capture_id or self.active_capture_id
+            return target, self._contexts[target]
+
+        def current_histograms(self, wait_for_project=True, capture_id=None):
+            target = capture_id or self.active_capture_id
+            return {
+                "capture_id": target,
+                "bounds": [[0.0, 1.0]] * 3,
+                "red": [0.0],
+                "green": [0.0],
+                "blue": [0.0],
+            }
+
+        def current_pixel_probe(self, payload):
+            target = payload.get("capture_id") or self.active_capture_id
+            return {"capture_id": target, "density": [0.1, 0.2, 0.3]}
+
+    state = _MultiSessionState()
+    seen_shapes = []
+
+    def geometry_handler(_payload, _bounds, shape):
+        seen_shapes.append(shape)
+        return {
+            "detected_crop": [0, 0, 1, 1],
+            "detected_polygon": [[0, 0], [1, 0], [1, 1], [0, 1]],
+            "real_crop": [0, 0, 1, 1],
+            "safe_crop": [0, 0, 1, 1],
+            "movement_crop": [0, 0, 1, 1],
+            "buffered_crop": [0, 0, 1, 1],
+            "debug_crop": False,
+            "output_shape": list(shape),
+        }
+
+    # Global active is frame-b, yet every request carrying capture_id=frame-a resolves frame-a!
+    base = _post("/api/edit-base.jpg", {"capture_id": "frame-a"}, state)
+    assert base.body == b"preview:frame-a:0"
+    assert base.headers["X-Nkcolor-Capture-Id"] == "frame-a"
+
+    crop_src = _post("/api/crop-source.jpg", {"capture_id": "frame-a"}, state)
+    assert crop_src.body == b"preview:frame-a:1"
+    assert crop_src.headers["X-Nkcolor-Capture-Id"] == "frame-a"
+
+    rendered = _post("/api/render", {"capture_id": "frame-a", "quality": "draft"}, state)
+    assert rendered.body == b"render:frame-a"
+    assert rendered.headers["X-Nkcolor-Capture-Id"] == "frame-a"
+
+    raw = _post("/api/raw-negative.jpg", {"capture_id": "frame-a"}, state)
+    assert raw.body == b"raw:frame-a"
+    assert raw.headers["X-Nkcolor-Capture-Id"] == "frame-a"
+
+    geom = editor_routes.post(
+        HttpRequest("POST", "/api/geometry", json={"capture_id": "frame-a"}),
+        state,
+        geometry_handler=geometry_handler,
+        timing_header=lambda _meta: "",
+    )
+    assert _json(geom)["output_shape"] == [100, 200]
+    assert seen_shapes == [(100, 200)]
+
+    hist = editor_routes.get(HttpRequest("GET", "/api/histograms", query={"id": ["frame-a"]}), state)
+    assert _json(hist)["capture_id"] == "frame-a"
+
+    probe = _post(
+        "/api/pixel-probe",
+        {"capture_id": "frame-a", "point": [0.5, 0.5], "geometry": {}, "density_bounds": [[0, 1]] * 3},
+        state,
+    )
+    assert _json(probe)["capture_id"] == "frame-a"
+

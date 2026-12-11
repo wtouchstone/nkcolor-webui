@@ -161,6 +161,11 @@
       return this._notifyCallback(type, detail, this);
     }
 
+    _closeFileMenu() {
+      this._elements.fileMenu.classList.add('hidden');
+      this._elements.fileMenuButton.setAttribute('aria-expanded', 'false');
+    }
+
     _listen(element, type, listener) {
       element.addEventListener(type, listener);
       this._listeners.push([element, type, listener]);
@@ -421,8 +426,21 @@
         const hidden = elements.fileMenu.classList.toggle('hidden');
         elements.fileMenuButton.setAttribute('aria-expanded', String(!hidden));
       });
+      // The menu closes on a press anywhere outside it, and on Escape
+      // (user report, 2026-12-04: "the file menu does not soft dismiss").
+      const page = elements.fileMenuButton.ownerDocument;
+      this._listen(page, 'pointerdown', event => {
+        const target = event.target;
+        if (elements.fileMenu.contains(target) || elements.fileMenuButton.contains(target)) return;
+        this._closeFileMenu();
+      });
+      this._listen(page, 'keydown', event => {
+        if (event.key !== 'Escape' || elements.fileMenu.classList.contains('hidden')) return;
+        this._closeFileMenu();
+        elements.fileMenuButton.focus();
+      });
       this._listen(elements.openFolderButton, 'click', () => {
-        elements.fileMenu.classList.add('hidden');
+        this._closeFileMenu();
         this._safe(() => this.open('project'), 'browse');
       });
       this._listen(elements.scanFolderBrowse, 'click', () => {

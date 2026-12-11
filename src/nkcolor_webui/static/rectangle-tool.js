@@ -16,6 +16,15 @@
     return next;
   }
 
+  // A start rectangle no larger than the bounds and inside them. A start
+  // outside the bounds made the move and resize steps return a rectangle
+  // past 0..1 (crop fuzzing, 2026-12-06).
+  function fitRect(rect, bounds) {
+    const width=Math.min(rect[2]-rect[0],bounds[2]-bounds[0]), height=Math.min(rect[3]-rect[1],bounds[3]-bounds[1]);
+    const left=clamp(rect[0],bounds[0],bounds[2]-width), top=clamp(rect[1],bounds[1],bounds[3]-height);
+    return [left,top,left+width,top+height];
+  }
+
   function moveRect(start, startPoint, point, bounds) {
     const width=start[2]-start[0], height=start[3]-start[1];
     const left=clamp(start[0]+point[0]-startPoint[0],bounds[0],bounds[2]-width);
@@ -76,9 +85,10 @@
           return state;
         }
         const bounds=validRect(movementBounds(copyState(state),kind),[0,0,1,1]);
+        const start=fitRect(state.rect,bounds);
         state.rect=kind === 'move'
-          ? moveRect(state.rect,drag.startPoint.normalized,point.normalized,bounds)
-          : resizeRect(state.rect,drag.handle.handle,point.normalized,bounds,minimum,minimum);
+          ? moveRect(start,drag.startPoint.normalized,point.normalized,bounds)
+          : resizeRect(start,drag.handle.handle,point.normalized,bounds,minimum,minimum);
         state.autocrop=false;
         state.crop_modified=true;
         return state;

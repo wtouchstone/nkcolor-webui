@@ -186,6 +186,7 @@ class PriorityWorkQueue:
         with self.condition:
             active = [dict(item) for item in self.active.values()]
             queued = sorted(self.pending)[:queued_limit]
+            queued_count = sum(1 for task in self.pending if not task.future.cancelled())
             self._prune_failures()
             failed = [dict(entry[2]) for entry in self.failures]
         for item in active:
@@ -204,7 +205,7 @@ class PriorityWorkQueue:
                 for task in queued
                 if not task.future.cancelled()
             ],
-            "queued_count": sum(1 for task in self.pending if not task.future.cancelled()),
+            "queued_count": queued_count,
             "failed": failed,
         }
 

@@ -51,8 +51,6 @@
         'restoreDocument',
       ]) requireFunction(savedEdits[method], `savedEdits.${method}`);
       this._geometry = serviceGroup(options.geometry, 'geometry', [
-        'snapshotDrafts',
-        'restoreDrafts',
         'activeContext',
         'select',
       ]);
@@ -99,9 +97,8 @@
           matrix: clone(edit.matrix),
         },
         frame_edits: this._savedEdits.serializeFrameEdits(),
-        geometry_drafts: this._geometry.snapshotDrafts(),
         scanner: this._scanner.snapshot(),
-        scan_frames: this._frames.read().map(({queued: _queued, ...item}) => item),
+        scan_frames: this._frames.read().map(item => root.NkcolorFrameStatus.shared(item)),
         preferences: this._preferences.read(),
       };
       return clone(result);
@@ -111,7 +108,6 @@
       const before = JSON.stringify(this._savedEdits.state);
       try {
         if (saved.frame_edits) this._savedEdits.replaceAll(clone(saved.frame_edits));
-        const drafts = saved.geometry_drafts ? clone(saved.geometry_drafts) : null;
         if (saved.preferences) {
           const preferences = this._preferences.normalize(clone(saved.preferences));
           this._preferences.write(clone(preferences));
@@ -120,7 +116,6 @@
         if (saved.edit && this._savedEdits.restoreDocument(clone(saved.edit))) {
           this._precalibration.clearDensityHistory();
         }
-        if (drafts) this._geometry.restoreDrafts(drafts);
         if (this._savedEdits.activeKey) {
           const context = this._geometry.activeContext();
           if (context) this._geometry.select(context);

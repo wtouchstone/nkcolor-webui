@@ -17,14 +17,15 @@ The software is currently in beta. The main scanning flow is pretty well-tested,
 - Full CCD width scanning; 120 film with rebate/border.
 - Overscan around each frame.
 - Dust removal during the scan or scan with a saved infrared layer.
-- Banding removal for multi-line CCD scanners (LS-5000, LS-8000, LS-9000)
+- Banding removal for multi-line CCD scanners (LS-5000, LS-8000, LS-9000), per frame in the Edit tab
   
 ### Inversion fixes
 - LS-8000 black point fix: lets the LS-8000 reach true black. Nikon Scan
   never does on this scanner.
 - Clipped highlight recovery
 - Override Nikon color balance (frames that Nikon Scan produces hard-to-correct casts are usually caused by this)
-- WIP Pre-calibration tab for cinema film (Nikon Scan was not set up to handle Vision3) or C41/ECN-2 film cross processed.
+- WIP Pre-calibration tab for cinema film (Nikon Scan was not set up to handle Vision3) or C41/ECN-2 film cross processed. Turn it on in Preferences, Experimental.
+- Digital DEE that matches Nikon's own DEE pixel for pixel.
   
 ### Editor features
 - Lightroom-style editing: Whites, Highlights, Mids, Shadows and Blacks

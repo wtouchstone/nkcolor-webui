@@ -439,7 +439,8 @@
           status.textContent += this._eta(item);
           if (times) {
             status.title = times;
-            status.textContent += ` · ${times}`;
+            // A step keeps its time on its own line when the row wraps
+            status.textContent += ` · ${times.replace(/(\S) (\d)/g, '$1\u00a0$2')}`;
           }
           row.append(name, status);
           this._elements.taskList.append(row);

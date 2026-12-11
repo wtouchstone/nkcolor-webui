@@ -180,19 +180,19 @@ def test_unverified_enhancement_leaves_rendered_pixels_unchanged():
     assert with_dee.enhancement.active_names() == ("Digital DEE",)
 
 
-def test_dust_control_starts_disabled_with_its_reason_beside_it():
+def test_dust_control_starts_disabled_with_its_reason_in_tooltip():
     import re
 
     html = _index_html()
     control = re.search(
         r'<label id="editorDustRemovalControl" title="([^"]+)">IR Dust Removal'
         # 2026-10-09: the select carries its label's hover text too.
-        r'<select id="editorDustRemoval" disabled title="\1">.*?</select></label>\s*'
-        r'<p id="editorDustRemovalHelp" class="field-help">([^<]+)</p>',
+        r'<select id="editorDustRemoval" disabled title="\1">.*?</select></label>',
         html,
         re.S,
     )
     assert control is not None
-    title, help_text = control.groups()
+    (title,) = control.groups()
     assert "infrared" in title
-    assert "After scan" in help_text
+    assert "After scan" in title
+    assert 'id="editorDustRemovalHelp"' not in html

@@ -706,7 +706,7 @@ def test_job_poll_schedules_active_work_and_finishes_scan_once(browser):
 
     assert result == {
         "calls": ["/api/scanner/job", "/api/scanner/job", "/api/status"],
-        "activeStatus": "Frame 4 · scan · ETA 1m 1s",
+        "activeStatus": "Frame 4 · scan · 1m 1s",
         "activeLog": "scan",
         "delay": 800,
         "finalStatus": "done",
@@ -1790,6 +1790,46 @@ def test_white_balance_is_greyed_out_for_a_nikon_metered_black_and_white_negativ
     assert result == {"mono": True, "positive": False}
 
 
+def test_a_black_and_white_negative_keeps_infrared_dust_removal(browser):
+    """User request, 2026-12-05: "i have a roll of xp2 super that should be
+    scanned as b&w but it won't let me use ice ... allow it"."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ScanFeature} = globalThis.NkcolorScanFeature;
+          const controls = makeScanFeatureControls();
+          const controller = new ScanFeature({
+            controls,
+            request: async () => ({
+              product: 'LS-50 ED', framing: 'holder', optical_dpi: 4000,
+              x_dpi_range: [200, 4000], max_samples: 4, multi_line: false,
+              eject: false, autofocus: true, focus_range: [0, 65000],
+              exposure_range: [10, 100000], exact_nikon: true,
+              nikon_cms: true, nikon_negative_meter: true, nkscan_dust: true,
+              nikon_monochrome_meter: true,
+            }),
+            serializers: {capabilities: value => value},
+            frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
+          });
+          controller.bind();
+          await controller.loadCapabilities();
+          controls.irDustRemoval.value = 'during_scan';
+          controls.film.value = 'mono';
+          controls.film.dispatchEvent(new Event('change'));
+          const state = {
+            disabled: controls.irDustRemoval.disabled,
+            mode: controls.irDustRemoval.value,
+            settingsShown: !controls.dustSettings.classList.contains('hidden'),
+          };
+          controller.dispose();
+          return state;
+        })()
+        """
+    )
+
+    assert result == {"disabled": False, "mode": "during_scan", "settingsShown": True}
+
+
 def test_a_poll_requested_during_a_poll_runs_after_it(browser):
     # User report, 2026-10-30: banding calibration stayed on "Calibrating…".
     # A poll in flight returned the old finished job and polling stopped.
@@ -1870,6 +1910,81 @@ def test_full_width_needs_a_wider_sensor_and_a_120_format(browser):
         "small": [True, False, "Choose a 120 format, or From holder."],
         "medium": [False, True, ""],
     }
+
+
+def test_format_list_offers_only_what_the_holder_accepts(browser):
+    """User, 2026-12-04: "we should report only those to the user. if there is
+    only one format (sa-21, fh-835), we should overwrite whatever is selected
+    to that. there is no point offering a format the holder doesn't support"."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ScanFeature} = globalThis.NkcolorScanFeature;
+          const controls = makeScanFeatureControls();
+          const select = document.createElement('select');
+          for (const value of ['', '135', '645', '66', '67', '68', '69']) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value || 'From holder';
+            select.append(option);
+          }
+          select.value = '67';
+          controls.format = select;
+          let saves = 0;
+          const statuses = [];
+          const controller = new ScanFeature({
+            controls,
+            scheduleState: () => { saves += 1; },
+            request: async url => url.startsWith('/api/scanner/status')
+              ? statuses.shift()
+              : ({}),
+            frames: {list: () => [], requestItem: () => ({}), tableItem: () => ({})},
+          });
+          controller.bind();
+          controller._directScanner = true;
+          const state = () => ({
+            options: Array.from(select.options).map(option => option.textContent),
+            value: controller.settings().format,
+            disabled: select.disabled,
+          });
+          controller.applyCapabilities({product: 'LS-50 ED', framing: 'perforation',
+            holder_formats: {fixed: '135', choices: [], used: true}});
+          const sa21 = state();
+          const savesAfterFix = saves;
+          statuses.push({media_loaded: true, busy: false, job: {state: 'idle'},
+            holder_formats: {fixed: null, choices: ['645', '66', '67', '68', '69'], used: true}});
+          await controller._pollMediaStatusOnce(controller._mediaPollGeneration);
+          const brownie = state();
+          select.value = '68';
+          select.value = 'IX240';
+          controller.syncFilmFormat();
+          const restored = state();
+          select.value = '68';
+          controller.applyHolderFormats({fixed: null, choices: ['645', '66', '67', '68', '69'], used: true});
+          const kept = state();
+          controller.applyHolderFormats({fixed: '135', choices: [], used: false});
+          const ma21 = state();
+          controller.applyHolderFormats({fixed: null, choices: [], used: false});
+          const unused = state();
+          controller.applyHolderFormats(null);
+          const unreported = state();
+          controller.dispose();
+          return {sa21, savesAfterFix, brownie, restored, kept, ma21, unused, unreported};
+        })()
+        """
+    )
+    assert result["sa21"] == {"options": ["135"], "value": "135", "disabled": True}
+    assert result["savesAfterFix"] >= 1
+    assert result["brownie"] == {
+        "options": ["645", "66", "67", "68", "69"], "value": "645", "disabled": False,
+    }
+    assert result["restored"]["value"] == "645"
+    assert result["kept"]["value"] == "68"
+    # The MA-21 holds one slide, so nkscan measures no frames, but it is 135
+    # (user report, 2026-12-04: "it says from holder ... it should say 135").
+    assert result["ma21"] == {"options": ["135"], "value": "135", "disabled": True}
+    assert result["unused"] == {"options": ["From holder"], "value": "", "disabled": True}
+    assert result["unreported"] == result["unused"]
 
 
 def test_samples_offer_nikon_scan_reading_counts_and_reset_other_values(browser):

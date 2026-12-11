@@ -61,18 +61,31 @@ def test_the_page_follows_only_selections_newer_than_any_it_has_seen(browser):
     }
 
 
-def test_a_crop_draft_schedules_a_save(browser):
-    """A crop draft is shared state. Unsaved, the next shared state from
-    another writer replaced it (user report, 2026-10-30)."""
+def test_a_crop_draft_stays_in_its_page(browser):
+    """User direction, 2026-12-07: "do not apply unapplied crop work on
+    refresh. it should revert to what it was before". A crop draft is not
+    saved or shared. Shared state from another writer still leaves it alone
+    (user report, 2026-10-30: another writer's state replaced it)."""
     result = browser.evaluate(
         """
-        (() => {
+        (async () => {
           const original = sessionFeature.scheduleSave.bind(sessionFeature);
           let scheduled = 0;
           sessionFeature.scheduleSave = () => { scheduled++; return original(); };
           try {
+            editGeometryFeature.drafts = {'capture:x': {rotation: 1, crop: [0, 0, 1, 1]}};
             editGeometryFeature.services.onDraft({key: 'capture:x', geometry: {rotation: 1}});
-            return scheduled;
+            const snapshot = sessionFeature.snapshot();
+            await applySharedState({
+              server_id: sessionFeature.serverId || 'browser-test', revision: (sessionFeature.revision || 0) + 1,
+              author: 'other-window', project_path: null, active_capture_id: null, active_serial: 0, library: [],
+              job: {state: 'idle', kind: '', log: [], items: []},
+              state: {...snapshot, preferences: {...snapshot.preferences, histogramScale: 'linear'},
+                geometry_drafts: {'capture:x': {rotation: 7}}},
+            });
+            return {scheduled, shared: 'geometry_drafts' in snapshot,
+              applied: sessionFeature.snapshot().preferences.histogramScale,
+              kept: editGeometryFeature.drafts['capture:x']?.rotation};
           } finally {
             sessionFeature.scheduleSave = original;
           }
@@ -80,4 +93,4 @@ def test_a_crop_draft_schedules_a_save(browser):
         """
     )
 
-    assert result == 1
+    assert result == {"scheduled": 0, "shared": False, "applied": "linear", "kept": 1}

@@ -5,8 +5,10 @@ data that an automatic step uses, and does nothing else. Each automatic step
 works from that saved data only; a new step must extend the collection, not
 read the roll again. The collection holds, for each Nikon negative, a fixed
 sample of its picture pixels as scanned and its pre-calibration reference
-density. From them the light of each frame (``nkcolor.roll_light``) is
-detected and shown on the frame; the user can override it. The automatic
+density. The collection still records a light detection for each frame
+(``nkcolor.roll_light``), but it no longer sets the frame's light: every
+frame is daylight until the user marks it, with or without an analysis
+(user direction, 2026-11-27). The automatic
 color chart detection is removed (user direction, 2026-11-03: "remove auto
 chart detection"); test charts are marked by hand (``chart_mark_service``).
 
@@ -52,6 +54,31 @@ LIGHTS = process_correction.FRAME_LIGHTS + (process_correction.EXCLUDE,)
 #: medians, so a quarter of the display pixels gives the same result.
 STRIDE = 4
 TASKS = ("collect", "neutralize")
+#: The frame lights, saved apart from the analysis (user direction,
+#: 2026-11-27: "auto-populate daylight into all the films without the need
+#: for a roll analysis ... our roll analysis SUCKS"). Only lights other than
+#: the default are saved.
+LIGHTS_FORMAT = "nkcolor-frame-lights-v1"
+#: Every frame's light until the user marks it.
+DEFAULT_LIGHT = "daylight"
+
+
+def _uses_roll_frames(result: dict) -> bool:
+    """Whether a neutralize result read the roll frames, so that it holds
+    only while the roll analysis is current.
+
+    Test chart greys and picked greys are read from their frames when
+    Neutralize runs, so a result from them alone holds without an analysis.
+    It held only for test charts alone, so charts with picked greys showed
+    no result (user report, 2026-12-04: "it just says roll changed since
+    analysis").
+    """
+    inputs = result.get("inputs")
+    if isinstance(inputs, dict):
+        return any(bool(inputs.get(light)) for light in ("daylight", "tungsten", "flash", "overcast"))
+    # A result that names no inputs is taken to have read the roll frames
+    source = str(result.get("source", ""))
+    return not source or "roll frames" in source
 
 
 def frame_signature(path: Path) -> Dict[str, object]:
@@ -88,6 +115,8 @@ class RollAnalysisService:
         # The last result of this session; a roll neutralized from test
         # charts alone has no collection to save it in.
         self._last_result: Optional[dict] = None
+        # Each frame's light other than daylight, by path
+        self._lights: Dict[str, str] = {}
 
     # Files -----------------------------------------------------------------
 
@@ -96,6 +125,41 @@ class RollAnalysisService:
 
     def _pixels_path(self) -> Path:
         return self._folder / "roll-analysis.npz"
+
+    @staticmethod
+    def _read_lights(folder: Path, record: Optional[dict]) -> Tuple[Dict[str, str], bool]:
+        """The saved frame lights, and whether they must be written.
+
+        A roll saved before 2026-11-27 kept its lights in the analysis: the
+        detected light, or the user's mark. Those lights move to their own
+        file once, so every frame keeps the light it had.
+        """
+        path = folder / "frame-lights.json"
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            if value.get("format") != LIGHTS_FORMAT or not isinstance(value.get("lights"), dict):
+                raise ValueError("unsupported frame lights format")
+            return {str(k): str(v) for k, v in value["lights"].items()
+                    if v in LIGHTS and v != DEFAULT_LIGHT}, False
+        except FileNotFoundError:
+            pass
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as caught:
+            preserve_unreadable(path, caught)
+            return {}, False
+        if record is None:
+            return {}, False
+        overrides = record.get("overrides", {})
+        lights = {}
+        for frame in record.get("frames", []):
+            light = overrides.get(str(frame["path"]), str(frame.get("detected", DEFAULT_LIGHT)))
+            if light in LIGHTS and light != DEFAULT_LIGHT:
+                lights[str(frame["path"])] = light
+        return lights, True
+
+    def _write_lights(self, lights: Mapping[str, str]) -> None:
+        self._folder.mkdir(parents=True, exist_ok=True)
+        value = {"format": LIGHTS_FORMAT, "lights": dict(sorted(lights.items()))}
+        write_durable(self._folder / "frame-lights.json", json.dumps(value, indent=2) + "\n")
 
     def bind(self, project_cache: Path) -> None:
         """Load the saved analysis for one project cache folder."""
@@ -114,9 +178,13 @@ class RollAnalysisService:
             preserve_unreadable(folder / "roll-analysis.json", caught)
             state = "failed"
             error = f"Could not read the saved roll analysis: {caught}"
+        lights, migrate = self._read_lights(folder, record)
         with self._lock:
             self._folder = folder
             self._record = record
+            self._lights = lights
+            if migrate:
+                self._write_lights(lights)
             self._task_token += 1
             self._task = ""
             self._state = state
@@ -133,6 +201,7 @@ class RollAnalysisService:
         with self._lock:
             self._folder = None
             self._record = None
+            self._lights = {}
             self._task_token += 1
             self._task = ""
             self._state = "idle"
@@ -159,9 +228,9 @@ class RollAnalysisService:
 
     # Frames ----------------------------------------------------------------
 
-    @staticmethod
-    def _light(frame: Mapping[str, object], overrides: Mapping[str, str]) -> str:
-        return overrides.get(str(frame["path"]), str(frame["detected"]))
+    def _light(self, path) -> str:
+        """One frame's light: the user's mark, or daylight."""
+        return self._lights.get(str(path), DEFAULT_LIGHT)
 
     def _current_frames(self, eligible: Iterable[Path]) -> Tuple[List[dict], bool]:
         """Saved frames whose file is unchanged, and whether they are the roll."""
@@ -183,16 +252,18 @@ class RollAnalysisService:
         return current, complete
 
     def frame_states(self, eligible: Iterable[Path]) -> List[dict]:
-        """The light of each current saved frame, by path."""
+        """The light of every frame on the roll, by path, with or without an
+        analysis (2026-11-27). ``detected`` is the default light, daylight:
+        a light that differs from it is the user's mark. ``warmth`` is the
+        analysis reading, or 0 without one."""
         with self._lock:
-            frames, _complete = self._current_frames(eligible)
-            overrides = (self._record or {}).get("overrides", {})
+            analyzed = {str(frame["path"]): frame for frame in (self._record or {}).get("frames", [])}
             return [{
-                "path": str(frame["path"]),
-                "light": self._light(frame, overrides),
-                "detected": str(frame["detected"]),
-                "warmth": float(frame["warmth"]),
-            } for frame in frames]
+                "path": str(path),
+                "light": self._light(path),
+                "detected": DEFAULT_LIGHT,
+                "warmth": float(analyzed.get(str(path), {}).get("warmth", 0.0)),
+            } for path in eligible]
 
     def slope_factors(self) -> Optional[Tuple[float, float, float]]:
         """The roll's measured ECN-2 slope factors, or None.
@@ -204,44 +275,30 @@ class RollAnalysisService:
             value = (self._record or {}).get("slope_factors")
         return None if value is None else tuple(float(v) for v in value)
 
-    def frame_light(self, path: Path) -> Optional[str]:
-        """One frame's saved light (the user's override first), or None.
-
-        Read on every render of the frame (its film process correction), so
-        it checks no file signature; a changed roll needs a new analysis.
-        """
+    def frame_light(self, path: Path) -> str:
+        """One frame's light: the user's mark, or daylight. No analysis is
+        needed (user direction, 2026-11-27). Read on every render of the
+        frame (its film process correction)."""
         with self._lock:
-            record = self._record
-            if record is None:
-                return None
-            frame = next((f for f in record["frames"] if f["path"] == str(path)), None)
-            return None if frame is None else self._light(frame, record.get("overrides", {}))
-
-    def _frame(self, path: Path) -> dict:
-        if self._record is None:
-            raise RuntimeError("analyze the roll before marking its images")
-        frame = next((f for f in self._record["frames"] if f["path"] == str(path)), None)
-        if frame is None:
-            raise ValueError("this image is not in the roll analysis")
-        return frame
+            return self._light(path)
 
     def set_light(self, path: Path, light: str) -> bool:
-        """Override the detected light of one frame. Returns True on change."""
+        """Set one frame's light. Returns True on change. No analysis is
+        needed (user direction, 2026-11-27)."""
         if light not in LIGHTS:
             raise ValueError("light must be daylight, tungsten, flash, overcast or exclude")
         with self._lock:
-            frame = self._frame(path)
-            overrides = dict(self._record.get("overrides", {}))
-            before = self._light(frame, overrides)
-            if light == frame["detected"]:
-                overrides.pop(str(path), None)
-            else:
-                overrides[str(path)] = light
-            if before == light and overrides == self._record.get("overrides", {}):
+            if self._folder is None:
+                raise RuntimeError("open a roll before marking its images")
+            if self._light(path) == light:
                 return False
-            record = {**self._record, "overrides": overrides}
-            self._write_json(record)
-            self._record = record
+            lights = dict(self._lights)
+            if light == DEFAULT_LIGHT:
+                lights.pop(str(path), None)
+            else:
+                lights[str(path)] = light
+            self._write_lights(lights)
+            self._lights = lights
             return True
 
     # Status ----------------------------------------------------------------
@@ -263,8 +320,7 @@ class RollAnalysisService:
             return "Not analyzed."
         if not complete:
             return "The roll changed since the analysis. Analyze it again."
-        overrides = self._record.get("overrides", {})
-        lights = [self._light(frame, overrides) for frame in frames]
+        lights = [self._light(frame["path"]) for frame in frames]
         counts = [f"{lights.count('daylight')} daylight", f"{lights.count('tungsten')} tungsten"]
         counts += [f"{lights.count(name)} {name}" for name in ("flash", "overcast") if name in lights]
         if process_correction.EXCLUDE in lights:
@@ -275,8 +331,9 @@ class RollAnalysisService:
         eligible = list(eligible)
         with self._lock:
             frames, complete = self._current_frames(eligible)
-            result = (self._record or {}).get("neutralize") if complete else None
-            if result is None and self._last_result and self._last_result.get("source") == "test charts":
+            saved = (self._record or {}).get("neutralize")
+            result = saved if complete or (saved and not _uses_roll_frames(saved)) else None
+            if result is None and self._last_result and not _uses_roll_frames(self._last_result):
                 result = self._last_result
             return {
                 "available": self._folder is not None,
@@ -330,7 +387,8 @@ class RollAnalysisService:
         self, token: int, frames: List[dict], samples: Sequence[np.ndarray], *, then: str = "",
         slope_factors: Optional[Sequence[float]] = None,
     ) -> bool:
-        """Save a finished collection. Overrides of frames still on the roll stay.
+        """Save a finished collection. The frame lights do not change: they
+        are saved apart from the analysis (2026-11-27).
 
         ``then`` names the task that runs next under the same token (the
         test chart chain: analysis, then neutralize); the state stays running.
@@ -340,14 +398,8 @@ class RollAnalysisService:
         with self._lock:
             if token != self._task_token or self._folder is None:
                 return False
-            paths = {str(frame["path"]) for frame in frames}
-            previous = self._record or {}
-            overrides = {
-                path: light for path, light in previous.get("overrides", {}).items()
-                if path in paths
-            }
             record = {"format": FORMAT, "stride": STRIDE, "frames": frames,
-                      "overrides": overrides, "neutralize": None,
+                      "neutralize": None,
                       "slope_factors": None if slope_factors is None else [float(v) for v in slope_factors]}
             self._write_pixels(samples)
             self._write_json(record)
@@ -386,10 +438,9 @@ class RollAnalysisService:
             frames, complete = self._current_frames(list(eligible))
             if not complete:
                 raise RuntimeError("analyze the roll before neutralizing it")
-            overrides = self._record.get("overrides", {})
             indexes = [
                 index for index, frame in enumerate(self._record["frames"])
-                if frame in frames and self._light(frame, overrides) in lights
+                if frame in frames and self._light(frame["path"]) in lights
             ]
             if not indexes:
                 named = " or ".join(lights)
@@ -563,8 +614,7 @@ class RollAnalysisService:
         # A grey leaves on Nikon's grey line, where Nikon's colour gate and
         # fixed curves expect it (user direction, 2026-11-07). Equal densities
         # put red too dense and blue too thin for Nikon: its gate then kept
-        # 6-36 % of the meter on 13 Berlin 500T frames
-        # (diagnostics/berlin-nikon-balance/FINDINGS.md).
+        # 6-36 % of the meter on 13 of 39 Berlin 500T frames.
         if pick_densities:
             builder_bases.extend(picks.get("builder_bases", []))
             if master is None:

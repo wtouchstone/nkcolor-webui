@@ -111,6 +111,26 @@ impl Curve {
         let normal = (value - bottom) / (top - bottom);
         clamp01(bottom + (top - bottom) * clamp01(normal + js::pow(n, 1.0 / gamma) - n))
     }
+
+    /// Extrapolated tone curve for single-shoulder HDR highlight recovery:
+    /// identical to `tone` on `<= x_top`, continuing linearly at top slope
+    /// above `x_top` so highlights are never hard-clipped before the shoulder.
+    fn tone_ext(&self, gamma: f64, x: f64) -> f64 {
+        let last = self.points.len() - 1;
+        let x_top = self.points[last][0];
+        let y_top = self.points[last][1];
+        if x <= x_top {
+            return self.tone(gamma, x);
+        }
+        let span = x_top - self.points[0][0];
+        let eps = js::min(0.02, span * 0.25);
+        if eps <= 1e-6 {
+            return js::max(0.0, y_top);
+        }
+        let y_prev = self.tone(gamma, x_top - eps);
+        let slope = js::max(0.0, (y_top - y_prev) / eps);
+        js::max(0.0, y_top + (x - x_top) * slope)
+    }
 }
 
 #[inline]
@@ -154,6 +174,240 @@ impl<'a> Reader<'a> {
 }
 
 // --------------------------------------------------------------- tone tables
+
+pub const HDR_LUT_LEN: usize = 4096;
+const HDR_LUT_MAX: f64 = 4.0;
+
+fn apply_quick_tones_ext(tones: &[f64; 5], value: f64) -> f64 {
+    let vc = clamp01(value);
+    let over = js::max(0.0, value - 1.0);
+    let [whites, highlights, mids, shadows, blacks] = *tones;
+    let mut x = vc;
+    if shadows != 0.0 {
+        let one = 1.0 - x;
+        let one2 = one * one;
+        x = clamp01(x + 0.12 * shadows * (x * x) * (one2 * one2 * one2) * (65536.0 / 729.0));
+    }
+    if mids != 0.0 {
+        let one = 1.0 - x;
+        x = clamp01(x + 0.15 * mids * (x * x) * (one * one) * 16.0);
+    }
+    if highlights != 0.0 {
+        let x2 = x * x;
+        let one = 1.0 - x;
+        x = clamp01(x + 0.12 * highlights * (x2 * x2 * x2) * (one * one) * (65536.0 / 729.0));
+    }
+    if blacks != 0.0 {
+        let one = 1.0 - x;
+        let one2 = one * one;
+        x = clamp01(x + 0.2 * blacks * (one2 * one2));
+    }
+    if whites != 0.0 {
+        let x2 = x * x;
+        x = js::max(0.0, x + 0.2 * whites * (x2 * x2));
+    }
+    x + over
+}
+
+/// Build unclipped float32 output tone tables over `[0.0, 4.0]` (`3 * 4096`
+/// floats) plus per-channel top slopes (`3` floats) for single-shoulder HDR
+/// highlight recovery in the browser.
+pub fn hdr_output_luts(params: &[f64], out: &mut [f32], top_slopes: &mut [f32]) {
+    let mut reader = Reader::new(params);
+    let temperature = reader.next();
+    let balance = [reader.next(), reader.next(), reader.next()];
+    let contrast = reader.next();
+    let brightness = reader.next();
+    let gammas = [reader.next(), reader.next(), reader.next(), reader.next()];
+    let curves: Vec<Curve> = (0..4).map(|_| Curve::new(reader.points())).collect();
+    let tones = [reader.next(), reader.next(), reader.next(), reader.next(), reader.next()];
+    let tones_on = !quick_tones::is_identity(&tones);
+    let effective = [balance[0] + 0.35 * temperature, balance[1], balance[2] - 0.35 * temperature];
+    let step = HDR_LUT_MAX / ((HDR_LUT_LEN - 1) as f64);
+    for channel in 0..3 {
+        let exp = js::pow(2.0, -effective[channel]);
+        let b_exp = js::pow(2.0, -brightness);
+        let base = channel * HDR_LUT_LEN;
+        for index in 0..HDR_LUT_LEN {
+            let x = (index as f64) * step;
+            let mut value = curves[channel].tone_ext(gammas[channel], x);
+            if effective[channel] != 0.0 {
+                value = js::pow(js::max(0.0, value), exp);
+            }
+            value = curves[3].tone_ext(gammas[3], value);
+            if contrast != 0.0 {
+                value = js::min((value - 0.5) * (1.0 + contrast) + 0.5, 0.1 * value + 0.9);
+            }
+            if brightness != 0.0 {
+                value = js::pow(js::max(0.0, value), b_exp);
+            }
+            if tones_on {
+                value = apply_quick_tones_ext(&tones, value);
+            }
+            out[base + index] = js::max(0.0, value) as f32;
+        }
+        let slope = ((out[base + HDR_LUT_LEN - 1] as f64) - (out[base + HDR_LUT_LEN - 2] as f64)) / step;
+        top_slopes[channel] = js::max(0.0, slope) as f32;
+    }
+}
+
+#[inline]
+fn lookup_hdr_lut(lut: &[f32], slope: f32, value: f64) -> f64 {
+    if value <= 0.0 {
+        return js::max(0.0, lut[0] as f64);
+    }
+    if value >= HDR_LUT_MAX {
+        return js::max(0.0, (lut[HDR_LUT_LEN - 1] as f64) + (value - HDR_LUT_MAX) * (slope as f64));
+    }
+    let pos = (value / HDR_LUT_MAX) * ((HDR_LUT_LEN - 1) as f64);
+    let idx = pos as usize;
+    let frac = pos - (idx as f64);
+    let a = lut[idx] as f64;
+    let b = lut[idx + 1] as f64;
+    js::max(0.0, a + (b - a) * frac)
+}
+
+fn percentile_9995(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 1.0;
+    }
+    values.sort_by(|a, b| a.total_cmp(b));
+    let pos = (values.len() - 1) as f64 * 0.9995;
+    let low = pos.floor() as usize;
+    let high = (low + 1).min(values.len() - 1);
+    let frac = pos - (low as f64);
+    values[low] + (values[high] - values[low]) * frac
+}
+
+/// Apply unclipped HDR output LUTs + grading + ONE conservative ratio-preserving
+/// peak-adaptive smooth C1 shoulder (`k_min = 0.80`) + LCH/controls on RGBA8 +
+/// per-pixel `scale` (`>= 1.0`).
+#[allow(clippy::too_many_arguments)]
+pub fn edit_pixels_hdr(
+    source: &[u8],
+    scale: &[f32],
+    width: usize,
+    height: usize,
+    crop: [f64; 4],
+    hdr_luts: &[f32],
+    top_slopes: &[f32],
+    offsets: &[f32],
+    control_params: &[f64],
+    target: &mut [u8],
+    mut histograms: Option<&mut [u32]>,
+) {
+    let pixels = width * height;
+    let has_scale = scale.len() == pixels;
+    let graded = offsets.len() == 768 && offsets.iter().any(|v| *v != 0.0);
+
+    let eval_pixel = |p_idx: usize| -> [f64; 3] {
+        let base = p_idx * 4;
+        let s = if has_scale { scale[p_idx] as f64 } else { 1.0 };
+        let mut v = [
+            lookup_hdr_lut(&hdr_luts[0..HDR_LUT_LEN], top_slopes[0], (source[base] as f64 / 255.0) * s),
+            lookup_hdr_lut(&hdr_luts[HDR_LUT_LEN..2 * HDR_LUT_LEN], top_slopes[1], (source[base + 1] as f64 / 255.0) * s),
+            lookup_hdr_lut(&hdr_luts[2 * HDR_LUT_LEN..3 * HDR_LUT_LEN], top_slopes[2], (source[base + 2] as f64 / 255.0) * s),
+        ];
+        if graded {
+            let luma_f = v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+            let luma = (clamp01(luma_f) * 255.0).round() as usize;
+            for ch in 0..3 {
+                v[ch] = js::max(0.0, v[ch] + (offsets[ch * 256 + luma] as f64) / 255.0);
+            }
+        }
+        v
+    };
+
+    // Pass 1: 4x4 block-averaged 99.95% peak inside active crop.
+    let row0 = ((crop[1] * height as f64).floor() as isize).clamp(0, (height.saturating_sub(1)) as isize) as usize;
+    let row1 = ((crop[3] * height as f64).ceil() as isize).clamp((row0 + 1) as isize, height as isize) as usize;
+    let col0 = ((crop[0] * width as f64).floor() as isize).clamp(0, (width.saturating_sub(1)) as isize) as usize;
+    let col1 = ((crop[2] * width as f64).ceil() as isize).clamp((col0 + 1) as isize, width as isize) as usize;
+    let ch_h = row1 - row0;
+    let ch_w = col1 - col0;
+    let mut samples: Vec<f64> = if ch_h >= 4 && ch_w >= 4 {
+        let brs = ch_h / 4;
+        let bcs = ch_w / 4;
+        let mut out = Vec::with_capacity(brs * bcs);
+        for br in 0..brs {
+            let r0 = row0 + br * 4;
+            for bc in 0..bcs {
+                let c0 = col0 + bc * 4;
+                let mut rs = [0.0f64; 4];
+                for (dr, row_sum) in rs.iter_mut().enumerate() {
+                    let b = (r0 + dr) * width + c0;
+                    let m0 = { let v = eval_pixel(b); v[0].max(v[1]).max(v[2]) };
+                    let m1 = { let v = eval_pixel(b + 1); v[0].max(v[1]).max(v[2]) };
+                    let m2 = { let v = eval_pixel(b + 2); v[0].max(v[1]).max(v[2]) };
+                    let m3 = { let v = eval_pixel(b + 3); v[0].max(v[1]).max(v[2]) };
+                    *row_sum = (m0 + m1) + (m2 + m3);
+                }
+                out.push(((rs[0] + rs[1]) + (rs[2] + rs[3])) / 16.0);
+            }
+        }
+        out
+    } else {
+        let mut out = Vec::with_capacity(ch_h * ch_w);
+        for r in row0..row1 {
+            for c in col0..col1 {
+                let v = eval_pixel(r * width + c);
+                out.push(v[0].max(v[1]).max(v[2]));
+            }
+        }
+        out
+    };
+    let peak = js::max(1.0, percentile_9995(&mut samples));
+    let knee = crate::precal::adaptive_knee(peak);
+    let shoulder_on = peak > 1.0 + 1e-9 && knee < 1.0 - 1e-9;
+
+    // Pass 2: apply single ratio-preserving shoulder + optional LCH/controls.
+    let stage = !control_params.is_empty() && control_params[0] != 0.0;
+    if let Some(counts) = histograms.as_deref_mut() {
+        counts.fill(0);
+    }
+    let identity_lut: [u8; 768] = core::array::from_fn(|i| (i & 255) as u8);
+    let zero_offsets = [0.0f32; 768];
+
+    for p_idx in 0..pixels {
+        let base = p_idx * 4;
+        if source[base + 3] == 0 {
+            target[base] = 0;
+            target[base + 1] = 0;
+            target[base + 2] = 0;
+            target[base + 3] = 0;
+            continue;
+        }
+        let mut v = eval_pixel(p_idx);
+        if shoulder_on {
+            let m = v[0].max(v[1]).max(v[2]);
+            if m > knee {
+                let factor = crate::precal::ratio_c1_shoulder(m, knee, peak) / m;
+                v[0] *= factor;
+                v[1] *= factor;
+                v[2] *= factor;
+            }
+        }
+        let r = js::round(clamp01(v[0]) * 255.0) as u8;
+        let g = js::round(clamp01(v[1]) * 255.0) as u8;
+        let b = js::round(clamp01(v[2]) * 255.0) as u8;
+        target[base] = r;
+        target[base + 1] = g;
+        target[base + 2] = b;
+        target[base + 3] = 255;
+        if !stage
+            && let Some(counts) = histograms.as_deref_mut()
+        {
+            counts[r as usize] += 1;
+            counts[256 + g as usize] += 1;
+            counts[512 + b as usize] += 1;
+            counts[768 + luma_byte(r as f64, g as f64, b as f64)] += 1;
+        }
+    }
+    if stage {
+        let intermediate = target.to_vec();
+        edit_pixels(&intermediate, target, &identity_lut, &zero_offsets, control_params, histograms);
+    }
+}
 
 /// `outputLuts`. Parameters: temperature, balance (3), contrast, brightness,
 /// gammas (red, green, blue, master), then the red, green, blue and master

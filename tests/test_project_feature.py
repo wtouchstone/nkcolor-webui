@@ -806,3 +806,51 @@ def test_export_folder_follows_the_open_project_folder(browser):
     assert result["pure"] == expected
     assert result["viaFeature"] == expected
     assert result["unchangedFolder"] == ""
+
+
+def test_the_file_menu_closes_on_a_press_outside_it_and_on_escape(browser):
+    """User report (2026-12-04): "the file menu does not soft dismiss"."""
+    result = browser.evaluate(
+        """
+        (() => {
+          const {ProjectFeature} = globalThis.NkcolorProjectFeature;
+          const elements = makeProjectElements();
+          const menu = document.createElement('span');
+          menu.append(elements.fileMenuButton, elements.fileMenu);
+          const item = document.createElement('button');
+          elements.fileMenu.append(item);
+          const outside = document.createElement('div');
+          document.body.append(menu, outside);
+          const feature = new ProjectFeature({
+            elements, request: async () => folderReply('/'),
+            serializers: {openFolder: value => value, createFolder: value => value},
+            readStartPath: () => '/',
+          });
+          feature.bind();
+          const press = target => target.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+          const state = () => [elements.fileMenu.classList.contains('hidden'),
+                               elements.fileMenuButton.getAttribute('aria-expanded')];
+          elements.fileMenuButton.click();
+          const opened = state();
+          press(item);
+          const insidePress = state();
+          press(outside);
+          const outsidePress = state();
+          elements.fileMenuButton.click();
+          document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+          const escaped = state();
+          const focused = document.activeElement === elements.fileMenuButton;
+          feature.dispose();
+          menu.remove(); outside.remove();
+          return {opened, insidePress, outsidePress, escaped, focused};
+        })()
+        """
+    )
+
+    assert result == {
+        "opened": [False, "true"],
+        "insidePress": [False, "true"],
+        "outsidePress": [True, "false"],
+        "escaped": [True, "false"],
+        "focused": True,
+    }

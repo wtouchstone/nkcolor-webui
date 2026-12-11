@@ -302,6 +302,8 @@ def test_list_items_preserves_project_item_api_shape_and_order(tmp_path):
         "cache_ready": False,
         "cache_error": None,
         "thumbnail_version": 0,
+        # The scan pixels' hash: a rescan keeps the ID (2026-12-02)
+        "scan_hash": "a" * 64,
     }
     assert items[1]["active"] is True
 
