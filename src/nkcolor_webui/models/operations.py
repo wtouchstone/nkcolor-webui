@@ -253,21 +253,31 @@ class SavePrecalPresetRequest:
     stock: str
     development: str
     edit: EditInput
+    film: Optional[RollFilmRequest] = None
 
     @classmethod
     def from_mapping(cls, value: object) -> "SavePrecalPresetRequest":
         data = require_mapping(value, "Pre-calibration preset")
+        raw_film = data.get("film")
+        film = None if raw_film is None else RollFilmRequest.from_mapping(raw_film)
         return cls(
             stock=_preset_name(data.get("stock", ""), "stock"),
             development=_preset_name(data.get("development", ""), "development"),
             edit=EditInput.from_mapping(
-                {key: item for key, item in data.items() if key not in ("stock", "development")}
+                {
+                    key: item
+                    for key, item in data.items()
+                    if key not in ("stock", "development", "film")
+                }
             ),
+            film=film,
         )
 
     def to_mapping(self) -> dict:
         result = self.edit.to_mapping()
         result.update({"stock": self.stock, "development": self.development})
+        if self.film is not None:
+            result["film"] = self.film.to_mapping()
         return result
 
 

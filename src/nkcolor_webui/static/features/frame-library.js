@@ -69,11 +69,22 @@
         'thumbnail cache bytes',
       );
       this._controllers = new WeakMap();
+      this._sources = new WeakMap();
+      this._retries = new WeakMap();
+      this._retryTimers = new Map();
       this._images = new Set();
       this._sequence = 0;
       this._disposed = false;
-      this._visibilityActions = new WeakMap();
+      this._visibilityActions = new Map();
       this._observer = null;
+      this._useGeometryFallback = options.createIntersectionObserver === undefined
+        && options.visibility === undefined
+        && typeof root.IntersectionObserver === 'function';
+      this._visibilityFrame = null;
+      this._visibilityScrollListener = null;
+      this._visibilityResizeListener = null;
+      this._visibilityMarginPx = 600;
+      this._retryDelaysMs = [400, 1200, 2500];
       this._objectUrls = options.objectUrls || new ObjectUrlStore(options.urlApi || root.URL);
       this._visibility = options.visibility || this._createVisibility(options);
       this._loader = new ThumbnailBlobLoader({
@@ -84,6 +95,7 @@
         createAbortController: options.createAbortController,
       });
       this._onError = typeof options.onError === 'function' ? options.onError : noAction;
+      if (this._useGeometryFallback) this._bindVisibilityListeners();
     }
 
     get active() { return this._loader.active; }
@@ -91,6 +103,158 @@
     get cachedEntries() { return this._loader.cachedEntries; }
     get cachedBytes() { return this._loader.cachedBytes; }
     get disposed() { return this._disposed; }
+
+    _bindVisibilityListeners() {
+      const schedule = () => this._scheduleVisibilityCheck();
+      this._visibilityScrollListener = schedule;
+      this._visibilityResizeListener = schedule;
+      root.document?.addEventListener?.('scroll', this._visibilityScrollListener, {
+        capture: true,
+        passive: true,
+      });
+      root.addEventListener?.('resize', this._visibilityResizeListener, {passive: true});
+    }
+
+    _unbindVisibilityListeners() {
+      if (this._visibilityFrame !== null && typeof root.cancelAnimationFrame === 'function') {
+        root.cancelAnimationFrame(this._visibilityFrame);
+      }
+      this._visibilityFrame = null;
+      if (this._visibilityScrollListener) {
+        root.document?.removeEventListener?.('scroll', this._visibilityScrollListener, true);
+        this._visibilityScrollListener = null;
+      }
+      if (this._visibilityResizeListener) {
+        root.removeEventListener?.('resize', this._visibilityResizeListener);
+        this._visibilityResizeListener = null;
+      }
+    }
+
+    _scheduleVisibilityCheck() {
+      if (this._disposed || !this._useGeometryFallback) return;
+      if (!this._visibilityActions.size && !this._hasErroredImages()) return;
+      if (this._visibilityFrame !== null) return;
+      if (typeof root.requestAnimationFrame !== 'function') {
+        this.checkVisibility();
+        return;
+      }
+      this._visibilityFrame = root.requestAnimationFrame(() => {
+        this._visibilityFrame = null;
+        this.checkVisibility();
+      });
+    }
+
+    _hasErroredImages() {
+      for (const image of this._images) {
+        const controller = this._controllers.get(image);
+        if (controller && controller.error !== null) return true;
+      }
+      return false;
+    }
+
+    _isElementWithinMargin(element, marginPx) {
+      if (!element || !element.isConnected || typeof element.getBoundingClientRect !== 'function') {
+        return false;
+      }
+      let rect = element.getBoundingClientRect();
+      // In WebKit/Safari, an unloaded <img> with inline height: 100% inside a
+      // height: auto card can report 0 height before its image loads; fall
+      // back to the card's own box so IntersectionObserver misses never strand
+      // sidebar thumbnails.
+      if ((rect.width <= 0 || rect.height <= 0) && element.parentElement?.getBoundingClientRect) {
+        const parentRect = element.parentElement.getBoundingClientRect();
+        if (parentRect.width > 0 && parentRect.height > 0) rect = parentRect;
+      }
+      if (rect.width <= 0 && rect.height <= 0) return false;
+      const viewHeight = Number(root.innerHeight) || 0;
+      const viewWidth = Number(root.innerWidth) || 0;
+      if (viewHeight > 0 && (rect.bottom < -marginPx || rect.top > viewHeight + marginPx)) {
+        return false;
+      }
+      if (viewWidth > 0 && (rect.right < -marginPx || rect.left > viewWidth + marginPx)) {
+        return false;
+      }
+      const getStyle = typeof root.getComputedStyle === 'function' ? root.getComputedStyle : null;
+      let ancestor = element.parentElement;
+      while (ancestor && ancestor !== root.document?.body && ancestor !== root.document?.documentElement) {
+        const style = getStyle ? getStyle(ancestor) : null;
+        if (style) {
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+          const clipsY = style.overflowY === 'auto' || style.overflowY === 'scroll'
+            || style.overflowY === 'overlay' || style.overflowY === 'hidden';
+          const clipsX = style.overflowX === 'auto' || style.overflowX === 'scroll'
+            || style.overflowX === 'overlay' || style.overflowX === 'hidden';
+          if (clipsY || clipsX) {
+            const box = ancestor.getBoundingClientRect();
+            if (box.width <= 0 && box.height <= 0) return false;
+            if (clipsY && (rect.bottom < box.top - marginPx || rect.top > box.bottom + marginPx)) {
+              return false;
+            }
+            if (clipsX && (rect.right < box.left - marginPx || rect.left > box.right + marginPx)) {
+              return false;
+            }
+          }
+        }
+        ancestor = ancestor.parentElement;
+      }
+      return true;
+    }
+
+    checkVisibility(marginPx = this._visibilityMarginPx) {
+      if (this._disposed || !this._useGeometryFallback) return 0;
+      let triggered = 0;
+      for (const [element, action] of Array.from(this._visibilityActions.entries())) {
+        if (!this._visibilityActions.has(element)) continue;
+        if (!this._isElementWithinMargin(element, marginPx)) continue;
+        this._visibilityActions.delete(element);
+        this._observer?.unobserve(element);
+        triggered += 1;
+        if (action) action();
+      }
+      for (const image of Array.from(this._images)) {
+        const controller = this._controllers.get(image);
+        const sources = this._sources.get(image);
+        if (!controller || controller.error === null || !sources || this._retryTimers.has(image)) {
+          continue;
+        }
+        if (!this._isElementWithinMargin(image, marginPx)) continue;
+        this._retries.set(image, 0);
+        controller.setSources(sources);
+        triggered += 1;
+      }
+      return triggered;
+    }
+
+    _clearRetryTimer(image) {
+      const timer = this._retryTimers.get(image);
+      if (timer !== undefined) {
+        root.clearTimeout(timer);
+        this._retryTimers.delete(image);
+      }
+    }
+
+    _handleImageError(error, image) {
+      this._onError(error, image);
+      if (this._disposed || error?.name === 'AbortError') return;
+      const controller = this._controllers.get(image);
+      const sources = this._sources.get(image);
+      if (!controller || !sources || controller.error === null) return;
+      const attempt = this._retries.get(image) || 0;
+      if (attempt >= this._retryDelaysMs.length) return;
+      this._clearRetryTimer(image);
+      this._retries.set(image, attempt + 1);
+      const delay = this._retryDelaysMs[attempt];
+      const timer = root.setTimeout(() => {
+        this._retryTimers.delete(image);
+        if (this._disposed) return;
+        const current = this._controllers.get(image);
+        const currentSources = this._sources.get(image);
+        if (!current || !currentSources || current.error === null) return;
+        current.setSources(currentSources);
+        this._scheduleVisibilityCheck();
+      }, delay);
+      this._retryTimers.set(image, timer);
+    }
 
     _createVisibility(options) {
       const createObserver = options.createIntersectionObserver === undefined
@@ -117,6 +281,7 @@
         observe: (element, action) => {
           this._visibilityActions.set(element, action);
           this._observer.observe(element);
+          this._scheduleVisibilityCheck();
           return () => {
             this._observer.unobserve(element);
             this._visibilityActions.delete(element);
@@ -134,7 +299,7 @@
         visibility: this._visibility,
         loading: this._loader,
         objectUrls: this._objectUrls,
-        onError: error => this._onError(error, image),
+        onError: error => this._handleImageError(error, image),
       });
       this._controllers.set(image, controller);
       this._images.add(image);
@@ -143,12 +308,16 @@
 
     load(image, sources) {
       if (this._disposed) return false;
+      this._clearRetryTimer(image);
+      this._retries.set(image, 0);
+      this._sources.set(image, sources);
       const primary = typeof sources === 'string'
         ? sources
         : sources?.scan || sources?.preview || sources?.framing || sources?.fallback || '';
       if (primary) image.dataset.thumbnailUrl = primary;
       else delete image.dataset.thumbnailUrl;
       this._controller(image).setSources(sources);
+      this._scheduleVisibilityCheck();
       return true;
     }
 
@@ -159,6 +328,9 @@
     }
 
     release(image) {
+      this._clearRetryTimer(image);
+      this._retries.delete(image);
+      this._sources.delete(image);
       const controller = this._controllers.get(image);
       if (!controller) return false;
       this._observer?.unobserve(image);
@@ -198,9 +370,12 @@
     dispose() {
       if (this._disposed) return;
       this._disposed = true;
+      this._unbindVisibilityListeners();
+      for (const timer of this._retryTimers.values()) root.clearTimeout(timer);
+      this._retryTimers.clear();
       for (const image of Array.from(this._images)) this.release(image);
       this._observer?.disconnect?.();
-      this._visibilityActions = new WeakMap();
+      this._visibilityActions.clear();
       this._loader.close('frame library disposed');
       this._objectUrls.clear();
     }
@@ -239,6 +414,9 @@
       ).bind(thumbnails);
       this._invalidateThumbnail = typeof thumbnails.invalidate === 'function'
         ? thumbnails.invalidate.bind(thumbnails)
+        : noAction;
+      this._checkThumbnailVisibility = typeof thumbnails.checkVisibility === 'function'
+        ? thumbnails.checkVisibility.bind(thumbnails)
         : noAction;
       this._readEdit = typeof options.readEdit === 'function' ? options.readEdit : (() => ({}));
       this._readPrecalibration = typeof options.readPrecalibration === 'function'
@@ -331,6 +509,7 @@
       } else if (cardBounds.bottom > railBounds.bottom) {
         rail.scrollTop += cardBounds.bottom - railBounds.bottom;
       }
+      this._checkThumbnailVisibility();
       return true;
     }
 
@@ -778,6 +957,7 @@
     renderEdit() {
       if (this._disposed) return false;
       this._list.set(this._views());
+      this._checkThumbnailVisibility();
       return true;
     }
 

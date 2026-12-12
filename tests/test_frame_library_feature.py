@@ -690,3 +690,88 @@ def test_a_rescan_of_the_same_file_changes_the_thumbnail_url(browser):
 
     assert result["same"] == result["first"]
     assert result["rescan"] != result["first"]
+
+
+def test_sidebar_thumbnails_load_after_unhiding_scrolling_and_transient_failure(browser):
+    """Reported Safari defect: sidebar thumbnails only partially loaded when
+    IntersectionObserver missed display:none->block / rail scrolling or after
+    a transient load error."""
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ImageThumbnail, ThumbnailBlobLoader} = NkcolorImageThumbnail;
+          const {ObjectUrlStore} = NkcolorBrowserResources;
+          const {ThumbnailPipeline} = NkcolorFrameLibraryFeature;
+          const NativeObserver = window.IntersectionObserver;
+          // Simulate Safari missing IntersectionObserver callbacks completely.
+          window.IntersectionObserver = class SilentObserver {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+          };
+          const rail = document.createElement('aside');
+          rail.style.cssText = 'position:fixed;top:0;left:0;width:220px;height:240px;overflow-y:scroll;display:none';
+          const list = document.createElement('div');
+          rail.append(list);
+          document.body.append(rail);
+          const attempts = new Map();
+          const loaded = [];
+          const pipeline = new ThumbnailPipeline({
+            components: {ImageThumbnail, ThumbnailBlobLoader, ObjectUrlStore},
+            concurrency: 4,
+            loadBlob: async url => {
+              const count = (attempts.get(url) || 0) + 1;
+              attempts.set(url, count);
+              // Fail the second card once to prove automatic retry recovers it.
+              if (url === '/thumb/1.jpg' && count === 1) throw new Error('temporary drop');
+              loaded.push(url);
+              return new Blob(['ok'], {type: 'image/jpeg'});
+            },
+          });
+          pipeline._retryDelaysMs = [20, 40];
+          const images = [];
+          for (let i = 0; i < 12; i += 1) {
+            const card = document.createElement('article');
+            card.style.cssText = 'width:200px;height:200px;margin-bottom:10px';
+            const img = document.createElement('img');
+            card.append(img);
+            list.append(card);
+            images.push(img);
+            pipeline.load(img, `/thumb/${i}.jpg`);
+          }
+          await new Promise(resolve => setTimeout(resolve, 40));
+          const whileHidden = loaded.length;
+
+          // Unhide the rail (like switching from Scan/Pre-calibration to Edit).
+          rail.style.display = 'block';
+          pipeline.checkVisibility();
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const afterUnhide = loaded.slice().sort();
+
+          // Scroll through the middle and bottom of the rail so every card enters the 600px margin.
+          rail.scrollTop = Math.floor(rail.scrollHeight / 2);
+          rail.dispatchEvent(new Event('scroll', {bubbles: false}));
+          await new Promise(resolve => setTimeout(resolve, 80));
+          rail.scrollTop = rail.scrollHeight;
+          rail.dispatchEvent(new Event('scroll', {bubbles: false}));
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const afterScroll = loaded.slice().sort();
+
+          pipeline.dispose();
+          rail.remove();
+          window.IntersectionObserver = NativeObserver;
+          return {
+            whileHidden,
+            afterUnhideCount: afterUnhide.length,
+            retriedThumb1: attempts.get('/thumb/1.jpg'),
+            afterScrollCount: afterScroll.length,
+          };
+        })()
+        """
+    )
+
+    assert result["whileHidden"] == 0
+    assert result["afterUnhideCount"] >= 4
+    assert result["retriedThumb1"] == 2
+    assert result["afterScrollCount"] == 12
+

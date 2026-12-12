@@ -17,7 +17,13 @@ from ._values import (
     text,
     thaw_json,
 )
-from .operations import EXPORT_BIT_DEPTHS, EXPORT_FORMAT_ERROR, EXPORT_FORMATS, FRAME_LIGHTS
+from .operations import (
+    EXPORT_BIT_DEPTHS,
+    EXPORT_FORMAT_ERROR,
+    EXPORT_FORMATS,
+    FRAME_LIGHTS,
+    RollFilmRequest,
+)
 from .project import ProjectItemApiRecord
 from .requests import EditInput
 from .shared_state import SharedStateEnvelope
@@ -270,6 +276,7 @@ class PrecalPresetItem:
     edit: EditInput
     built_in: bool
     format: Optional[str] = None
+    film: Optional[RollFilmRequest] = None
 
     @classmethod
     def from_mapping(cls, value: object) -> "PrecalPresetItem":
@@ -277,6 +284,8 @@ class PrecalPresetItem:
         required = ("id", "stock", "development", "built_in")
         if any(name not in data for name in required):
             raise ValueError("Pre-calibration preset item is missing a required field")
+        raw_film = data.get("film")
+        film = None if raw_film is None else RollFilmRequest.from_mapping(raw_film)
         return cls(
             id=text(data["id"], "Pre-calibration preset id", empty=False),
             stock=text(data["stock"], "Pre-calibration stock", empty=False),
@@ -285,11 +294,12 @@ class PrecalPresetItem:
                 {
                     key: item
                     for key, item in data.items()
-                    if key not in ("id", "stock", "development", "built_in", "format")
+                    if key not in ("id", "stock", "development", "built_in", "format", "film")
                 }
             ),
             built_in=boolean(data["built_in"], "Pre-calibration built-in flag"),
             format=optional_text(data.get("format"), "Pre-calibration preset format"),
+            film=film,
         )
 
     def to_mapping(self) -> dict:
@@ -304,6 +314,8 @@ class PrecalPresetItem:
         )
         if self.format is not None:
             result["format"] = self.format
+        if self.film is not None:
+            result["film"] = self.film.to_mapping()
         return result
 
 

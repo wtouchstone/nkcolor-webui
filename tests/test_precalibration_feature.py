@@ -1910,3 +1910,113 @@ def test_a_late_gpu_thumbnail_never_replaces_the_exact_one(browser, preview_dela
     assert result["shown"][-1] == "client:exact", result
     if preview_delay == 0:
         assert "client:gpu" in result["shown"], result
+
+
+def test_precalibration_presets_save_all_settings_and_override_existing_curves(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const panel=document.createElement('aside'),controls=document.createElement('section');
+          const grid=document.createElement('div'),status=document.createElement('span');
+          const toggle=document.createElement('input');toggle.type='checkbox';
+          const presetSelect=document.createElement('select');
+          panel.append(controls,grid,status,toggle,presetSelect);
+          document.body.append(panel);
+          const state={
+            curves:{red:[[0,0],[.5,.6],[1,1]],green:[[0,0],[1,1]],blue:[[0,0],[1,1]]},
+            density_curves:{red:[[0,0],[.7,.85],[1.6,1.6]],green:[[0,0],[1.6,1.6]],blue:[[0,0],[1.6,1.6]]},
+            matrix:[[1,.1,0],[0,1,0],[0,0,1]],
+            shadow_rolloff:true,
+            film:{type:'ecn2',ecn2_development:false,balance:'tungsten'},
+          };
+          const savedPayloads=[];
+          const filmWrites=[];
+          let presetList=[
+            {
+              id:'neutral',stock:'Any stock',development:'No pre-calibration',built_in:true,
+              curves:{},matrix:[[1,0,0],[0,1,0],[0,0,1]],shadow_rolloff:false,
+              film:{type:'c41',ecn2_development:false,balance:'daylight'},
+            },
+          ];
+          const controller=makePrecalibrationFeature({
+            elements:{panel,controls,grid,status,clientToggle:toggle,presetSelect},
+            services:{
+              captureForFrame:()=>null,selectItem:()=>{},loadHistogram:()=>{},
+              readDensityCurve:ch=>state.curves[ch],
+              writeDensityCurve:(ch,pts)=>{state.curves[ch]=pts},
+              readDensityCurves:()=>state.density_curves,
+              writeDensityCurves:(dc,fallback)=>{
+                if(!dc){state.density_curves=null;return}
+                state.density_curves=dc;
+                if(fallback)state.curves={...state.curves,...fallback};
+              },
+              readMatrix:()=>state.matrix,
+              writeMatrix:m=>{state.matrix=m},
+              readShadowRolloff:()=>state.shadow_rolloff,
+              writeShadowRolloff:v=>{state.shadow_rolloff=Boolean(v)},
+              readFilm:()=>state.film,
+              writeFilm:f=>{filmWrites.push(f);state.film={...f}},
+              requestPresetList:async()=>({presets:presetList}),
+              serializePreset:value=>value,
+              requestPresetSave:async payload=>{
+                savedPayloads.push(JSON.parse(JSON.stringify(payload)));
+                const item={...payload,id:'vision3-500t-ecn-2',built_in:false};
+                presetList=[...presetList,item];
+                return item;
+              },
+              drawDensity:()=>{},commitBatchEdits:()=>{},scheduleSharedState:()=>{},rebuild:()=>{},
+            },
+          });
+          await controller.loadPresets();
+          const saved=await controller.saveNamedPreset('Vision3 500T','ECN-2');
+
+          // Mutate the roll to completely different existing curves, matrix, shadow_rolloff, and film.
+          state.curves={red:[[0,0],[.5,.2],[1,1]],green:[[0,0],[1,1]],blue:[[0,0],[1,1]]};
+          state.density_curves={red:[[0,0],[.4,.1],[1.4,1.4]],green:[[0,0],[1.4,1.4]],blue:[[0,0],[1.4,1.4]]};
+          state.matrix=[[1,-.2,0],[0,1,0],[0,0,1]];
+          state.shadow_rolloff=false;
+          state.film={type:'c41',ecn2_development:true,balance:'daylight'};
+          const matchedBefore=controller.syncPresetSelection();
+
+          // Apply the saved preset: it must override every setting including density_curves and film.
+          controller.applyPreset('vision3-500t-ecn-2');
+          const afterSaved=JSON.parse(JSON.stringify(state));
+          const matchedAfterSaved=controller.syncPresetSelection();
+
+          // Apply neutral: it must clear existing density_curves and reset film, matrix, shadow_rolloff.
+          controller.applyPreset('neutral');
+          const afterNeutral=JSON.parse(JSON.stringify(state));
+          const matchedAfterNeutral=controller.syncPresetSelection();
+
+          controller.dispose();panel.remove();
+          return {
+            savedId:saved.id,
+            payload:savedPayloads[0],
+            matchedBefore,
+            afterSaved,
+            matchedAfterSaved,
+            afterNeutral,
+            matchedAfterNeutral,
+            filmWrites,
+          };
+        })()
+        """
+    )
+
+    assert result["savedId"] == "vision3-500t-ecn-2"
+    assert result["payload"]["film"] == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten"}
+    assert result["payload"]["density_curves"]["red"] == [[0, 0], [0.7, 0.85], [1.6, 1.6]]
+    assert result["payload"]["shadow_rolloff"] is True
+    assert result["matchedBefore"] == "custom"
+    assert result["afterSaved"]["density_curves"]["red"] == [[0, 0], [0.7, 0.85], [1.6, 1.6]]
+    assert result["afterSaved"]["matrix"][0][1] == 0.1
+    assert result["afterSaved"]["shadow_rolloff"] is True
+    assert result["afterSaved"]["film"] == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten"}
+    assert result["matchedAfterSaved"] == "vision3-500t-ecn-2"
+    assert result["afterNeutral"]["density_curves"] is None
+    assert result["afterNeutral"]["curves"]["red"] == [[0, 0], [1, 1]]
+    assert result["afterNeutral"]["matrix"] == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    assert result["afterNeutral"]["shadow_rolloff"] is False
+    assert result["afterNeutral"]["film"] == {"type": "c41", "ecn2_development": False, "balance": "daylight"}
+    assert result["matchedAfterNeutral"] == "neutral"
+

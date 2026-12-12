@@ -7,6 +7,7 @@ from typing import Mapping, Optional, Tuple
 
 from ._values import (
     EMPTY_MAPPING,
+    boolean,
     extras_from,
     freeze_mapping,
     integer,
@@ -135,11 +136,37 @@ class SharedStateFileRecord:
         return result
 
 
+def _optional_preset_film(value: object) -> Optional[Mapping[str, object]]:
+    if value is None:
+        return None
+    data = require_mapping(value, "preset film settings")
+    film_type = text(data.get("type", "c41"), "film type")
+    if film_type not in ("c41", "ecn2"):
+        raise ValueError("film type must be c41 or ecn2")
+    balance = text(data.get("balance", "daylight"), "film balance")
+    if balance not in ("daylight", "tungsten"):
+        raise ValueError("film balance must be daylight or tungsten")
+    ecn2_development = (
+        boolean(data.get("ecn2_development", False), "ecn2_development")
+        if film_type == "c41"
+        else False
+    )
+    return freeze_mapping(
+        {
+            "type": film_type,
+            "ecn2_development": ecn2_development,
+            "balance": balance,
+        },
+        "preset film settings",
+    )
+
+
 @dataclass(frozen=True)
 class PrecalPresetFileRecord:
     stock: str
     development: str
     edit: EditInput
+    film: Optional[Mapping[str, object]] = None
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
 
     @classmethod
@@ -151,15 +178,17 @@ class PrecalPresetFileRecord:
         development = text(data.get("development", ""), "preset development").strip()
         if not stock or not development:
             raise ValueError("preset stock and development must not be blank")
+        film = _optional_preset_film(data.get("film"))
         edit_fields = {
             key: item
             for key, item in data.items()
-            if key not in ("format", "stock", "development")
+            if key not in ("format", "stock", "development", "film")
         }
         return cls(
             stock=stock,
             development=development,
             edit=EditInput.from_mapping(edit_fields),
+            film=film,
         )
 
     def to_mapping(self) -> dict:
@@ -169,6 +198,8 @@ class PrecalPresetFileRecord:
             "development": self.development,
         }
         result.update(self.edit.to_mapping())
+        if self.film is not None:
+            result["film"] = thaw_json(self.film)
         return result
 
 

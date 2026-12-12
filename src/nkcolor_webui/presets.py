@@ -9,7 +9,6 @@ from typing import Dict, List, Mapping
 
 from nkcolor.nikon import EditSettings
 
-from .models.persistence import PrecalPresetFileRecord, ScanPresetFileRecord
 from .state_store import write_durable
 
 
@@ -45,6 +44,8 @@ SCAN_SETTING_KEYS = (
     "saveThumbnail",
 )
 
+from .models.persistence import PrecalPresetFileRecord, ScanPresetFileRecord  # noqa: E402
+
 
 class PresetStore:
     def __init__(self, root: Path):
@@ -60,6 +61,7 @@ class PresetStore:
                 "curves": {},
                 "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
                 "shadow_rolloff": False,
+                "film": {"type": "c41", "ecn2_development": False, "balance": "daylight"},
                 "built_in": True,
             }
         ]
@@ -96,6 +98,8 @@ class PresetStore:
         }
         if isinstance(data.get("density_curves"), Mapping):
             value["density_curves"] = data["density_curves"]
+        if isinstance(data.get("film"), Mapping):
+            value["film"] = data["film"]
         value = PrecalPresetFileRecord.from_mapping(value).to_mapping()
         write_durable(self.root / f"{slug}.json", json.dumps(value, indent=2) + "\n")
         return {**value, "id": slug, "built_in": False}

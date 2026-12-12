@@ -578,8 +578,11 @@
     const source = record(value, 'Pre-calibration preset');
     const stock = presetName(source.stock === undefined ? '' : source.stock, 'stock');
     const development = presetName(source.development === undefined ? '' : source.development, 'development');
-    const edit = adaptEditInput(extraFields(source, ['stock', 'development']));
-    return {...edit, stock, development};
+    const film = source.film === undefined || source.film === null
+      ? undefined
+      : serializeRollFilmRequest(source.film);
+    const edit = adaptEditInput(extraFields(source, ['stock', 'development', 'film']));
+    return film === undefined ? {...edit, stock, development} : {...edit, stock, development, film};
   }
 
   function serializeSavePrecalPresetRequest(value) {

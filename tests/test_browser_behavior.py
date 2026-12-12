@@ -420,7 +420,12 @@ def test_shipped_page_gives_matrix_and_presets_to_precalibration_feature(browser
           crosstalkMin: document.getElementById('matrix01').min,
           crosstalkMax: document.getElementById('matrix01').max,
           preset: document.getElementById('preset').onchange !== null,
-          save: document.getElementById('savePreset').onclick !== null,
+          legacyCurveSaverRemoved: [
+            document.getElementById('presetStock'),
+            document.getElementById('presetDevelopment'),
+            document.getElementById('savePreset'),
+          ].every(value => value === null),
+          preferencesPresetSaver: document.getElementById('preferenceSavePreset') !== null,
           owned: precalibrationFeature._matrixHost === document.getElementById('matrixControls'),
         }))()
         """
@@ -432,7 +437,8 @@ def test_shipped_page_gives_matrix_and_presets_to_precalibration_feature(browser
         "crosstalkMin": "-0.5",
         "crosstalkMax": "0.5",
         "preset": True,
-        "save": True,
+        "legacyCurveSaverRemoved": True,
+        "preferencesPresetSaver": True,
         "owned": True,
     }
 

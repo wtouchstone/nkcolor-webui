@@ -213,15 +213,16 @@
       const matrixEnabled = Boolean(elements.matrixHost);
       if (matrixEnabled) requireFunction(components.RangeControl, 'RangeControl');
       const presetElements = {
-        select: elements.presetSelect,
-        stock: elements.presetStock,
-        development: elements.presetDevelopment,
-        save: elements.presetSave,
+        select: elements.presetSelect || null,
+        stock: elements.presetStock || null,
+        development: elements.presetDevelopment || null,
+        save: elements.presetSave || null,
       };
       const presetEnabled = Object.values(presetElements).some(Boolean);
       if (presetEnabled) {
-        for (const [name, element] of Object.entries(presetElements)) {
-          requireElement(element, `preset ${name}`);
+        requireElement(presetElements.select, 'preset select');
+        for (const name of ['stock', 'development', 'save']) {
+          if (presetElements[name]) requireElement(presetElements[name], `preset ${name}`);
         }
       }
       const matrixStateEnabled = matrixEnabled || presetEnabled;
@@ -392,6 +393,18 @@
         pickGrey: optionalFunction(services.pickGrey, 'pickGrey', null),
         // Escape turns the dropper off where its switch lives
         onDropperEscape: optionalFunction(services.onDropperEscape, 'onDropperEscape', () => this.setGreyDropper(false)),
+        readDensityCurves: optionalFunction(
+          services.readDensityCurves,
+          'readDensityCurves',
+          () => null,
+        ),
+        writeDensityCurves: optionalFunction(
+          services.writeDensityCurves,
+          'writeDensityCurves',
+          null,
+        ),
+        readFilm: optionalFunction(services.readFilm, 'readFilm', () => null),
+        writeFilm: optionalFunction(services.writeFilm, 'writeFilm', null),
         requestPresetList: presetEnabled
           ? requireFunction(services.requestPresetList, 'requestPresetList')
           : optionalFunction(services.requestPresetList, 'requestPresetList'),
@@ -579,9 +592,11 @@
         });
         analysisElements.reset.onclick = () => this.resetAnalysis();
       }
+      this._densityCurvesEqual = typeof components.curveFunctionsEqual === 'function'
+        ? components.curveFunctionsEqual
+        : null;
       if (densityEnabled) {
         this._evaluateCurve = components.evaluateCurve;
-        this._densityCurvesEqual = components.curveFunctionsEqual;
         this._histogramValueAt = components.histogramValueAt;
         this._densityHistogramView = new components.HistogramView({
           mode: 'density-svg',
@@ -618,7 +633,7 @@
       if (this._shadowRolloff) this._shadowRolloff.onchange = () => this._writeShadowRolloff();
       if (presetEnabled) {
         presetElements.select.onchange = () => this._applySelectedPreset();
-        presetElements.save.onclick = () => this._savePreset();
+        if (presetElements.save) presetElements.save.onclick = () => this._savePreset();
       }
 
       if (this.controls.parentNode !== this.panel) this.panel.append(this.controls);
@@ -1460,8 +1475,35 @@
       return [...this._presetValues];
     }
 
+    _curvesMatch(first, second) {
+      if (typeof this._densityCurvesEqual === 'function') {
+        return this._densityCurvesEqual(first, second);
+      }
+      if (!Array.isArray(first) || !Array.isArray(second) || first.length !== second.length) {
+        return false;
+      }
+      return first.every((point, index) => (
+        Math.abs(Number(point[0]) - Number(second[index][0])) <= 1e-4
+        && Math.abs(Number(point[1]) - Number(second[index][1])) <= 1e-4
+      ));
+    }
+
     _matchesPreset(preset) {
       if (!preset) return false;
+      const rollFilm = this.services.readFilm(this.model);
+      if (preset.film && rollFilm) {
+        const rollType = String(rollFilm.type || 'c41');
+        const presetType = String(preset.film.type || 'c41');
+        const rollEcn2 = rollType === 'c41' && Boolean(rollFilm.ecn2_development);
+        const presetEcn2 = presetType === 'c41' && Boolean(preset.film.ecn2_development);
+        if (
+          rollType !== presetType
+          || rollEcn2 !== presetEcn2
+          || String(rollFilm.balance || 'daylight') !== String(preset.film.balance || 'daylight')
+        ) {
+          return false;
+        }
+      }
       const rollShadow = Boolean(this.services.readShadowRolloff(this.model));
       const presetShadow = Boolean(preset.shadow_rolloff);
       if (rollShadow !== presetShadow) return false;
@@ -1474,12 +1516,24 @@
           }
         }
       }
+      const rollDensityCurves = this.services.readDensityCurves(this.model);
       for (const channel of DENSITY_CHANNELS) {
+        if (
+          Array.isArray(preset.density_curves?.[channel])
+          && Array.isArray(rollDensityCurves?.[channel])
+        ) {
+          const current = cloneCurve(rollDensityCurves[channel]);
+          const target = preset.density_curves[channel].map(
+            point => [Number(point[0]), Number(point[1])],
+          );
+          if (!this._curvesMatch(current, target)) return false;
+          continue;
+        }
         const current = cloneCurve(this.services.readDensityCurve(channel, this.model));
         const target = (preset.curves?.[channel] || identityCurve()).map(
           point => [Number(point[0]), Number(point[1])],
         );
-        if (!this.components.curveFunctionsEqual(current, target)) return false;
+        if (!this._curvesMatch(current, target)) return false;
       }
       return true;
     }
@@ -1535,19 +1589,60 @@
       );
       if (!preset) return false;
       this._presetElements.select.value = String(preset.id);
-      for (const channel of DENSITY_CHANNELS) {
-        const points = (preset.curves?.[channel] || identityCurve()).map(
-          point => [Number(point[0]), Number(point[1])],
+      const hasDensityCurves = Boolean(
+        preset.density_curves
+        && typeof preset.density_curves === 'object'
+        && DENSITY_CHANNELS.some(channel => Array.isArray(preset.density_curves[channel])),
+      );
+      if (hasDensityCurves && this.services.writeDensityCurves) {
+        const nextDensity = Object.fromEntries(
+          DENSITY_CHANNELS
+            .filter(channel => Array.isArray(preset.density_curves[channel]))
+            .map(channel => [
+              channel,
+              preset.density_curves[channel].map(point => [Number(point[0]), Number(point[1])]),
+            ]),
         );
-        this.services.writeDensityCurve(channel, points, this.model);
+        const fallbackCurves = Object.fromEntries(
+          DENSITY_CHANNELS.map(channel => [
+            channel,
+            (preset.curves?.[channel] || identityCurve()).map(
+              point => [Number(point[0]), Number(point[1])],
+            ),
+          ]),
+        );
+        this.services.writeDensityCurves(nextDensity, fallbackCurves, this.model);
+      } else {
+        if (this.services.writeDensityCurves) {
+          this.services.writeDensityCurves(null, null, this.model);
+        }
+        for (const channel of DENSITY_CHANNELS) {
+          const points = (preset.curves?.[channel] || identityCurve()).map(
+            point => [Number(point[0]), Number(point[1])],
+          );
+          this.services.writeDensityCurve(channel, points, this.model);
+        }
       }
       this.services.clearDensityHistory();
-      this.services.writeMatrix(preset.matrix.map(row => row.map(Number)), this.model);
+      this.setDensitySources(null);
+      const matrix = Array.isArray(preset.matrix)
+        ? preset.matrix.map(row => row.map(Number))
+        : identityMatrix();
+      this.services.writeMatrix(matrix, this.model);
       this.services.writeShadowRolloff(Boolean(preset.shadow_rolloff), this.model);
-      this._presetElements.stock.value = preset.stock === 'Any stock' ? '' : preset.stock;
-      this._presetElements.development.value = (
-        preset.development === 'No pre-calibration' ? '' : preset.development
-      );
+      if (preset.film && this.services.writeFilm) {
+        Promise.resolve(this.services.writeFilm(preset.film, this.model)).catch(error => {
+          if (!this.disposed) this.services.setStatus(error.message || String(error));
+        });
+      }
+      if (this._presetElements.stock) {
+        this._presetElements.stock.value = preset.stock === 'Any stock' ? '' : preset.stock;
+      }
+      if (this._presetElements.development) {
+        this._presetElements.development.value = (
+          preset.development === 'No pre-calibration' ? '' : preset.development
+        );
+      }
       this.syncMatrix();
       this.services.drawDensity();
       this.services.commitBatchEdits(this.model);
@@ -1562,11 +1657,13 @@
     }
 
     _presetSnapshot(stockOverride = null, developmentOverride = null) {
-      return {
-        stock: stockOverride === null ? this._presetElements.stock.value : String(stockOverride),
+      const snapshot = {
+        stock: stockOverride === null
+          ? (this._presetElements.stock?.value || '')
+          : String(stockOverride),
         development: (
           developmentOverride === null
-            ? this._presetElements.development.value
+            ? (this._presetElements.development?.value || '')
             : String(developmentOverride)
         ),
         curves: Object.fromEntries(DENSITY_CHANNELS.map(channel => [
@@ -1576,6 +1673,25 @@
         matrix: this._matrixSnapshot(),
         shadow_rolloff: Boolean(this.services.readShadowRolloff(this.model)),
       };
+      const densityCurves = this.services.readDensityCurves(this.model);
+      if (densityCurves && typeof densityCurves === 'object') {
+        const cloned = Object.fromEntries(
+          DENSITY_CHANNELS
+            .filter(channel => Array.isArray(densityCurves[channel]))
+            .map(channel => [channel, cloneCurve(densityCurves[channel])]),
+        );
+        if (Object.keys(cloned).length) snapshot.density_curves = cloned;
+      }
+      const film = this.services.readFilm(this.model);
+      if (film && typeof film === 'object') {
+        const type = String(film.type || 'c41');
+        snapshot.film = {
+          type,
+          ecn2_development: type === 'c41' && Boolean(film.ecn2_development),
+          balance: String(film.balance || 'daylight'),
+        };
+      }
+      return snapshot;
     }
 
     async saveNamedPreset(stock, development) {
@@ -2059,7 +2175,7 @@
       if (this._presetEnabled) {
         this._presetRequestVersion += 1;
         this._presetElements.select.onchange = null;
-        this._presetElements.save.onclick = null;
+        if (this._presetElements.save) this._presetElements.save.onclick = null;
         this._presetValues = [];
       }
       if (this._shadowRolloff) this._shadowRolloff.onchange = null;

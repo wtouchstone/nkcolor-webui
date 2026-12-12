@@ -73,19 +73,21 @@ EXPECTED_STYLE_HASHES = {
     # 2026-12-10: moved default visible floating help paragraphs into title
     # tooltips across Edit, Export, and Preferences, and set #followSession
     # default to "Follow session".
+    # 2026-12-11: added Pre-calibration presets to Preferences and removed the
+    # old Stock + development curve-saving form from the Pre-calibration tab.
     (1280, 900): {
-        "scan": "e44d3b588b7d4e5b7f6ab0d492118c92180d768b90677393a65be12f2eceb142",
-        "precalibration": "67ba46ca1d64bedfc0f508e2b46d35601f2e2c97f503f085f151596640554e21",
-        "edit": "db067263c8ca7cf0588743107dbeffaf747d020f3a324f3f0ea099d057a0f2f8",
-        "export": "7b9cfcab72407840774264d114b58785171167f315202d59c835b1af90527f9b",
-        "viewer": "9db946d30dda5efa1a0d7e2158b88badca4ae03691424980d8d60bb29b7811bb",
+        "scan": "d4e5968c5c509f9f0bf4d3508d8effb9c05b6a2728bac7dd0acd225243fd969d",
+        "precalibration": "a88dd1fdd1bb9a92d958b274eb43a27ecb7dd7842743c09cace61692b0825473",
+        "edit": "dee81d4c2db2f6dac51bddc331bd0b3c205b368af5a7995843dd229fcbdbe3c8",
+        "export": "d9bab024c98e7a36b9f77bb508ce4c002ca62d2c4056c399dd91a7dcc2c0b170",
+        "viewer": "57878c0f3305270b33667b45c6400822f45fbccacc161350d9505e78d95b3c4d",
     },
     (780, 700): {
-        "scan": "7dd33ee0e61dc87e07e9ec20a72d96a30e62f56805d054db6adab534cd9ef444",
-        "precalibration": "f0fb1e76131fc71ee987ad32c2473eaac2faa8f2bf24c0fa0443042979a6aef7",
-        "edit": "915387954235055ceadabfb4ef5d9c45586f143a2ff215ca667dfd1088adf795",
-        "export": "668cef89797d82c00387bde99e46c16f3b3e56a10a3fdcbea36510a6c65a2712",
-        "viewer": "d2f9122265113ce42b531ef5e2921bb0fb698260c9953f1608a71c251edb8f0d",
+        "scan": "13595a2a47b3195958d2efce60422555a8eed5c00b1dad264db01661339a3faa",
+        "precalibration": "b3f19a9097c79d53feb6895a33b112306198b948921c40a393ac0d7995f7a4f1",
+        "edit": "c18383c1e356f78614a70314943cac17c1dbadc503b582ce6ebe9a710ce52155",
+        "export": "4b796849467df89f5dca6ed63b826a13cdc7948c4bc60d2c2a13183ba3409ada",
+        "viewer": "85689c98086d9f747ea0423bd5a0bf0ff3a3151dd45f8519158b4fa2b2633159",
     },
 }
 

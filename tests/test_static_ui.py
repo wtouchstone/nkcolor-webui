@@ -1336,7 +1336,7 @@ def test_work_status_and_bounded_background_thumbnail_loading_are_present():
     assert "IntersectionObserver" in frame_library
     assert "new ThumbnailBlobLoader" in frame_library
     assert "this._active < this._concurrency" in (STATIC / "image-thumbnail.js").read_text()
-    assert "Math.min(6,Number(navigator.hardwareConcurrency)||4)" in javascript
+    assert "Math.min(4,Number(navigator.hardwareConcurrency)||4)" in javascript
     assert "/api/scanner/frame-thumbnail.jpg" not in javascript
     assert "/api/scanner/frame-thumbnail.jpg" not in application
 

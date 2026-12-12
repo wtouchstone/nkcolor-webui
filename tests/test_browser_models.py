@@ -357,7 +357,10 @@ def test_precal_preset_request_matches_python_and_preserves_edit_fields():
     source = {
         "stock": " Portra 400 ",
         "development": " ECN-2 ",
+        "film": {"type": "c41", "ecn2_development": True, "balance": "daylight"},
         "curves": {"red": [[0, 0], [1, 1]]},
+        "density_curves": {"red": [[0.0, 0.0], [1.5, 1.5]]},
+        "shadow_rolloff": True,
         "future_preset": {"version": 2},
     }
     result = run_models(f"models.adaptSavePrecalPresetRequest({json.dumps(source)})")

@@ -656,19 +656,30 @@ def test_precalibration_presets_save_shadow_rolloff_and_delete(tmp_path):
     saved = store.save({
         "stock": "Vision3 250D",
         "development": "ECN-2",
+        "film": {"type": "ecn2", "ecn2_development": True, "balance": "daylight"},
         "curves": {
             "red": [[0.0, 0.0], [0.5, 0.55], [1.0, 1.0]],
             "green": [[0.0, 0.0], [1.0, 1.0]],
             "blue": [[0.0, 0.0], [1.0, 1.0]],
         },
-        "matrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "density_curves": {
+            "red": [[0.0, 0.0], [0.6, 0.7], [1.5, 1.5]],
+            "green": [[0.0, 0.0], [1.5, 1.5]],
+            "blue": [[0.0, 0.0], [1.5, 1.5]],
+        },
+        "matrix": [[1.0, 0.05, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         "shadow_rolloff": True,
     })
     assert saved["id"] == "vision3-250d-ecn-2"
     assert saved["shadow_rolloff"] is True
+    assert saved["film"] == {"type": "ecn2", "ecn2_development": False, "balance": "daylight"}
+    assert saved["density_curves"]["red"][1] == [0.6, 0.7]
     listed = store.list()
     assert [item["id"] for item in listed] == ["neutral", "vision3-250d-ecn-2"]
+    assert listed[0]["film"] == {"type": "c41", "ecn2_development": False, "balance": "daylight"}
     assert listed[1]["shadow_rolloff"] is True
+    assert listed[1]["film"] == {"type": "ecn2", "ecn2_development": False, "balance": "daylight"}
+    assert listed[1]["density_curves"]["red"][1] == [0.6, 0.7]
 
     with pytest.raises(ValueError, match="neutral"):
         store.delete("neutral")
