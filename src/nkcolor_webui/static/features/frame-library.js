@@ -85,13 +85,23 @@
       this._visibilityResizeListener = null;
       this._visibilityMarginPx = 600;
       this._retryDelaysMs = [400, 1200, 2500];
+      this._isIdle = typeof options.isIdle === 'function' ? options.isIdle : (() => true);
+      this._idleDelayMs = finiteInteger(options.idleDelayMs, 350, 0, 'thumbnail idle delay');
+      this._idleStepMs = finiteInteger(options.idleStepMs, 80, 0, 'thumbnail idle step');
+      this._idleTimer = null;
       this._objectUrls = options.objectUrls || new ObjectUrlStore(options.urlApi || root.URL);
       this._visibility = options.visibility || this._createVisibility(options);
       this._loader = new ThumbnailBlobLoader({
         concurrency: this._concurrency,
         maxEntries: this._maxEntries,
         maxBytes: this._maxBytes,
-        loadBlob,
+        loadBlob: (source, loadOptions) => Promise.resolve()
+          .then(() => loadBlob(source, loadOptions))
+          .finally(() => {
+            if (!this._disposed && this._useGeometryFallback) {
+              this._scheduleIdleBackfill(this._idleStepMs);
+            }
+          }),
         createAbortController: options.createAbortController,
       });
       this._onError = typeof options.onError === 'function' ? options.onError : noAction;
@@ -200,6 +210,116 @@
       return true;
     }
 
+    _clearIdleTimer() {
+      if (this._idleTimer !== null) {
+        root.clearTimeout(this._idleTimer);
+        this._idleTimer = null;
+      }
+    }
+
+    _scheduleIdleBackfill(delayMs = this._idleDelayMs) {
+      if (this._disposed || !this._useGeometryFallback) return;
+      if (!this._visibilityActions.size && !this._hasErroredImages()) return;
+      if (this._idleTimer !== null) return;
+      this._idleTimer = root.setTimeout(() => {
+        this._idleTimer = null;
+        this._runIdleBackfill();
+      }, Math.max(0, Number(delayMs) || 0));
+    }
+
+    notifyIdle() {
+      if (this._disposed || !this._useGeometryFallback) return false;
+      if (!this._visibilityActions.size && !this._hasErroredImages()) return false;
+      this._scheduleIdleBackfill(this._idleStepMs);
+      return true;
+    }
+
+    _elementScrollDistance(element) {
+      if (!element || !element.isConnected || typeof element.getBoundingClientRect !== 'function') {
+        return null;
+      }
+      const getStyle = typeof root.getComputedStyle === 'function' ? root.getComputedStyle : null;
+      let ancestor = element.parentElement;
+      let containerBox = null;
+      while (ancestor && ancestor !== root.document?.body && ancestor !== root.document?.documentElement) {
+        const style = getStyle ? getStyle(ancestor) : null;
+        if (style) {
+          if (style.display === 'none' || style.visibility === 'hidden') return null;
+          if (
+            !containerBox
+            && (style.overflowY === 'auto' || style.overflowY === 'scroll'
+              || style.overflowY === 'overlay')
+          ) {
+            const box = ancestor.getBoundingClientRect();
+            if (box.width > 0 || box.height > 0) containerBox = box;
+          }
+        }
+        ancestor = ancestor.parentElement;
+      }
+      let rect = element.getBoundingClientRect();
+      if ((rect.width <= 0 || rect.height <= 0) && element.parentElement?.getBoundingClientRect) {
+        const parentRect = element.parentElement.getBoundingClientRect();
+        if (parentRect.width > 0 || parentRect.height > 0) rect = parentRect;
+      }
+      if (rect.width <= 0 && rect.height <= 0) return null;
+      const top = containerBox ? containerBox.top : 0;
+      const bottom = containerBox ? containerBox.bottom : (Number(root.innerHeight) || 0);
+      if (rect.bottom < top) return top - rect.bottom;
+      if (rect.top > bottom) return rect.top - bottom;
+      return 0;
+    }
+
+    _pickNextIdleElement() {
+      let bestRendered = null;
+      let bestDistance = Infinity;
+      let firstConnected = null;
+      for (const element of this._visibilityActions.keys()) {
+        if (!element?.isConnected) continue;
+        if (!firstConnected) firstConnected = element;
+        const distance = this._elementScrollDistance(element);
+        if (distance !== null && distance < bestDistance) {
+          bestDistance = distance;
+          bestRendered = element;
+        }
+      }
+      return bestRendered || firstConnected;
+    }
+
+    _runIdleBackfill() {
+      if (this._disposed || !this._useGeometryFallback) return false;
+      if (!this._visibilityActions.size && !this._hasErroredImages()) return false;
+      // Visible thumbnails always take priority over off-screen backfill.
+      this.checkVisibility();
+      if (this._loader.active > 0 || this._loader.queued > 0) return false;
+      if (!this._isIdle()) {
+        this._scheduleIdleBackfill(this._idleDelayMs);
+        return false;
+      }
+      const next = this._pickNextIdleElement();
+      if (next) {
+        const action = this._visibilityActions.get(next);
+        this._visibilityActions.delete(next);
+        this._observer?.unobserve(next);
+        if (action) action();
+        if (this._loader.active === 0 && this._loader.queued === 0) {
+          this._scheduleIdleBackfill(this._idleStepMs);
+        }
+        return true;
+      }
+      for (const image of Array.from(this._images)) {
+        if (!image?.isConnected) continue;
+        const controller = this._controllers.get(image);
+        const sources = this._sources.get(image);
+        if (!controller || controller.error === null || !sources || this._retryTimers.has(image)) {
+          continue;
+        }
+        this._retries.set(image, 0);
+        controller.setSources(sources);
+        return true;
+      }
+      return false;
+    }
+
     checkVisibility(marginPx = this._visibilityMarginPx) {
       if (this._disposed || !this._useGeometryFallback) return 0;
       let triggered = 0;
@@ -221,6 +341,9 @@
         this._retries.set(image, 0);
         controller.setSources(sources);
         triggered += 1;
+      }
+      if (this._visibilityActions.size > 0 || this._hasErroredImages()) {
+        this._scheduleIdleBackfill(this._idleDelayMs);
       }
       return triggered;
     }
@@ -370,6 +493,7 @@
     dispose() {
       if (this._disposed) return;
       this._disposed = true;
+      this._clearIdleTimer();
       this._unbindVisibilityListeners();
       for (const timer of this._retryTimers.values()) root.clearTimeout(timer);
       this._retryTimers.clear();

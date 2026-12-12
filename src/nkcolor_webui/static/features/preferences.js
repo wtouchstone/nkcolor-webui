@@ -588,14 +588,12 @@
         const applyBtn = this._document.createElement('button');
         applyBtn.type = 'button';
         applyBtn.textContent = 'Apply';
-        applyBtn.title = 'Apply this preset to the open roll.';
         applyBtn.dataset.presetAction = 'apply';
         actions.append(applyBtn);
         if (!preset.built_in) {
           const deleteBtn = this._document.createElement('button');
           deleteBtn.type = 'button';
           deleteBtn.textContent = 'Delete';
-          deleteBtn.title = 'Delete this saved preset.';
           deleteBtn.dataset.presetAction = 'delete';
           actions.append(deleteBtn);
         }

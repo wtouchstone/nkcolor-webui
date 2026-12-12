@@ -775,3 +775,70 @@ def test_sidebar_thumbnails_load_after_unhiding_scrolling_and_transient_failure(
     assert result["retriedThumb1"] == 2
     assert result["afterScrollCount"] == 12
 
+
+def test_idle_backfill_prioritizes_visible_thumbnails_then_updates_offscreen_when_idle(browser):
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ImageThumbnail, ThumbnailBlobLoader} = NkcolorImageThumbnail;
+          const {ObjectUrlStore} = NkcolorBrowserResources;
+          const {ThumbnailPipeline} = NkcolorFrameLibraryFeature;
+          const NativeObserver = window.IntersectionObserver;
+          window.IntersectionObserver = class SilentObserver {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+          };
+          const rail = document.createElement('aside');
+          rail.style.cssText = 'position:fixed;top:0;left:0;width:220px;height:240px;overflow-y:scroll;display:block';
+          const list = document.createElement('div');
+          rail.append(list);
+          document.body.append(rail);
+          let idle = false;
+          const order = [];
+          const pipeline = new ThumbnailPipeline({
+            components: {ImageThumbnail, ThumbnailBlobLoader, ObjectUrlStore},
+            concurrency: 4,
+            isIdle: () => idle,
+            idleDelayMs: 25,
+            idleStepMs: 10,
+            loadBlob: async url => {
+              order.push(url);
+              return new Blob(['ok'], {type: 'image/jpeg'});
+            },
+          });
+          for (let i = 0; i < 12; i += 1) {
+            const card = document.createElement('article');
+            card.style.cssText = 'width:200px;height:200px;margin-bottom:10px';
+            const img = document.createElement('img');
+            card.append(img);
+            list.append(card);
+            pipeline.load(img, `/thumb/${i}.jpg`);
+          }
+          await new Promise(resolve => setTimeout(resolve, 90));
+          const whileBusy = order.slice();
+
+          // Software becomes idle: off-screen thumbnails should now backfill in order.
+          idle = true;
+          pipeline.notifyIdle();
+          for (let step = 0; step < 30 && order.length < 12; step += 1) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          const afterIdle = order.slice();
+
+          pipeline.dispose();
+          rail.remove();
+          window.IntersectionObserver = NativeObserver;
+          return {whileBusy, afterIdle};
+        })()
+        """
+    )
+
+    # While busy, only visible + 600px-margin cards loaded (first ~5 of 12).
+    assert 4 <= len(result["whileBusy"]) < 12
+    assert result["whileBusy"][0] == "/thumb/0.jpg"
+    # Once idle, all 12 thumbnails finish in order of closeness to the visible rail.
+    assert len(result["afterIdle"]) == 12
+    assert result["afterIdle"] == [f"/thumb/{i}.jpg" for i in range(12)]
+
+

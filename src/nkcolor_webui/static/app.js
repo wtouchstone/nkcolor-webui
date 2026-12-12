@@ -97,8 +97,10 @@ function statusEvent(event,details={}){
 }
 function recordPerformance(_name,_elapsedMs,_bytes=0){}
 const apiClient=new ApiClient({onWork:renderWorkActivity,onPerformance:recordPerformance});
+let softwareWorkActive=false;
+function thumbnailPipelineIdle(){return !softwareWorkActive&&!precalibrationDragActive&&!editSelectionSnapshot().active&&!editGeometrySnapshot().activeGesture&&$('viewerProcessing')?.classList.contains('hidden')!==false&&!document.body.classList.contains('busy')}
 const thumbnailLoadLimit=Math.max(2,Math.min(4,Number(navigator.hardwareConcurrency)||4));
-const thumbnailPipeline=new ThumbnailPipeline({components:{ImageThumbnail,ThumbnailBlobLoader,ObjectUrlStore},concurrency:thumbnailLoadLimit,maxEntries:Number.MAX_SAFE_INTEGER,maxBytes:Number.MAX_SAFE_INTEGER,loadBlob:async(url,{signal})=>(await clientEditedThumbnail(url,signal))||(await apiClient.request(url,undefined,{signal})).blob()});
+const thumbnailPipeline=new ThumbnailPipeline({components:{ImageThumbnail,ThumbnailBlobLoader,ObjectUrlStore},concurrency:thumbnailLoadLimit,maxEntries:Number.MAX_SAFE_INTEGER,maxBytes:Number.MAX_SAFE_INTEGER,isIdle:thumbnailPipelineIdle,loadBlob:async(url,{signal})=>(await clientEditedThumbnail(url,signal))||(await apiClient.request(url,undefined,{signal})).blob()});
 // Frame list thumbnails render in the browser: the server gives the frame's
 // edit (/api/library/thumbnail-edit) and the browser renders the pixels with
 // the Edit preview's math. Without a browser render the server thumbnail
@@ -137,7 +139,7 @@ function precalibrationSettings(){if(precalibrationEnabled())return{curves:state
 function applyPrecalibrationPreference(loadRollContext=true){const on=precalibrationEnabled();document.querySelector('.tab[data-tab=precalibration]')?.classList.toggle('hidden',!on);$('preCalibrationPanel')?.classList.toggle('hidden',!on);$('preCalibration')?.classList.toggle('hidden',!on);if(!on&&$('mainLayout').classList.contains('precalibration-mode'))void shellFeature?.activate('edit');if(on&&loadRollContext&&currentProjectPath){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}frameLists?.invalidate()}
 function clientPrecalEdit(item){const saved=savedEditState.complete(savedEditState.read(savedEditState.keyFor(item)));const settings=precalibrationSettings();return precalBalance({...saved,curves:JSON.parse(JSON.stringify(settings.curves)),...(settings.density_curves?{density_curves:JSON.parse(JSON.stringify(settings.density_curves))}:{}),matrix:JSON.parse(JSON.stringify(settings.matrix)),shadow_rolloff:settings.shadow_rolloff,density_bounds:precalibrationFeature?.densityBounds||null})}
 let initialClientPrecalibrationEnabled=true;try{initialClientPrecalibrationEnabled=localStorage.getItem('nkcolor-client-precalibration')!=='0'}catch{}
-function renderWorkActivity(work={}){shellFeature?.renderWork(work)}
+function renderWorkActivity(work={}){const busy=Boolean((Array.isArray(work.active)&&work.active.length)||(Number(work.queued_count)||0)>0);const becameIdle=softwareWorkActive&&!busy;softwareWorkActive=busy;shellFeature?.renderWork(work);if(becameIdle)thumbnailPipeline.notifyIdle()}
 let sessionFeature=null;
 let lastSharedLibrary='',lastSharedJob='';
 const sharedSectionIds=['preCalibration','geometrySection','colorSection','toneCurveSection','colorBalanceSection','colorGradingSection'];
