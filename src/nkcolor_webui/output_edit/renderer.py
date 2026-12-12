@@ -16,30 +16,37 @@ from .native import native_kernels
 from .settings import OutputSettings, coerce_output_settings
 from .tones import FS16, HDR_TABLE_MAX, build_hdr_tone_tables, build_tone_tables
 
-_HIGHLIGHT_WHITE_PERCENTILE = 99.95
+_HIGHLIGHT_WHITE_PERCENTILE = 99.99
 _HIGHLIGHT_BLOCK_SIZE = 4
-_HIGHLIGHT_KNEE_MIN = 0.80
-_HIGHLIGHT_KNEE_ALPHA = 1.5
+DEFAULT_HIGHLIGHT_KNEE = 0.90
+_HIGHLIGHT_KNEE_MIN = 0.50
+_HIGHLIGHT_KNEE_MAX = 0.95
 
 
-def _adaptive_knee(peak: float) -> float:
-    if peak <= 1.0:
-        return 1.0
-    span = 1.0 - _HIGHLIGHT_KNEE_MIN
-    return _HIGHLIGHT_KNEE_MIN + span / (1.0 + (_HIGHLIGHT_KNEE_ALPHA / span) * (float(peak) - 1.0))
+def clamp_highlight_knee(knee: object) -> float:
+    try:
+        value = float(knee)
+    except (TypeError, ValueError):
+        return DEFAULT_HIGHLIGHT_KNEE
+    if not np.isfinite(value):
+        return DEFAULT_HIGHLIGHT_KNEE
+    return max(_HIGHLIGHT_KNEE_MIN, min(_HIGHLIGHT_KNEE_MAX, value))
 
 
-def _ratio_c1_shoulder(values: np.ndarray, knee: float, peak: float) -> np.ndarray:
+def _mobius_shoulder(values: np.ndarray, knee: float, peak: float) -> np.ndarray:
     arr = np.asarray(values, dtype=np.float64)
-    if peak <= 1.0 or knee >= 1.0:
+    k = clamp_highlight_knee(knee)
+    p = float(peak)
+    if p <= 1.0 + 1e-9 or k >= 1.0 - 1e-9:
         return np.clip(arr, 0.0, 1.0)
-    span_in = float(peak) - float(knee)
-    span_out = 1.0 - float(knee)
-    r = span_in / span_out
-    u = np.clip((arr - knee) / span_in, 0.0, 1.0)
-    rolled = knee + span_out * (1.0 - np.power(1.0 - u, r))
+    span_out = 1.0 - k
+    span_in = p - k
+    big_t = span_in / span_out
+    c = 1.0 - 1.0 / big_t
+    t = np.maximum(arr - k, 0.0) / span_out
+    rolled = np.minimum(1.0, k + span_out * (t / (1.0 + c * t)))
     positive = np.where(arr > 0.0, arr, 0.0)
-    return np.where(arr <= knee, positive, np.where(arr >= peak, 1.0, rolled))
+    return np.where(arr <= k, positive, np.where(arr >= p, 1.0, rolled))
 
 
 def _stable_highlight_samples(values: np.ndarray) -> np.ndarray:
@@ -251,11 +258,12 @@ class OutputRenderer:
         value: object,
         *,
         peak: Optional[float] = None,
+        knee: float = DEFAULT_HIGHLIGHT_KNEE,
         prepared: Optional[PreparedHdrOutput] = None,
         recovery_bounds=None,
     ) -> np.ndarray:
-        """Apply unclipped output edits + ONE conservative ratio-preserving
-        peak-adaptive smooth C1 shoulder (`k_min = 0.80`)."""
+        """Apply unclipped output edits + ONE ratio-preserving concave C1
+        Mobius shoulder at ``knee`` (`0.50..0.95`, default `0.90`)."""
         settings = coerce_output_settings(value)
         source = np.asarray(image)
         if source.dtype != np.uint16 or source.ndim != 3 or source.shape[2] != 3:
@@ -272,6 +280,7 @@ class OutputRenderer:
             if peak is None
             else float(peak)
         )
+        resolved_knee = clamp_highlight_knee(knee)
         backend = self.backend
         if backend is not None:
             output = backend.output_edit_hdr_rgb16(
@@ -281,15 +290,15 @@ class OutputRenderer:
                 selected.top_slopes,
                 selected.grading_offsets,
                 resolved_peak,
+                resolved_knee,
             )
         else:
             vals = _eval_hdr_python(source, scale, selected)
-            knee = _adaptive_knee(resolved_peak)
-            if resolved_peak > 1.0 + 1e-9 and knee < 1.0 - 1e-9:
+            if resolved_peak > 1.0 + 1e-9 and resolved_knee < 1.0 - 1e-9:
                 m = np.max(vals, axis=2)
-                touch = m > knee
+                touch = m > resolved_knee
                 if np.any(touch):
-                    m_out = _ratio_c1_shoulder(m[touch], knee, resolved_peak)
+                    m_out = _mobius_shoulder(m[touch], resolved_knee, resolved_peak)
                     vals[touch] *= (m_out / m[touch])[:, None]
             output = np.rint(np.clip(vals, 0.0, 1.0) * float(FS16)).astype(np.uint16)
         if lch_is_identity(settings):
@@ -302,6 +311,7 @@ class OutputRenderer:
         scale: Optional[np.ndarray],
         value: object,
         *,
+        knee: float = DEFAULT_HIGHLIGHT_KNEE,
         recovery_bounds=None,
         tile_rows: int = 128,
     ) -> np.ndarray:
@@ -315,6 +325,7 @@ class OutputRenderer:
             prepared=prepared,
             recovery_bounds=recovery_bounds,
         )
+        resolved_knee = clamp_highlight_knee(knee)
         for row in range(0, image.shape[0], tile_rows):
             band_scale = None if scale is None else scale[row : row + tile_rows]
             image[row : row + tile_rows] = self.apply_hdr(
@@ -322,6 +333,7 @@ class OutputRenderer:
                 band_scale,
                 settings,
                 peak=peak,
+                knee=resolved_knee,
                 prepared=prepared,
             )
         return image
@@ -332,6 +344,7 @@ class OutputRenderer:
         scale: Optional[np.ndarray],
         value: object,
         *,
+        knee: float = DEFAULT_HIGHLIGHT_KNEE,
         recovery_bounds=None,
         tile_rows: int = 512,
         to_8bit: Optional[Callable[[np.ndarray], np.ndarray]] = None,
@@ -349,6 +362,7 @@ class OutputRenderer:
             prepared=prepared,
             recovery_bounds=recovery_bounds,
         )
+        resolved_knee = clamp_highlight_knee(knee)
         output = np.empty(base.shape, dtype=np.uint8)
         for row in range(0, base.shape[0], tile_rows):
             band_scale = None if scale is None else scale[row : row + tile_rows]
@@ -357,6 +371,7 @@ class OutputRenderer:
                 band_scale,
                 settings,
                 peak=peak,
+                knee=resolved_knee,
                 prepared=prepared,
             )
             output[row : row + len(rendered)] = convert(rendered)

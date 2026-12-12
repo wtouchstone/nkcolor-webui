@@ -267,21 +267,31 @@ fn lookup_hdr_lut(lut: &[f32], slope: f32, value: f64) -> f64 {
     js::max(0.0, a + (b - a) * frac)
 }
 
-fn percentile_9995(values: &mut [f64]) -> f64 {
-    if values.is_empty() {
+fn percentile_9999(values: &mut [f64]) -> f64 {
+    let n = values.len();
+    if n == 0 {
         return 1.0;
     }
-    values.sort_by(|a, b| a.total_cmp(b));
-    let pos = (values.len() - 1) as f64 * 0.9995;
+    let pos = (n - 1) as f64 * 0.9999;
     let low = pos.floor() as usize;
-    let high = (low + 1).min(values.len() - 1);
+    let high = (low + 1).min(n - 1);
     let frac = pos - (low as f64);
-    values[low] + (values[high] - values[low]) * frac
+    let (_, low_ref, rest) = values.select_nth_unstable_by(low, |a, b| a.total_cmp(b));
+    let low_val = *low_ref;
+    if high == low || frac == 0.0 {
+        return low_val;
+    }
+    let high_val = rest
+        .iter()
+        .copied()
+        .min_by(|a, b| a.total_cmp(b))
+        .unwrap_or(low_val);
+    low_val + (high_val - low_val) * frac
 }
 
-/// Apply unclipped HDR output LUTs + grading + ONE conservative ratio-preserving
-/// peak-adaptive smooth C1 shoulder (`k_min = 0.80`) + LCH/controls on RGBA8 +
-/// per-pixel `scale` (`>= 1.0`).
+/// Apply unclipped HDR output LUTs + grading + ONE ratio-preserving concave C1
+/// Mobius shoulder at `knee` (`0.50..0.95`, default `0.90`) + LCH/controls on
+/// RGBA8 + per-pixel `scale` (`>= 1.0`).
 #[allow(clippy::too_many_arguments)]
 pub fn edit_pixels_hdr(
     source: &[u8],
@@ -289,25 +299,52 @@ pub fn edit_pixels_hdr(
     width: usize,
     height: usize,
     crop: [f64; 4],
+    knee_in: f64,
+    cached_peak: f64,
     hdr_luts: &[f32],
     top_slopes: &[f32],
     offsets: &[f32],
     control_params: &[f64],
     target: &mut [u8],
     mut histograms: Option<&mut [u32]>,
-) {
+) -> f64 {
     let pixels = width * height;
     let has_scale = scale.len() == pixels;
     let graded = offsets.len() == 768 && offsets.iter().any(|v| *v != 0.0);
+    let knee = crate::precal::clamp_highlight_knee(knee_in);
+
+    // Precompute exact 256-entry fast tables for pixels with scale == 1.0 (~97% of pixels)
+    // so both Pass 1 and Pass 2 avoid float division and linear LUT interpolation.
+    let mut lut_s1 = [[0.0f64; 256]; 3];
+    let mut u8_s1 = [[0u8; 256]; 3];
+    let mut under_knee = [[false; 256]; 3];
+    for ch in 0..3 {
+        let lut = &hdr_luts[ch * HDR_LUT_LEN..(ch + 1) * HDR_LUT_LEN];
+        let slope = top_slopes[ch];
+        for code in 0..256 {
+            let val = lookup_hdr_lut(lut, slope, code as f64 / 255.0);
+            lut_s1[ch][code] = val;
+            u8_s1[ch][code] = js::round(clamp01(val) * 255.0) as u8;
+            under_knee[ch][code] = val <= knee;
+        }
+    }
 
     let eval_pixel = |p_idx: usize| -> [f64; 3] {
         let base = p_idx * 4;
-        let s = if has_scale { scale[p_idx] as f64 } else { 1.0 };
-        let mut v = [
-            lookup_hdr_lut(&hdr_luts[0..HDR_LUT_LEN], top_slopes[0], (source[base] as f64 / 255.0) * s),
-            lookup_hdr_lut(&hdr_luts[HDR_LUT_LEN..2 * HDR_LUT_LEN], top_slopes[1], (source[base + 1] as f64 / 255.0) * s),
-            lookup_hdr_lut(&hdr_luts[2 * HDR_LUT_LEN..3 * HDR_LUT_LEN], top_slopes[2], (source[base + 2] as f64 / 255.0) * s),
-        ];
+        let sr = source[base] as usize;
+        let sg = source[base + 1] as usize;
+        let sb = source[base + 2] as usize;
+        let s = if has_scale { scale[p_idx] } else { 1.0f32 };
+        let mut v = if s == 1.0f32 {
+            [lut_s1[0][sr], lut_s1[1][sg], lut_s1[2][sb]]
+        } else {
+            let sf = s as f64 * (1.0 / 255.0);
+            [
+                lookup_hdr_lut(&hdr_luts[0..HDR_LUT_LEN], top_slopes[0], sr as f64 * sf),
+                lookup_hdr_lut(&hdr_luts[HDR_LUT_LEN..2 * HDR_LUT_LEN], top_slopes[1], sg as f64 * sf),
+                lookup_hdr_lut(&hdr_luts[2 * HDR_LUT_LEN..3 * HDR_LUT_LEN], top_slopes[2], sb as f64 * sf),
+            ]
+        };
         if graded {
             let luma_f = v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
             let luma = (clamp01(luma_f) * 255.0).round() as usize;
@@ -318,49 +355,55 @@ pub fn edit_pixels_hdr(
         v
     };
 
-    // Pass 1: 4x4 block-averaged 99.95% peak inside active crop.
-    let row0 = ((crop[1] * height as f64).floor() as isize).clamp(0, (height.saturating_sub(1)) as isize) as usize;
-    let row1 = ((crop[3] * height as f64).ceil() as isize).clamp((row0 + 1) as isize, height as isize) as usize;
-    let col0 = ((crop[0] * width as f64).floor() as isize).clamp(0, (width.saturating_sub(1)) as isize) as usize;
-    let col1 = ((crop[2] * width as f64).ceil() as isize).clamp((col0 + 1) as isize, width as isize) as usize;
-    let ch_h = row1 - row0;
-    let ch_w = col1 - col0;
-    let mut samples: Vec<f64> = if ch_h >= 4 && ch_w >= 4 {
-        let brs = ch_h / 4;
-        let bcs = ch_w / 4;
-        let mut out = Vec::with_capacity(brs * bcs);
-        for br in 0..brs {
-            let r0 = row0 + br * 4;
-            for bc in 0..bcs {
-                let c0 = col0 + bc * 4;
-                let mut rs = [0.0f64; 4];
-                for (dr, row_sum) in rs.iter_mut().enumerate() {
-                    let b = (r0 + dr) * width + c0;
-                    let m0 = { let v = eval_pixel(b); v[0].max(v[1]).max(v[2]) };
-                    let m1 = { let v = eval_pixel(b + 1); v[0].max(v[1]).max(v[2]) };
-                    let m2 = { let v = eval_pixel(b + 2); v[0].max(v[1]).max(v[2]) };
-                    let m3 = { let v = eval_pixel(b + 3); v[0].max(v[1]).max(v[2]) };
-                    *row_sum = (m0 + m1) + (m2 + m3);
-                }
-                out.push(((rs[0] + rs[1]) + (rs[2] + rs[3])) / 16.0);
-            }
-        }
-        out
+    // Pass 1: 4x4 block-averaged 99.99% peak inside active crop (skipped when cached_peak > 0).
+    let peak = if cached_peak.is_finite() && cached_peak >= 1.0 {
+        cached_peak
     } else {
-        let mut out = Vec::with_capacity(ch_h * ch_w);
-        for r in row0..row1 {
-            for c in col0..col1 {
-                let v = eval_pixel(r * width + c);
-                out.push(v[0].max(v[1]).max(v[2]));
+        let row0 = ((crop[1] * height as f64).floor() as isize).clamp(0, (height.saturating_sub(1)) as isize) as usize;
+        let row1 = ((crop[3] * height as f64).ceil() as isize).clamp((row0 + 1) as isize, height as isize) as usize;
+        let col0 = ((crop[0] * width as f64).floor() as isize).clamp(0, (width.saturating_sub(1)) as isize) as usize;
+        let col1 = ((crop[2] * width as f64).ceil() as isize).clamp((col0 + 1) as isize, width as isize) as usize;
+        let ch_h = row1 - row0;
+        let ch_w = col1 - col0;
+        let mut samples: Vec<f64> = if ch_h >= 4 && ch_w >= 4 {
+            let brs = ch_h / 4;
+            let bcs = ch_w / 4;
+            let mut out = Vec::with_capacity(brs * bcs);
+            for br in 0..brs {
+                let r0 = row0 + br * 4;
+                for bc in 0..bcs {
+                    let c0 = col0 + bc * 4;
+                    let mut rs = [0.0f64; 4];
+                    for (dr, row_sum) in rs.iter_mut().enumerate() {
+                        let b = (r0 + dr) * width + c0;
+                        let m0 = { let v = eval_pixel(b); v[0].max(v[1]).max(v[2]) };
+                        let m1 = { let v = eval_pixel(b + 1); v[0].max(v[1]).max(v[2]) };
+                        let m2 = { let v = eval_pixel(b + 2); v[0].max(v[1]).max(v[2]) };
+                        let m3 = { let v = eval_pixel(b + 3); v[0].max(v[1]).max(v[2]) };
+                        *row_sum = (m0 + m1) + (m2 + m3);
+                    }
+                    out.push(((rs[0] + rs[1]) + (rs[2] + rs[3])) * 0.0625);
+                }
             }
-        }
-        out
+            out
+        } else {
+            let mut out = Vec::with_capacity(ch_h * ch_w);
+            for r in row0..row1 {
+                for c in col0..col1 {
+                    let v = eval_pixel(r * width + c);
+                    out.push(v[0].max(v[1]).max(v[2]));
+                }
+            }
+            out
+        };
+        js::max(1.0, percentile_9999(&mut samples))
     };
-    let peak = js::max(1.0, percentile_9995(&mut samples));
-    let knee = crate::precal::adaptive_knee(peak);
     let shoulder_on = peak > 1.0 + 1e-9 && knee < 1.0 - 1e-9;
+    let span_out = 1.0 - knee;
+    let inv_span_out = if shoulder_on { 1.0 / span_out } else { 0.0 };
+    let mobius_c = if shoulder_on { 1.0 - span_out / (peak - knee) } else { 0.0 };
 
-    // Pass 2: apply single ratio-preserving shoulder + optional LCH/controls.
+    // Pass 2: apply single ratio-preserving Mobius shoulder + optional LCH/controls.
     let stage = !control_params.is_empty() && control_params[0] != 0.0;
     if let Some(counts) = histograms.as_deref_mut() {
         counts.fill(0);
@@ -377,19 +420,56 @@ pub fn edit_pixels_hdr(
             target[base + 3] = 0;
             continue;
         }
-        let mut v = eval_pixel(p_idx);
-        if shoulder_on {
-            let m = v[0].max(v[1]).max(v[2]);
-            if m > knee {
-                let factor = crate::precal::ratio_c1_shoulder(m, knee, peak) / m;
-                v[0] *= factor;
-                v[1] *= factor;
-                v[2] *= factor;
+        let s = if has_scale { scale[p_idx] } else { 1.0f32 };
+        let (r, g, b) = if !graded && s == 1.0f32 {
+            let sr = source[base] as usize;
+            let sg = source[base + 1] as usize;
+            let sb = source[base + 2] as usize;
+            if !shoulder_on || (under_knee[0][sr] && under_knee[1][sg] && under_knee[2][sb]) {
+                (u8_s1[0][sr], u8_s1[1][sg], u8_s1[2][sb])
+            } else {
+                let v0 = lut_s1[0][sr];
+                let v1 = lut_s1[1][sg];
+                let v2 = lut_s1[2][sb];
+                let m = v0.max(v1).max(v2);
+                let rolled = if m >= peak {
+                    1.0
+                } else {
+                    let t = (m - knee) * inv_span_out;
+                    let y = knee + span_out * (t / (1.0 + mobius_c * t));
+                    if y < 1.0 { y } else { 1.0 }
+                };
+                let factor = rolled / m;
+                (
+                    js::round(clamp01(v0 * factor) * 255.0) as u8,
+                    js::round(clamp01(v1 * factor) * 255.0) as u8,
+                    js::round(clamp01(v2 * factor) * 255.0) as u8,
+                )
             }
-        }
-        let r = js::round(clamp01(v[0]) * 255.0) as u8;
-        let g = js::round(clamp01(v[1]) * 255.0) as u8;
-        let b = js::round(clamp01(v[2]) * 255.0) as u8;
+        } else {
+            let mut v = eval_pixel(p_idx);
+            if shoulder_on {
+                let m = v[0].max(v[1]).max(v[2]);
+                if m > knee {
+                    let rolled = if m >= peak {
+                        1.0
+                    } else {
+                        let t = (m - knee) * inv_span_out;
+                        let y = knee + span_out * (t / (1.0 + mobius_c * t));
+                        if y < 1.0 { y } else { 1.0 }
+                    };
+                    let factor = rolled / m;
+                    v[0] *= factor;
+                    v[1] *= factor;
+                    v[2] *= factor;
+                }
+            }
+            (
+                js::round(clamp01(v[0]) * 255.0) as u8,
+                js::round(clamp01(v[1]) * 255.0) as u8,
+                js::round(clamp01(v[2]) * 255.0) as u8,
+            )
+        };
         target[base] = r;
         target[base + 1] = g;
         target[base + 2] = b;
@@ -407,6 +487,7 @@ pub fn edit_pixels_hdr(
         let intermediate = target.to_vec();
         edit_pixels(&intermediate, target, &identity_lut, &zero_offsets, control_params, histograms);
     }
+    peak
 }
 
 /// `outputLuts`. Parameters: temperature, balance (3), contrast, brightness,

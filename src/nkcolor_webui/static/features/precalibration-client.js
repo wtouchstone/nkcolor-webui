@@ -774,7 +774,11 @@
     async _runServerModel(item, edit, sourceKey, signal, suppliedResponse = null, suppliedBuffer = null, returnTables = false, unclippedHighlight = false) {
       const response = suppliedResponse || await this._request(
         '/api/library/precal-model.bin',
-        this._serializeModel({id: item.id, edit}),
+        this._serializeModel({
+          id: item.id,
+          edit,
+          ...(unclippedHighlight ? {unclipped_highlight: true} : {}),
+        }),
         {signal},
       );
       const tableBuffer = suppliedBuffer || await response.arrayBuffer();

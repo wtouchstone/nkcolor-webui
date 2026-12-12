@@ -596,6 +596,7 @@ def post(
         model = ClientPrecalModelRequest.from_mapping(data)
         capture_id = model.id
         payload = model.edit.to_mapping()
+        unclipped = bool(model.unclipped_highlight)
         key_payload = {
             k: payload[k]
             for k in (
@@ -612,14 +613,22 @@ def post(
             )
             if k in payload
         }
-        if payload.get("highlight_recovery") and isinstance(payload.get("geometry"), dict):
+        if unclipped:
+            key_payload["unclipped_highlight"] = True
+        elif payload.get("highlight_recovery") and isinstance(payload.get("geometry"), dict):
             key_payload["geometry"] = {**payload["geometry"], "debug_crop": False}
         model_key = hashlib.sha256(json.dumps(key_payload, sort_keys=True).encode()).hexdigest()
         revision = state.client_render_revision()
         body, metadata = state.work_queue.run(
             f"Build client preview {state.capture_label(capture_id)}",
             WorkPriority.THUMBNAIL,
-            lambda _context: state.client_precalibration_model(capture_id, payload),
+            (
+                (lambda _context: state.client_precalibration_model(
+                    capture_id, payload, unclipped_highlight=True
+                ))
+                if unclipped
+                else (lambda _context: state.client_precalibration_model(capture_id, payload))
+            ),
             category="thumbnail",
             key=f"client-precal-model:{capture_id}:{revision}:{model_key}",
             group="background",

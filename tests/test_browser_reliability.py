@@ -194,7 +194,8 @@ def test_edit_pixels_base_key_tracks_geometry_when_highlight_recovery_on_and_cle
 
           return {
             hrOffSame: hrOffA === hrOffB,
-            hrOnDifferent: hrOnA !== hrOnB,
+            hrOnSame: hrOnA === hrOnB,
+            hrToggleDifferent: hrOffA !== hrOnA,
             abortedCount: abortedSignals.length,
             inFlightResult,
             staleAccepted,
@@ -205,7 +206,8 @@ def test_edit_pixels_base_key_tracks_geometry_when_highlight_recovery_on_and_cle
         await_promise=True,
     )
     assert result["hrOffSame"] is True
-    assert result["hrOnDifferent"] is True
+    assert result["hrOnSame"] is True
+    assert result["hrToggleDifferent"] is True
     assert result["abortedCount"] == 1
     assert result["inFlightResult"] is False
     assert result["staleAccepted"] is False

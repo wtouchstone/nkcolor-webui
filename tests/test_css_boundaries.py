@@ -74,20 +74,21 @@ EXPECTED_STYLE_HASHES = {
     # tooltips across Edit, Export, and Preferences, and set #followSession
     # default to "Follow session".
     # 2026-12-11: added Pre-calibration presets to Preferences and removed the
-    # old Stock + development curve-saving form from the Pre-calibration tab.
+    # old Stock + development curve-saving form from the Pre-calibration tab;
+    # added the Highlight recovery Knee slider under #highlightRecoveryControl.
     (1280, 900): {
-        "scan": "d4e5968c5c509f9f0bf4d3508d8effb9c05b6a2728bac7dd0acd225243fd969d",
-        "precalibration": "a88dd1fdd1bb9a92d958b274eb43a27ecb7dd7842743c09cace61692b0825473",
-        "edit": "dee81d4c2db2f6dac51bddc331bd0b3c205b368af5a7995843dd229fcbdbe3c8",
-        "export": "d9bab024c98e7a36b9f77bb508ce4c002ca62d2c4056c399dd91a7dcc2c0b170",
-        "viewer": "57878c0f3305270b33667b45c6400822f45fbccacc161350d9505e78d95b3c4d",
+        "scan": "4c5b9191f5fc92c2260644dc265d522f23887dfc673c6f475cd35a8459a41a7f",
+        "precalibration": "ddabdd3546585f9bf8f7159f5d7f56f2504b80fc81cd84b1cb64f8579325d55e",
+        "edit": "51208f77f7dd0d7885693d36fc3d128e7594b9edd07c6f7a63cd7c6cec0436c5",
+        "export": "8f18c339a950a01e89aa46620089a67ced9652d99c394088f09a843e9297cfd6",
+        "viewer": "ed17c364d09d492b0eafd7133981d75585f6083d61a17e346d6b96cdc8472825",
     },
     (780, 700): {
-        "scan": "13595a2a47b3195958d2efce60422555a8eed5c00b1dad264db01661339a3faa",
-        "precalibration": "b3f19a9097c79d53feb6895a33b112306198b948921c40a393ac0d7995f7a4f1",
-        "edit": "c18383c1e356f78614a70314943cac17c1dbadc503b582ce6ebe9a710ce52155",
-        "export": "4b796849467df89f5dca6ed63b826a13cdc7948c4bc60d2c2a13183ba3409ada",
-        "viewer": "85689c98086d9f747ea0423bd5a0bf0ff3a3151dd45f8519158b4fa2b2633159",
+        "scan": "e26bb76718d70bc268782acbc006c5cc276f653b86557febad2eca29f693404a",
+        "precalibration": "e257fc8a8ef38f921f82f12b17ea465fb7baa2e1c9c894993039f4c09e0f38c2",
+        "edit": "8df134eded9238b29a665fb374873a9d9e0dc198dce3c341105863cc1ef01bd0",
+        "export": "ed0cb3559dea3c1e669f0067633b048e65730597a818d4d6549c0836d74ce4ec",
+        "viewer": "b6e35ab39c4ca9ad4c28e037f80b4e0eb9fb3af9bdd1a82dd9dc88bdbcefd5e0",
     },
 }
 

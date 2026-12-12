@@ -711,3 +711,117 @@ def test_hdr_highlight_recovery_uses_unrotated_crop_and_updates_histograms(brows
     assert result["clippedOnPeakBin"] == 204
     assert result["clippedOnSourceBin"] == 204
     assert result["offPeakBin"] == 240
+
+
+def test_highlight_recovery_caches_off_and_on_bases_and_skips_duplicate_hdr_source_pass(browser):
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {EditPixelsFeature} = NkcolorEditPixelsFeature;
+          const {ObjectUrlStore} = NkcolorBrowserResources;
+          const width = 8, height = 8;
+          const makeRgba = value => {
+            const bytes = new Uint8ClampedArray(width * height * 4);
+            for (let i = 0; i < width * height; i += 1) {
+              bytes[i * 4] = value;
+              bytes[i * 4 + 1] = value;
+              bytes[i * 4 + 2] = value;
+              bytes[i * 4 + 3] = 255;
+            }
+            return bytes.buffer;
+          };
+          const makeScale = value => {
+            const s = new Float32Array(width * height);
+            s.fill(value);
+            return s.buffer;
+          };
+          const identityOutput = {
+            curves: {master: [[0, 0], [1, 1]], red: [[0, 0], [1, 1]], green: [[0, 0], [1, 1]], blue: [[0, 0], [1, 1]]},
+            curve_gamma: {master: 1, red: 1, green: 1, blue: 1},
+            brightness: 0, contrast: 0, balance: [0, 0, 0], temperature: 0,
+            luminance: 0, saturation: 0, vibrance: 0, hue: 0,
+            lch: {lightness: [[0, 0], [1, 1]], chroma: [[0, 0], [1, 1]], hue: [], hue_offset: 0},
+            grading: {shadows: [0, 0], midtones: [0, 0], highlights: [0, 0]},
+          };
+          let recoveryOn = false;
+          let knee = 0.90;
+          let requestCount = 0;
+          let hdrCalls = [];
+          const liveCanvas = document.createElement('canvas');
+          const feature = new EditPixelsFeature({
+            elements: {liveCanvas},
+            objectUrls: new ObjectUrlStore(),
+            curves: {evaluate: (_pts, x) => x, curveIsIdentity: () => true, hueCurveIsIdentity: () => true},
+            services: {
+              createBaseImage: () => new Image(),
+              basePayload: () => ({
+                curves: {red: [[0, 0], [1, 1]], green: [[0, 0], [1, 1]], blue: [[0, 0], [1, 1]]},
+                matrix: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                cms: true,
+                highlight_recovery: recoveryOn,
+                geometry: {quarter_turns: 0, flip_horizontal: false, flip_vertical: false, rotation: 0},
+              }),
+              requestBase: async payload => {
+                requestCount += 1;
+                return {
+                  clientPixels: payload.highlight_recovery
+                    ? {width, height, rgba: makeRgba(240), highlightScale: makeScale(1.25)}
+                    : {width, height, rgba: makeRgba(240)},
+                };
+              },
+              output: () => identityOutput,
+              highlightRecovery: () => recoveryOn,
+              highlightRecoveryKnee: () => knee,
+              geometry: () => ({quarter_turns: 0, flip_horizontal: false, flip_vertical: false, rotation: 0}),
+              cropGeometry: () => ({real_crop: [0, 0, 1, 1], source_shape: [height, width], output_shape: [height, width]}),
+              outputSize: (w, h) => [w, h],
+              createCanvas: () => document.createElement('canvas'),
+              activeId: () => 'cap-1',
+              pixelsKey: () => 'hash-1',
+              densityBounds: () => null,
+              requestProbe: async () => ({}),
+              schedule: cb => cb(),
+            },
+          });
+          feature.math = {
+            ...feature.math,
+            hdrOutputLuts: () => ({tables: new Float32Array(3), topSlopes: new Float32Array(3)}),
+            editPixelsHdr: (src, scale, w, h, bounds, luts, offsets, out, target, hist, k, cachedPeak) => {
+              hdrCalls.push({k, cachedPeak});
+              target.set(src);
+              return target;
+            },
+            lastEditHdrPeak: () => 1.25,
+          };
+
+          // Load OFF, then ON, then toggle OFF -> ON -> OFF -> ON:
+          // Only 2 base requests total (one OFF, one ON); subsequent toggles hit cache!
+          await feature.ensureBase(false);
+          recoveryOn = true;
+          await feature.ensureBase(false);
+          feature.renderLive();
+          const callsAfterFirstOn = hdrCalls.length;
+
+          // Sliding the knee passes cachedPeak = 1.25 (skips Pass 1!) and makes 0 base requests.
+          knee = 0.70;
+          feature.renderLive();
+          const kneeCall = hdrCalls[hdrCalls.length - 1];
+
+          recoveryOn = false;
+          await feature.ensureBase(false);
+          recoveryOn = true;
+          await feature.ensureBase(false);
+          const requestsAfterToggles = requestCount;
+
+          feature.dispose();
+          return {callsAfterFirstOn, kneeCall, requestsAfterToggles};
+        })()
+        """
+    )
+
+    assert result["requestsAfterToggles"] == 2
+    # Identity output reuses liveCanvas for source histogram -> only ONE editPixelsHdr call!
+    assert result["callsAfterFirstOn"] == 1
+    assert result["kneeCall"]["k"] == pytest.approx(0.70)
+    assert result["kneeCall"]["cachedPeak"] == pytest.approx(1.25)
+

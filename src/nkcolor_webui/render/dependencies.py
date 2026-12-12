@@ -217,6 +217,14 @@ class OutputKey:
         if any(output.quick_tones):
             # Only set quick tone sliders extend the key, so older keys stay valid.
             settings += (("quick_tones", output.quick_tones),)
+        if payload.get("highlight_recovery"):
+            try:
+                knee = float(payload.get("highlight_recovery_knee", 0.90))
+            except (TypeError, ValueError):
+                knee = 0.90
+            knee = max(0.50, min(0.95, knee))
+            if abs(knee - 0.90) > 1e-6:
+                settings += (("highlight_recovery_knee", round(knee, 4)),)
         return cls(cms=cms, apply_output=True, settings=settings)
 
 

@@ -374,6 +374,18 @@
           elements.highlightRecovery,
           'highlight recovery input',
         ),
+        highlightRecoveryControls: optionalElement(
+          elements.highlightRecoveryControls,
+          'highlight recovery controls',
+        ),
+        highlightRecoveryKnee: optionalElement(
+          elements.highlightRecoveryKnee,
+          'highlight recovery knee input',
+        ),
+        highlightRecoveryKneeValue: optionalElement(
+          elements.highlightRecoveryKneeValue,
+          'highlight recovery knee value',
+        ),
         bandingCorrection: optionalElement(elements.bandingCorrection, 'banding correction input'),
         bandingCorrectionControl: optionalElement(elements.bandingCorrectionControl, 'banding correction control'),
         nikonColorBalance: optionalElement(elements.nikonColorBalance, 'Nikon color balance input'),
@@ -943,6 +955,7 @@
       });
       if (highlightRecovery) this._listen(highlightRecovery, 'change', () => {
         this.state.highlight_recovery = highlightRecovery.checked;
+        this._syncHighlightRecoveryControls();
         const detail = {kind: 'highlight-recovery', state: this.state};
         if (this._ownsLifecycle) {
           this._lifecycle.commitBatch(detail);
@@ -952,6 +965,36 @@
           this._lifecycle.loadSettledPreview(detail);
         } else this._commitCallback(detail);
       });
+      const {highlightRecoveryKnee, highlightRecoveryKneeValue} = this._elements;
+      if (highlightRecoveryKnee) {
+        const readKnee = () => {
+          const raw = Number(this.state.highlight_recovery_knee);
+          return Number.isFinite(raw) ? Math.max(0.50, Math.min(0.95, raw)) : 0.90;
+        };
+        const commitKnee = () => {
+          const detail = {kind: 'highlight-recovery-knee', state: this.state};
+          if (this._ownsLifecycle) {
+            this._lifecycle.commitBatch(detail);
+            this._lifecycle.scheduleState(detail);
+            this._lifecycle.queueLive(detail);
+          } else this._commitCallback(detail);
+        };
+        const control = new this._RangeControl({
+          input: highlightRecoveryKnee,
+          output: requireElement(highlightRecoveryKneeValue, 'highlight recovery knee value'),
+          read: readKnee,
+          write: value => {
+            this.state.highlight_recovery_knee = Math.max(0.50, Math.min(0.95, Number(value) || 0.90));
+          },
+          preview: () => {
+            if (this._ownsLifecycle) this._lifecycle.queueLive({kind: 'highlight-recovery-knee', state: this.state});
+          },
+          commit: commitKnee,
+          format: value => Number(value).toFixed(2),
+          reset: 0.90,
+        });
+        this._rangeControls.push(control);
+      }
       if (resetAll) this._listen(resetAll, 'click', () => {
         for (const channel of RGB_CHANNELS) this.state.curves[channel] = this._identity();
         this.state.matrix = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -2040,14 +2083,22 @@
       return enabled;
     }
 
+    _syncHighlightRecoveryControls() {
+      const enabled = Boolean(this.state.highlight_recovery);
+      if (this._elements.highlightRecovery) {
+        this._elements.highlightRecovery.checked = enabled;
+      }
+      if (this._elements.highlightRecoveryControls) {
+        this._elements.highlightRecoveryControls.classList.toggle('hidden', !enabled);
+      }
+    }
+
     sync() {
       if (this._disposed) return false;
       if (this._elements.cms) {
         this._elements.cms.checked = Boolean(this.state.cms) && !this._elements.cms.disabled;
       }
-      if (this._elements.highlightRecovery) {
-        this._elements.highlightRecovery.checked = Boolean(this.state.highlight_recovery);
-      }
+      this._syncHighlightRecoveryControls();
       if (this._elements.bandingCorrection) {
         this._elements.bandingCorrection.checked = Boolean(this.state.banding_correction);
       }

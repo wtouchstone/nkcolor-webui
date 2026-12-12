@@ -277,46 +277,50 @@ pub fn light_codes(pixels: &[u16], tables: &[u16], out: &mut [u16]) {
     }
 }
 
-pub(crate) const HIGHLIGHT_KNEE_MIN: f64 = 0.80;
-pub(crate) const HIGHLIGHT_KNEE_ALPHA: f64 = 1.5;
+pub(crate) const DEFAULT_HIGHLIGHT_KNEE: f64 = 0.90;
+pub(crate) const HIGHLIGHT_KNEE_MIN: f64 = 0.50;
+pub(crate) const HIGHLIGHT_KNEE_MAX: f64 = 0.95;
+pub(crate) const HIGHLIGHT_GAMMA_EXP: f64 = 1.0 / 2.2;
 pub(crate) const MAX_HIGHLIGHT_HEADROOM: f64 = 16.0;
 const OUTPUT_LUT_LEN: usize = 65_536;
-const OUTPUT_LUT_SLOPE_STEP: usize = 256;
 
 #[inline]
-fn output_lut_top_slope(output_lut: &[u16]) -> f64 {
-    let top = output_lut[OUTPUT_LUT_LEN - 1] as f64;
-    let prev = output_lut[OUTPUT_LUT_LEN - 1 - OUTPUT_LUT_SLOPE_STEP] as f64;
-    let slope = (top - prev) / (OUTPUT_LUT_SLOPE_STEP as f64);
-    if slope > 0.0 { slope } else { 0.0 }
+pub(crate) fn clamp_highlight_knee(knee: f64) -> f64 {
+    if !knee.is_finite() {
+        return DEFAULT_HIGHLIGHT_KNEE;
+    }
+    js::clamp(knee, HIGHLIGHT_KNEE_MIN, HIGHLIGHT_KNEE_MAX)
 }
 
 #[inline]
-pub(crate) fn adaptive_knee(peak: f64) -> f64 {
-    if peak <= 1.0 {
+pub(crate) fn highlight_display_scale(m_lin: f64) -> f64 {
+    if m_lin <= 1.0 {
         return 1.0;
     }
-    let span = 1.0 - HIGHLIGHT_KNEE_MIN;
-    HIGHLIGHT_KNEE_MIN + span / (1.0 + (HIGHLIGHT_KNEE_ALPHA / span) * (peak - 1.0))
+    let m_cap = if m_lin < MAX_HIGHLIGHT_HEADROOM { m_lin } else { MAX_HIGHLIGHT_HEADROOM };
+    js::pow(m_cap, HIGHLIGHT_GAMMA_EXP)
 }
 
 #[inline]
-pub(crate) fn ratio_c1_shoulder(value: f64, knee: f64, peak: f64) -> f64 {
+pub(crate) fn mobius_shoulder(value: f64, knee: f64, peak: f64) -> f64 {
     if value <= knee {
         return if value > 0.0 { value } else { 0.0 };
     }
-    if value >= peak || peak <= 1.0 || knee >= 1.0 {
+    if peak <= 1.0 + 1e-9 || knee >= 1.0 - 1e-9 || value >= peak {
         return 1.0;
     }
-    let span_in = peak - knee;
     let span_out = 1.0 - knee;
-    let r = span_in / span_out;
-    let u = (value - knee) / span_in;
-    knee + span_out * (1.0 - (1.0 - u).powf(r))
+    let span_in = peak - knee;
+    let big_t = span_in / span_out;
+    let c = 1.0 - 1.0 / big_t;
+    let t = (value - knee) / span_out;
+    let rolled = knee + span_out * (t / (1.0 + c * t));
+    if rolled < 1.0 { rolled } else { 1.0 }
 }
 
 /// Unclipped highlight recovery (`nkcolor_highlight_unclipped_rgb16`): outputs
-/// chroma-preserving in-gamut RGB16 plus per-pixel display-space scale (`>= 1.0`).
+/// chroma-preserving in-gamut RGB16 plus per-pixel display-space scale
+/// (`min(m, 16)^(1/2.2)` above Nikon's clip point).
 pub fn highlight_unclipped_codes(
     codes: &[u16],
     rendered: &[u16],
@@ -326,7 +330,6 @@ pub fn highlight_unclipped_codes(
     out: &mut [u16],
     scale_out: &mut [f32],
 ) {
-    let s_top = output_lut_top_slope(output_lut);
     let last = entries - 1;
     for ((pixel, target), scale_slot) in codes
         .chunks_exact(3)
@@ -355,14 +358,12 @@ pub fn highlight_unclipped_codes(
             let index = (clamped * FS16).round_ties_even() as usize;
             target[c] = output_lut[index.min(OUTPUT_LUT_LEN - 1)];
         }
-        let m_cap = if m < MAX_HIGHLIGHT_HEADROOM { m } else { MAX_HIGHLIGHT_HEADROOM };
-        *scale_slot = (1.0 + (m_cap - 1.0) * s_top) as f32;
+        *scale_slot = highlight_display_scale(m) as f32;
     }
 }
 
 /// Standalone highlight recovery (`nkcolor_highlight_render_rgb16`): chroma-preserving
-/// `output_lut(u / m) * (1 + (m - 1) * s_top)` + conservative ratio-preserving
-/// peak-adaptive smooth C1 shoulder (`k_min = 0.80`).
+/// `output_lut(u / m) * min(m, 16)^(1/2.2)` + concave C1 Mobius shoulder at `0.90`.
 pub fn highlight_codes(
     codes: &[u16],
     rendered: &[u16],
@@ -372,15 +373,9 @@ pub fn highlight_codes(
     output_lut: &[u16],
     out: &mut [u16],
 ) {
-    let s_top = output_lut_top_slope(output_lut);
-    let h_cap = if headroom < MAX_HIGHLIGHT_HEADROOM { headroom } else { MAX_HIGHLIGHT_HEADROOM };
-    let disp_peak = if h_cap > 1.0 && s_top > 0.0 {
-        1.0 + (h_cap - 1.0) * s_top
-    } else {
-        1.0
-    };
-    let knee = adaptive_knee(disp_peak);
-    let active = disp_peak > 1.0 + 1e-9 && knee < 1.0 - 1e-9;
+    let disp_peak = highlight_display_scale(headroom);
+    let knee = DEFAULT_HIGHLIGHT_KNEE;
+    let active = disp_peak > 1.0 + 1e-9;
     let last = entries - 1;
     for (pixel, target) in codes.chunks_exact(3).zip(out.chunks_exact_mut(3)) {
         let c0 = (pixel[0] as usize).min(last);
@@ -411,8 +406,7 @@ pub fn highlight_codes(
             (r0 as f64 / FS16, r1 as f64 / FS16, r2 as f64 / FS16)
         } else {
             let inv_m = 1.0 / m_lin;
-            let m_cap = if m_lin < MAX_HIGHLIGHT_HEADROOM { m_lin } else { MAX_HIGHLIGHT_HEADROOM };
-            let scale = 1.0 + (m_cap - 1.0) * s_top;
+            let scale = highlight_display_scale(m_lin);
             let mut d = [0.0_f64; 3];
             let channels = [u0, u1, u2];
             for c in 0..3 {
@@ -424,7 +418,7 @@ pub fn highlight_codes(
         };
         let m_disp = d0.max(d1).max(d2);
         let factor = if m_disp > knee {
-            ratio_c1_shoulder(m_disp, knee, disp_peak) / m_disp
+            mobius_shoulder(m_disp, knee, disp_peak) / m_disp
         } else {
             1.0
         };

@@ -721,6 +721,7 @@ def render_export_pixels(
             base,
             highlight_scale,
             output_settings,
+            knee=payload.get("highlight_recovery_knee", 0.90),
             recovery_bounds=recovery_bounds,
             tile_rows=128,
         )
@@ -775,6 +776,7 @@ def render_output_preview(
             base,
             highlight_scale,
             OutputSettings.from_edit(payload),
+            knee=payload.get("highlight_recovery_knee", 0.90),
             recovery_bounds=recovery_bounds,
             to_8bit=rgb16_to_rgb8,
         )
@@ -804,6 +806,7 @@ def render_preview_with_output(
             base,
             highlight_scale,
             OutputSettings.from_edit(payload),
+            knee=payload.get("highlight_recovery_knee", 0.90),
             recovery_bounds=recovery_bounds,
         )
         image = rgb16_to_rgb8(rendered)
@@ -884,7 +887,9 @@ def render_edited_thumbnail(
     return encode_jpeg(image, quality=86)
 
 
-def _client_model_cache_payload(payload: Mapping[str, object]) -> Dict[str, object]:
+def _client_model_cache_payload(
+    payload: Mapping[str, object], *, unclipped_highlight: bool = False
+) -> Dict[str, object]:
     """Keep only inputs that affect Nikon's frame setup and highlight headroom."""
     keys = (
         "curves",
@@ -899,7 +904,9 @@ def _client_model_cache_payload(payload: Mapping[str, object]) -> Dict[str, obje
         "infrared_dust",
     )
     slim: Dict[str, object] = {key: payload[key] for key in keys if key in payload}
-    if payload.get("highlight_recovery") and isinstance(payload.get("geometry"), Mapping):
+    if unclipped_highlight:
+        slim["unclipped_highlight"] = True
+    elif payload.get("highlight_recovery") and isinstance(payload.get("geometry"), Mapping):
         slim["geometry"] = {**dict(payload["geometry"]), "debug_crop": False}
     return slim
 
@@ -1098,15 +1105,18 @@ class EditorPreviewCache:
             settings_payload["analysis_rect"] = list(settings.analysis_rect)
         if settings.shadow_rolloff:
             settings_payload["shadow_rolloff"] = True
-        if settings.highlight_recovery and isinstance(payload.get("geometry"), Mapping):
-            # Highlight recovery samples inside the active crop; include
-            # geometry (without debug_crop, which does not change recovery
-            # bounds) so InversionKey invalidates when the crop or angle moves
-            # without forcing a rebuild just for opening Crop & Rotate.
-            settings_payload["geometry"] = {
-                **dict(payload["geometry"]),
-                "debug_crop": False,
-            }
+        if settings.highlight_recovery:
+            if "highlight_recovery_knee" in payload:
+                settings_payload["highlight_recovery_knee"] = payload["highlight_recovery_knee"]
+            if isinstance(payload.get("geometry"), Mapping):
+                # Highlight recovery samples inside the active crop; include
+                # geometry (without debug_crop, which does not change recovery
+                # bounds) so InversionKey invalidates when the crop or angle moves
+                # without forcing a rebuild just for opening Crop & Rotate.
+                settings_payload["geometry"] = {
+                    **dict(payload["geometry"]),
+                    "debug_crop": False,
+                }
         if settings.inversion_balance is not None:
             # Only a manual inversion balance adds the key, as with HSL below.
             red_shift, blue_shift = settings.inversion_balance
@@ -1323,6 +1333,7 @@ class EditorPreviewCache:
                         base,
                         scale_map,
                         OutputSettings.from_mapping({}),
+                        knee=settings_payload.get("highlight_recovery_knee", 0.90),
                         recovery_bounds=rec_bounds,
                     )
                     image = rgb16_to_rgb8(base_out)
@@ -5919,7 +5930,11 @@ class State:
         return prepared_payload
 
     def client_precalibration_model(
-        self, capture_id: str, payload: Dict[str, object]
+        self,
+        capture_id: str,
+        payload: Dict[str, object],
+        *,
+        unclipped_highlight: bool = False,
     ) -> tuple[bytes, Dict[str, object]]:
         """Build exact Nikon tables while leaving scan-pixel work to the browser."""
         with self.capture_lock:
@@ -5946,7 +5961,9 @@ class State:
         if scan_hash and fast_payload.get("density_bounds") is not None:
             fast_digest = hashlib.sha256(
                 json.dumps(
-                    _client_model_cache_payload(fast_payload),
+                    _client_model_cache_payload(
+                        fast_payload, unclipped_highlight=unclipped_highlight
+                    ),
                     sort_keys=True,
                     default=str,
                 ).encode()
@@ -5968,7 +5985,9 @@ class State:
         # browser_render_model never reads.
         model_digest = hashlib.sha256(
             json.dumps(
-                _client_model_cache_payload(prepared_payload),
+                _client_model_cache_payload(
+                    prepared_payload, unclipped_highlight=unclipped_highlight
+                ),
                 sort_keys=True,
                 default=str,
             ).encode()
@@ -5985,13 +6004,17 @@ class State:
         if hasattr(editor, "browser_render_model"):
             # The frame setup and the highlight white point are built here;
             # the browser runs every pixel step (user direction, 2026-11-18).
+            # Unclipped Edit renders compute their own post-output peak in WASM,
+            # so they skip the server headroom grid scan.
+            need_headroom = settings.highlight_recovery and not unclipped_highlight
             browser = editor.browser_render_model(
                 settings,
                 recovery_bounds=recovery_raw_bounds(
                     payload.get("geometry", {}),
                     context["autocrop"].bounds,
                     editor.full_source_shape,
-                ) if settings.highlight_recovery else None,
+                ) if need_headroom else None,
+                compute_headroom=need_headroom,
             )
             model = browser.model
             selected = model.selected_exposures

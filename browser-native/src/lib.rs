@@ -270,6 +270,8 @@ pub unsafe extern "C" fn edit_pixels_hdr(
     crop_top: f64,
     crop_right: f64,
     crop_bottom: f64,
+    knee: f64,
+    cached_peak: f64,
     hdr_luts: *const f32,
     top_slopes: *const f32,
     offsets: *const f32,
@@ -277,7 +279,7 @@ pub unsafe extern "C" fn edit_pixels_hdr(
     controls_length: usize,
     target: *mut u8,
     histograms: *mut u32,
-) {
+) -> f64 {
     unsafe {
         let bytes = width * height * 4;
         let scale_slice = if scale.is_null() || scale_len == 0 {
@@ -292,6 +294,8 @@ pub unsafe extern "C" fn edit_pixels_hdr(
             width,
             height,
             [crop_left, crop_top, crop_right, crop_bottom],
+            knee,
+            cached_peak,
             view(hdr_luts, 3 * edit::HDR_LUT_LEN),
             view(top_slopes, 3),
             view(offsets, 768),

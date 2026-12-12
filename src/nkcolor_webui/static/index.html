@@ -147,7 +147,10 @@
         <label id="bandingCorrectionEditControl" class="toggle"><input id="bandingCorrectionEdit" type="checkbox"><span>Banding correction</span></label>
         <label id="cmsControl" class="toggle cms-control unavailable" title="Nikon CMS availability is not known until a scan is open."><input id="cms" type="checkbox" disabled><span>Nikon CMS</span></label>
         <div id="exactModeStatus" class="exact-mode-status">Exact Nikon</div>
-        <label id="highlightRecoveryControl" class="toggle deviation-control" title="Changes Nikon output. Preserves highlight colour above Nikon's white point and rolls off highlights once after output curves with a conservative ratio-preserving shoulder."><input id="highlightRecovery" type="checkbox"><span>Recover clipped highlights</span></label>
+        <label id="highlightRecoveryControl" class="toggle deviation-control" title="Changes Nikon output. Preserves highlight colour above Nikon's white point and rolls off highlights once after output curves with a ratio-preserving shoulder."><input id="highlightRecovery" type="checkbox"><span>Recover clipped highlights</span></label>
+        <div id="highlightRecoveryControls" class="color-balance-controls hidden">
+          <div class="slider-row"><label class="slider-label" for="highlightRecoveryKnee">Knee</label><input id="highlightRecoveryKnee" type="range" min="0.50" max="0.95" step="0.01" value="0.90"><input id="highlightRecoveryKneeValue" class="slider-value" type="number" min="0.50" max="0.95" step="0.01" value="0.90" aria-label="Highlight recovery knee value"></div>
+        </div>
         <div id="inversionBalanceSection">
           <label class="toggle" title="Uses Nikon's automatic color balance for this image. Turn off to adjust Red and Blue manually starting from Nikon's values."><input id="nikonColorBalance" type="checkbox" checked><span>Nikon color balance</span></label>
           <div id="inversionBalanceControls" class="color-balance-controls hidden" title="These start at Nikon's values for this image. Higher values add red or blue.">

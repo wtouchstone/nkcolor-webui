@@ -153,7 +153,9 @@
       };
     }
 
-    function editPixelsHdr(source, scale, width, height, crop, hdrLuts, gradeOffsets, output, target, histogramCounts = null) {
+    let lastHdrPeak = 0;
+
+    function editPixelsHdr(source, scale, width, height, crop, hdrLuts, gradeOffsets, output, target, histogramCounts = null, knee = 0.90, cachedPeak = 0) {
       if (typeof api.edit_pixels_hdr !== 'function' || typeof api.edit_hdr_output_luts !== 'function') {
         return editPixels(source, target, outputLuts(output), gradeOffsets, output, histogramCounts);
       }
@@ -169,10 +171,13 @@
       const histogramPointer = histogramCounts ? native.block('histograms', 4096).pointer : 0;
       if (histogramCounts) native.view(Uint32Array, histogramPointer, 1024).fill(0);
       const bounds = Array.isArray(crop) && crop.length === 4 ? crop : [0, 0, 1, 1];
-      api.edit_pixels_hdr(
+      const resolvedKnee = Number.isFinite(Number(knee)) ? Number(knee) : 0.90;
+      const resolvedCachedPeak = Number.isFinite(Number(cachedPeak)) ? Number(cachedPeak) : 0;
+      lastHdrPeak = api.edit_pixels_hdr(
         sourcePointer, scalePointer, scaleLen,
         width, height,
         Number(bounds[0]) || 0, Number(bounds[1]) || 0, Number(bounds[2]) || 1, Number(bounds[3]) || 1,
+        resolvedKnee, resolvedCachedPeak,
         hdrPointer, slopesPointer, offsetPointer, controlPointer, controls.length,
         targetPointer, histogramPointer,
       );
@@ -184,6 +189,10 @@
         }
       }
       return target;
+    }
+
+    function lastEditHdrPeak() {
+      return lastHdrPeak;
     }
 
     function outputLuts(output) {
@@ -290,6 +299,7 @@
       gradingOffsets,
       editPixels,
       editPixelsHdr,
+      lastEditHdrPeak,
       measureClipping,
       countRgbHistograms,
       countLchHistograms,

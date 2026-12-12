@@ -397,6 +397,7 @@ class ClientPrecalSourceRequest:
 class ClientPrecalModelRequest:
     id: str
     edit: EditInput
+    unclipped_highlight: bool = False
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
 
     @classmethod
@@ -407,13 +408,19 @@ class ClientPrecalModelRequest:
         return cls(
             id=text(data["id"], "client Pre-cal model id", empty=False),
             edit=EditInput.from_mapping(data.get("edit", {})),
-            extra_fields=extras_from(data, ("id", "edit")),
+            unclipped_highlight=boolean(
+                data.get("unclipped_highlight", False),
+                "client Pre-cal unclipped highlight",
+            ),
+            extra_fields=extras_from(data, ("id", "edit", "unclipped_highlight")),
         )
 
     def to_mapping(self) -> dict:
         result = thaw_json(self.extra_fields)
         assert isinstance(result, dict)
         result.update({"id": self.id, "edit": self.edit.to_mapping()})
+        if self.unclipped_highlight:
+            result["unclipped_highlight"] = True
         return result
 
 

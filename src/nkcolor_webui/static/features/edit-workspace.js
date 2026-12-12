@@ -353,6 +353,9 @@
         output: original ? defaults.output : this.state.output,
         cms: this.state.cms,
         highlight_recovery: original ? false : this.state.highlight_recovery,
+        ...(!original && this.state.highlight_recovery && Number.isFinite(Number(this.state.highlight_recovery_knee)) && Math.abs(Number(this.state.highlight_recovery_knee) - 0.90) > 1e-6
+          ? {highlight_recovery_knee: Math.max(0.50, Math.min(0.95, Number(this.state.highlight_recovery_knee)))}
+          : {}),
         enhancement: original ? defaults.enhancement : this.state.enhancement,
         // A scan with no infrared layer shows the control as off, and the
         // server refuses dust removal for it: send what the control shows

@@ -255,5 +255,30 @@ def test_recovery_is_part_of_the_saved_frame_and_batch_snapshot():
     ).read_text(encoding="utf-8")
 
     assert "highlight_recovery: this.state.highlight_recovery" in saved_edits
+    assert "highlight_recovery_knee" in saved_edits
     assert "const snapshot = this.frameSnapshot()" in saved_edits
     assert "for (const key of this._selection)" in saved_edits
+
+
+def test_hdr_mobius_shoulder_knee_controls_separation_and_matches_native():
+    base = np.full((8, 8, 3), 65535, dtype=np.uint16)
+    scale = np.ones((8, 8), dtype=np.float32)
+    # Create a highlight ramp from 1.0 to 1.3 across rows
+    scale[4:, :] = 1.12
+    scale[6:, :] = 1.25
+    settings = OutputSettings.from_mapping({})
+
+    py_renderer = OutputRenderer(backend=None)
+    native_renderer = OutputRenderer()
+    out_90_py = py_renderer.apply_hdr(base, scale, settings, knee=0.90)
+    out_90_rs = native_renderer.apply_hdr(base, scale, settings, knee=0.90)
+    out_70_py = py_renderer.apply_hdr(base, scale, settings, knee=0.70)
+    out_70_rs = native_renderer.apply_hdr(base, scale, settings, knee=0.70)
+
+    assert np.array_equal(out_90_py, out_90_rs)
+    assert np.array_equal(out_70_py, out_70_rs)
+    # Lower knee gives wider separation between scale=1.0 and scale=1.25.
+    sep_90 = int(out_90_rs[7, 0, 0]) - int(out_90_rs[0, 0, 0])
+    sep_70 = int(out_70_rs[7, 0, 0]) - int(out_70_rs[0, 0, 0])
+    assert sep_70 > sep_90 > 0
+

@@ -169,6 +169,9 @@
         grading_set: this.state.grading_set,
         cms: this.state.cms,
         highlight_recovery: this.state.highlight_recovery,
+        ...(Number.isFinite(Number(this.state.highlight_recovery_knee)) && Math.abs(Number(this.state.highlight_recovery_knee) - 0.90) > 1e-6
+          ? {highlight_recovery_knee: Math.max(0.50, Math.min(0.95, Number(this.state.highlight_recovery_knee)))}
+          : {}),
         enhancement: this.state.enhancement,
         infrared_dust: this.state.infrared_dust,
         inversion_balance: this.state.inversion_balance,
@@ -203,6 +206,8 @@
       this.state.geometry.debug_crop = Boolean(this._debugCrop());
       this.state.cms = saved && saved.cms !== undefined ? Boolean(saved.cms) : Boolean(cmsDefault);
       this.state.highlight_recovery = Boolean(source.highlight_recovery);
+      const restoredKnee = Number(saved?.highlight_recovery_knee);
+      this.state.highlight_recovery_knee = Number.isFinite(restoredKnee) ? Math.max(0.50, Math.min(0.95, restoredKnee)) : 0.90;
       return this.state;
     }
 
@@ -238,6 +243,7 @@
         ...Object.fromEntries(FRAME_KEYS.map(key => [key, this.state[key]])),
         cms: this.state.cms,
         highlight_recovery: this.state.highlight_recovery,
+        highlight_recovery_knee: this.state.highlight_recovery_knee ?? 0.90,
       });
       const source = this.complete(saved);
       for (const key of DOCUMENT_KEYS) this.state[key] = clone(source[key]);
@@ -252,6 +258,8 @@
       this.state.shadow_rolloff = source.shadow_rolloff === true;
       this.state.cms = Boolean(source.cms);
       this.state.highlight_recovery = Boolean(source.highlight_recovery);
+      const docKnee = Number(saved?.highlight_recovery_knee);
+      this.state.highlight_recovery_knee = Number.isFinite(docKnee) ? Math.max(0.50, Math.min(0.95, docKnee)) : 0.90;
       if (this._activeKey) {
         const own = this._frameEdits[this._activeKey];
         const frame = own ? this.complete(own) : live;
@@ -261,6 +269,8 @@
         }
         this.state.cms = Boolean(own && own.cms !== undefined ? own.cms : live.cms);
         this.state.highlight_recovery = Boolean(frame.highlight_recovery);
+        const frameKnee = Number(own ? own.highlight_recovery_knee : live.highlight_recovery_knee);
+        this.state.highlight_recovery_knee = Number.isFinite(frameKnee) ? Math.max(0.50, Math.min(0.95, frameKnee)) : 0.90;
       }
       this.state.geometry.debug_crop = Boolean(this._debugCrop());
       return beforeDensity !== JSON.stringify([this.state.curves, this.state.density_curves]);
