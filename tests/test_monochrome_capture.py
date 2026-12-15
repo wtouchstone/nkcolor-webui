@@ -23,7 +23,11 @@ from nkcolor_webui.models.project import ProjectItemApiRecord
 from nkcolor_webui.project import Project
 
 
-def _write_bw(path: Path, method: str = "nikon-monochrome-negative") -> None:
+def _write_bw(
+    path: Path,
+    method: str = "nikon-monochrome-negative",
+    scanner_model: str = "LS-50 ED",
+) -> None:
     with tempfile.TemporaryDirectory(prefix="nkcolor-test-bw-") as folder:
         staging = Path(folder)
         steps = np.linspace(3000, 52000, 413, dtype=np.float64)
@@ -44,15 +48,22 @@ def _write_bw(path: Path, method: str = "nikon-monochrome-negative") -> None:
         )
         (staging / "scan_1_scan_windows.bin").write_bytes(b"window")
         capture = staging / "capture"
-        package_nkscan_frame(staging, capture, nkscan_version="0.17.0", scanner_model="LS-50 ED")
+        package_nkscan_frame(
+            staging, capture, nkscan_version="0.21.1", scanner_model=scanner_model
+        )
         pack_capture_tiff(capture, path)
 
 
 def test_a_black_and_white_capture_is_found_as_monochrome(tmp_path):
     _write_bw(tmp_path / "bw.tiff")
+    _write_bw(tmp_path / "bw-ls8000.tiff", scanner_model="LS-8000 ED")
     _write_bw(tmp_path / "colour.tiff", method="nikon-negative")
     items = {item.image.name: item for item in Project(tmp_path, data_root=tmp_path / "data").discover()}
     assert items["bw.tiff"].monochrome is True
+    assert items["bw-ls8000.tiff"].monochrome is True
+    assert items["bw-ls8000.tiff"].capture is not None
+    assert items["bw-ls8000.tiff"].warning is None
+    assert "LS-8000 black and white negative" in (items["bw-ls8000.tiff"].nikon_note or "")
     assert items["colour.tiff"].monochrome is False
 
 

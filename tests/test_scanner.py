@@ -164,25 +164,30 @@ def test_ls8000_direct_preview_uses_the_nikon_meter():
 
 
 def test_black_and_white_uses_nikons_bw_meter_where_it_is_ported():
-    """User request, 2026-11-09: "implement black and white"."""
+    """User request, 2026-11-09: "implement black and white"; LS-8000 / LS-4000 added 2026-12-15."""
     assert uses_nikon_negative_meter("LS-50 ED", "mono")
     assert uses_nikon_negative_meter("LS-5000 ED", "mono")
-    assert not uses_nikon_negative_meter("LS-8000 ED", "mono")
+    assert uses_nikon_negative_meter("LS-8000 ED", "mono")
+    assert uses_nikon_negative_meter("LS-9000 ED", "mono")
+    assert uses_nikon_negative_meter("LS-4000 ED", "mono")
+    assert uses_nikon_negative_meter("LS-40 ED", "mono")
+    assert not uses_nikon_negative_meter("Epson V850", "mono")
 
 
 def test_an_exact_black_and_white_scan_keeps_its_film_and_the_nikon_meter():
-    options, exact = prepare_preview_capture_options(
-        {"film": "mono", "nikon_pipeline": True, "ir_dust_removal": "none"}, "LS-50 ED"
-    )
-    assert exact is True
-    assert (options["film"], options["meter"], options["nikon_meter"]) == ("mono", True, True)
-    command = build_scan_command("nkscan", Path("/tmp/preview/scan"), options)
-    assert command[command.index("--film") + 1] == "mono"
-    assert "--nikon-meter" in command
+    for model in ("LS-50 ED", "LS-8000 ED"):
+        options, exact = prepare_preview_capture_options(
+            {"film": "mono", "nikon_pipeline": True, "ir_dust_removal": "none"}, model
+        )
+        assert exact is True
+        assert (options["film"], options["meter"], options["nikon_meter"]) == ("mono", True, True)
+        command = build_scan_command("nkscan", Path("/tmp/preview/scan"), options)
+        assert command[command.index("--film") + 1] == "mono"
+        assert "--nikon-meter" in command
 
-    # The LS-8000's black and white path is not ported: generic meter, B&W kept
+    # An unsupported scanner falls back to the generic meter while keeping B&W
     options, exact = prepare_preview_capture_options(
-        {"film": "mono", "nikon_pipeline": True, "ir_dust_removal": "none"}, "LS-8000 ED"
+        {"film": "mono", "nikon_pipeline": True, "ir_dust_removal": "none"}, "Epson V850"
     )
     assert exact is False
     assert (options["film"], options["nikon_meter"]) == ("mono", False)
