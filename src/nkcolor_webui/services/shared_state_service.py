@@ -244,7 +244,23 @@ class SharedStateService:
         if not isinstance(author, str):
             raise TypeError("shared-state author must be text")
 
+        raw_base_revision = envelope.get("base_revision")
+        base_revision = None if raw_base_revision is None else int(raw_base_revision)
         with self._lock:
+            # 2026-12-15 Windows bug: a stale tab from before a server restart
+            # stayed at base_revision=-1 / base_state={} while guarded by an
+            # old crop draft, then saved over the active roll's scanFolder and
+            # namePrefix. Never merge an unsynced client over populated state.
+            if (
+                client_server_id.strip()
+                and base_revision is not None
+                and base_revision < 0
+                and self._revision > 0
+                and self._state
+            ):
+                raise ValueError(
+                    "the page has not synced with this server yet; refresh the shared state"
+                )
             old_crop_geometries = _crop_geometry_map(self._state)
             merged = self._merge(self._state, base, state)
             prepared = self._sanitize(merged)

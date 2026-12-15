@@ -267,11 +267,11 @@ function handleProjectFeature(type,detail){
   lastSharedLibrary=JSON.stringify(libraryItems);
   editWorkspace?.update({available:false,activeId:null,libraryItems},{render:false});
   renderFrameLists(true);
-  // Pull the opened folder's own roll pre-calibration and frame edits from the
-  // server before any follow-up save (such as New folder naming), so unsaved
-  // manual pre-calibration edits from the previous roll never leak across folders.
-  const applyCreatedName=()=>{if(detail.createdName){const prefix=$('namePrefix');prefix.value=`${detail.createdName} (`;prefix.dispatchEvent(new Event('change'))}};
-  if(sessionFeature){void sessionFeature.hydrate().then(applyCreatedName)}else{applyCreatedName()}
+  // Pull the opened folder's own roll pre-calibration, scan folder, and frame
+  // edits from the server before any follow-up save (such as New folder
+  // naming), cancelling any stale pending save from the previous folder.
+  const applyOpenedFolder=()=>{if(detail.createdName){const prefix=$('namePrefix');prefix.value=`${detail.createdName} (`;prefix.dispatchEvent(new Event('change'))}else{void scanFeature?.refreshNameSuggestion?.()}};
+  if(sessionFeature){void sessionFeature.hydrate({force:true}).then(applyOpenedFolder)}else{applyOpenedFolder()}
 }
 projectFeature=new ProjectFeature({
   elements:{fileMenuButton:$('fileMenuButton'),fileMenu:$('fileMenu'),openFolderButton:$('openFolderButton'),scanFolderBrowse:$('scanFolderBrowse'),exportFolderBrowse:$('exportFolderBrowse'),dialog:$('folderDialog'),title:$('folderDialogTitle'),path:$('folderPath'),up:$('folderUp'),go:$('folderGo'),places:$('folderPlaces'),breadcrumbs:$('folderBreadcrumbs'),list:$('folderList'),newFolderName:$('newFolderName'),createFolder:$('createFolder'),chooseFolder:$('chooseFolder'),scanFolder:$('scanFolder'),exportFolder:$('exportFolder'),connection:$('connection'),projectName:$('projectName'),emptyPreview:$('emptyPreview'),viewerProcessing:$('viewerProcessing')},

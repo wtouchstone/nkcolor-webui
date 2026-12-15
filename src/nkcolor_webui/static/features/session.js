@@ -171,8 +171,14 @@
       return result;
     }
 
-    async hydrate() {
+    async hydrate(options = {}) {
       if (this.disposed) return false;
+      const force = Boolean(options && options.force);
+      if (force) {
+        this._cancelSave();
+        this.dirty = false;
+        this._saveDeferred = false;
+      }
       try {
         const envelope = await this.request('/api/ui-state');
         return await this.apply(envelope);
@@ -185,7 +191,7 @@
     }
 
     scheduleSave() {
-      if (this.disposed || this.applying || !this.hydrated) return false;
+      if (this.disposed || this.applying || !this.hydrated || this.revision < 0) return false;
       this.dirty = true;
       this.change += 1;
       this._cancelSave();
@@ -227,9 +233,11 @@
 
     async _saveOnce() {
       if (this.disposed) return false;
-      if (this.applying) {
-        // A poll's async observe() or apply() is in progress; defer instead of
-        // dropping the save and leaving dirty wedged true.
+      if (this.applying || this.revision < 0) {
+        // A poll's async observe() or apply() is in progress, or this page
+        // has not synced a baseline revision from the current server yet
+        // (for example after server.changed while guarded). Never post an
+        // empty base_state over live server state (2026-12-15 bug).
         this._saveDeferred = true;
         return false;
       }
@@ -397,7 +405,7 @@
     }
 
     flushOnPageHide() {
-      if (this.disposed || !this.hydrated || !this.sendBeacon) return false;
+      if (this.disposed || !this.hydrated || this.revision < 0 || !this.sendBeacon) return false;
       this._cancelSave();
       const pair = sparseFrameEditsPair(this._lastState, this.snapshot(), this.revision > 0);
       const payload = this.serializeUpdate({

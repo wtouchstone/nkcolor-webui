@@ -458,3 +458,106 @@ def test_a_window_sends_one_save_at_a_time_and_joins_asks_into_one_follow_up(bro
         "sameFollowUp": True,
         "saved": True,
     }
+
+
+def test_guarded_tab_after_server_restart_never_posts_empty_base_state(browser):
+    """2026-12-15 Windows bug: a background tab with a stale crop draft hit
+    server.changed (revision=-1, _lastState={}), returned guarded, and then
+    saved its old scanFolder/namePrefix over the new roll."""
+    result = browser.evaluate(
+        """
+        (async()=>{
+          let local={scanner:{scanFolder:'/old-roll',namePrefix:'old ('}};
+          let draft=true;
+          const posts=[];
+          const beacons=[];
+          const session=new NkcolorSessionFeature.SessionFeature({
+            request:async(path,payload)=>{if(payload!==undefined)posts.push(payload);return null},
+            serializeUpdate:value=>value,
+            clientId:'stale-tab',
+            sections:{doc:{snapshot:()=>local,apply:state=>{local=state}}},
+            guards:{hasGeometryDraft:()=>draft},
+            sendBeacon:(url,body)=>{beacons.push([url,body]);return true},
+            reportError:()=>{},
+            schedule:()=>()=>{},
+          });
+          await session.apply({server_id:'server-a',revision:5,author:'other',state:local});
+          session.hydrated=true;
+          // Server restarts; stale draft guards the new server's state.
+          const afterRestart=await session.apply({
+            server_id:'server-b',
+            revision:12,
+            author:'server',
+            state:{scanner:{scanFolder:'/new-roll',namePrefix:'new ('}},
+          });
+          session.scheduleSave();
+          const saveWhileUnsynced=await session.saveNow();
+          const beaconWhileUnsynced=session.flushOnPageHide();
+          // Once the draft clears, the next poll applies the new server state.
+          draft=false;
+          const synced=await session.apply({
+            server_id:'server-b',
+            revision:12,
+            author:'server',
+            state:{scanner:{scanFolder:'/new-roll',namePrefix:'new ('}},
+          });
+          return {
+            afterRestart,
+            saveWhileUnsynced,
+            beaconWhileUnsynced,
+            postsCount:posts.length,
+            beaconsCount:beacons.length,
+            synced,
+            local,
+            revision:session.revision,
+          };
+        })()
+        """
+    )
+
+    assert result == {
+        "afterRestart": "guarded",
+        "saveWhileUnsynced": False,
+        "beaconWhileUnsynced": False,
+        "postsCount": 0,
+        "beaconsCount": 0,
+        "synced": "applied",
+        "local": {"scanner": {"scanFolder": "/new-roll", "namePrefix": "new ("}},
+        "revision": 12,
+    }
+
+
+def test_forced_hydrate_clears_stale_dirty_and_applies_new_folder_state(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          let local={scanner:{scanFolder:'/old-roll',namePrefix:'old ('}};
+          const session=new NkcolorSessionFeature.SessionFeature({
+            request:async()=>({
+              server_id:'server-a',
+              revision:13,
+              author:'server',
+              state:{scanner:{scanFolder:'/new-roll',namePrefix:'old ('}},
+            }),
+            serializeUpdate:value=>value,
+            clientId:'active-tab',
+            sections:{doc:{snapshot:()=>local,apply:state=>{local=state}}},
+            reportError:()=>{},
+            schedule:()=>()=>{},
+          });
+          await session.apply({server_id:'server-a',revision:12,author:'other',state:local});
+          session.hydrated=true;
+          session.scheduleSave();
+          const outcome=await session.hydrate({force:true});
+          return {outcome,dirty:session.dirty,local,revision:session.revision};
+        })()
+        """
+    )
+
+    assert result == {
+        "outcome": "applied",
+        "dirty": False,
+        "local": {"scanner": {"scanFolder": "/new-roll", "namePrefix": "old ("}},
+        "revision": 13,
+    }
+

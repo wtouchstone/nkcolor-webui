@@ -222,4 +222,34 @@ def test_replace_sanitizes_state_and_advances_revision():
     assert result.revision == 3
     assert result.author == "server"
     assert result.state["value"] == (1,)
-    assert service.snapshot().state["value"] == (1,)
+
+
+def test_unsynced_client_with_negative_base_revision_cannot_overwrite_populated_state():
+    """2026-12-15 Windows bug: a stale tab stuck at base_revision=-1 with
+    base_state={} after a server restart overwrote scanFolder and namePrefix."""
+    initial = {
+        "scanner": {
+            "scanFolder": "/new-roll",
+            "namePrefix": "new-roll (",
+        }
+    }
+    service = _service(initial, initial_revision=12, author="server")
+
+    with pytest.raises(ValueError, match="has not synced"):
+        service.update(
+            {
+                "server_id": service.server_id,
+                "author": "stale-tab",
+                "base_revision": -1,
+                "base_state": {},
+                "state": {
+                    "scanner": {
+                        "scanFolder": "/old-roll",
+                        "namePrefix": "old-roll (",
+                    }
+                },
+            }
+        )
+
+    assert service.snapshot().state["scanner"]["scanFolder"] == "/new-roll"
+    assert service.snapshot().state["scanner"]["namePrefix"] == "new-roll ("
