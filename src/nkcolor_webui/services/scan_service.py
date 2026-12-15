@@ -420,26 +420,49 @@ class ScanService:
         with self._state_lock:
             self._media_loaded = None if value is None else bool(value)
 
+    def is_busy(self) -> bool:
+        """Whether a scanner operation or scan job currently holds the unit or is processing."""
+        with self._state_lock:
+            if self._operation_count > 0:
+                return True
+        return str(self.job_status(include_log=False).get("state", "idle")) in _ACTIVE_JOB_STATES
+
     def devices(self):
-        return copy.deepcopy(
+        with self._state_lock:
+            cached = getattr(self, "_device_list", None)
+        if self.is_busy():
+            # Never open a second scanner session while nkscan holds the unit.
+            return copy.deepcopy(cached[1]) if cached is not None else []
+        found = copy.deepcopy(
             self._direct.devices() if self._direct.available else self._cli.devices()
         )
+        now = time.monotonic()
+        with self._state_lock:
+            if found:
+                self._device_list = (now, copy.deepcopy(found))
+            elif cached is None:
+                self._device_list = None
+        return found
 
-    def _polled_devices(self):
-        """The scanner list for the film status poll, listed at most every
-        ``DEVICE_LIST_SECONDS``. Each list took about 100 ms on Windows, and
-        every open page polls about once a second (2026-11-12 profile).
-        Only a list that has a scanner is kept, so a scanner that comes back
-        shows on the next poll."""
+    def cached_devices(self):
+        """The scanner list, reusing the cached list for ``DEVICE_LIST_SECONDS``
+        and never opening the scanner while a scan or scanner operation runs."""
         now = time.monotonic()
         with self._state_lock:
             cached = getattr(self, "_device_list", None)
             if cached is not None and now - cached[0] < DEVICE_LIST_SECONDS:
                 return copy.deepcopy(cached[1])
+        if self.is_busy():
+            return copy.deepcopy(cached[1]) if cached is not None else []
         devices = self.devices()
         with self._state_lock:
             self._device_list = (now, copy.deepcopy(devices)) if devices else None
         return devices
+
+    def _polled_devices(self):
+        """The scanner list for the film status poll, listed at most every
+        ``DEVICE_LIST_SECONDS`` and skipped while the scanner is busy."""
+        return self.cached_devices()
 
     def version(self) -> Optional[str]:
         return self._cli.version()

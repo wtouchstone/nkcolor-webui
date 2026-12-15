@@ -1400,3 +1400,76 @@ def test_nkscan_version_retries_after_timeout(monkeypatch):
     assert len(calls) == 2
     assert calls[0][1]["timeout"] == 15
 
+
+def test_devices_and_cached_devices_never_probe_scanner_while_scan_is_active():
+    """2026-12-15 Windows trace: listing scanners during an active scan stalled
+    5.5-21.7 s and held the GIL while nkscan held the scanner."""
+
+    class Job:
+        def __init__(self):
+            self.value = {"state": "idle", "log": [], "items": []}
+
+        def status(self, include_log=True):
+            return dict(self.value)
+
+    class Direct:
+        available = True
+
+        def __init__(self):
+            self.device_calls = 0
+
+        def devices(self):
+            self.device_calls += 1
+            return [{"location": r"\\.\Scanner0", "product": "LS-8000 ED"}]
+
+    job = Job()
+    direct = Direct()
+    service = _service(job=job, direct=direct)
+
+    first = service.cached_devices()
+    assert len(first) == 1 and first[0]["product"] == "LS-8000 ED"
+    assert direct.device_calls == 1
+
+    # While scanning, neither devices() nor cached_devices() may open the scanner.
+    job.value = {"state": "scanning", "log": [], "items": []}
+    assert service.is_busy() is True
+    assert service.devices() == first
+    assert service.cached_devices() == first
+    assert direct.device_calls == 1
+
+    # Inside an operation() guard, devices() also reuses the cached list.
+    job.value = {"state": "idle", "log": [], "items": []}
+    with service.operation():
+        assert service.is_busy() is True
+        assert service.devices() == first
+    assert direct.device_calls == 1
+
+
+def test_banding_record_service_waits_until_scanner_is_idle(tmp_path):
+    """2026-12-15 trace: background banding recording contended with active scan I/O."""
+    import tifffile
+    from banding_fixtures import banding_pair, write_ccd_record
+    from nkcolor_webui.services.banding_record_service import BandingRecordService
+
+    multi = banding_pair()[0]
+    scan = tmp_path / "scan_1.tiff"
+    tifffile.imwrite(scan, multi, photometric="rgb")
+    write_ccd_record(scan, multi.shape[0])
+    busy = [True]
+    service = BandingRecordService(
+        tmp_path / "records",
+        is_busy=lambda: busy[0],
+        idle_poll_seconds=0.05,
+    )
+    try:
+        future = service.submit(scan, scan, {"scanner_model": "LS-8000 ED", "dpi": 4000})
+        assert future is not None
+        time.sleep(0.15)
+        assert not future.done()
+        busy[0] = False
+        result = future.result(timeout=5)
+        assert result is not None and result.is_file()
+    finally:
+        service.shutdown()
+
+

@@ -20,7 +20,8 @@ import logging
 import os
 from pathlib import Path
 import re
-from typing import Dict, Mapping, Optional
+import threading
+from typing import Callable, Dict, Mapping, Optional
 
 import numpy as np
 import tifffile
@@ -30,6 +31,16 @@ from nkcolor_webui.services.banding_service import read_geometry
 
 LOGGER = logging.getLogger(__name__)
 FORMAT = "nkcolor-banding-record-v1"
+
+
+def _close_memmap(value: object) -> None:
+    if isinstance(value, np.memmap):
+        mmap = getattr(value, "_mmap", None)
+        if mmap is not None:
+            try:
+                mmap.close()
+            except OSError:
+                pass
 
 
 def is_multi_line(ccd_record_of: Path) -> bool:
@@ -43,8 +54,17 @@ def is_multi_line(ccd_record_of: Path) -> bool:
 class BandingRecordService:
     """Measures saved multi-line scans in the background and writes records."""
 
-    def __init__(self, folder: Path):
+    def __init__(
+        self,
+        folder: Path,
+        *,
+        is_busy: Optional[Callable[[], bool]] = None,
+        idle_poll_seconds: float = 2.0,
+    ):
         self.folder = Path(folder)
+        self._is_busy = is_busy
+        self._idle_poll_seconds = max(0.05, float(idle_poll_seconds))
+        self._stop = threading.Event()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nkcolor-banding-record")
 
     def submit(self, scan: Path, ccd_record_of: Path, details: Mapping[str, object]) -> Optional[Future]:
@@ -62,7 +82,23 @@ class BandingRecordService:
         ccd = geometry.to_mapping()
         return self._executor.submit(self._record, Path(scan), ccd, dict(details))
 
+    def _wait_until_idle(self) -> bool:
+        """Pause full-scan banding measurement while scanning/packing uses the disk."""
+        if self._is_busy is None:
+            return not self._stop.is_set()
+        while not self._stop.is_set():
+            try:
+                if not self._is_busy():
+                    return True
+            except Exception:
+                return True
+            self._stop.wait(self._idle_poll_seconds)
+        return False
+
     def _record(self, scan: Path, ccd: Dict[str, object], details: Dict[str, object]) -> Optional[Path]:
+        if not self._wait_until_idle():
+            return None
+        pixels = None
         try:
             try:
                 pixels = tifffile.memmap(scan, mode="r")
@@ -91,8 +127,11 @@ class BandingRecordService:
         except Exception as error:
             LOGGER.warning("NKCOLOR_BANDING record failed scan=%s error=%s", scan.name, error)
             return None
+        finally:
+            _close_memmap(pixels)
 
     def shutdown(self) -> None:
+        self._stop.set()
         self._executor.shutdown(wait=False)
 
 

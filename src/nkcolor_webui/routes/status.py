@@ -181,7 +181,11 @@ def _status_response(state) -> StatusResponse:
             "nkscan": {"available": nkscan_version is not None},
         },
         "direct_scanner": state.scan_service.direct_available,
-        "devices": state.scan_service.devices(),
+        "devices": (
+            state.scan_service.cached_devices()
+            if hasattr(state.scan_service, "cached_devices")
+            else state.scan_service.devices()
+        ),
         "job": state.job.status(),
         "render": state.editor_service.render_activity_snapshot(),
         "work": state.work_queue.snapshot(),

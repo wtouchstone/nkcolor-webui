@@ -2096,7 +2096,13 @@ class State:
         self._banding_overrides: Dict[str, bool] = {}
         # Whether each capture was read multi-line, by (capture id, path).
         self._banding_applicable: Dict[tuple, bool] = {}
-        self.banding_records = BandingRecordService(self.library / "banding-records")
+        self.banding_records = BandingRecordService(
+            self.library / "banding-records",
+            is_busy=lambda: (
+                getattr(self, "scan_service", None) is not None
+                and self.scan_service.is_busy()
+            ),
+        )
         # The colour fringe correction: one measurement per frame, made in
         # the background (Edit, Lens correction, 2026-11-11).
         self.fringe_service = lens_correction.FringeService(
@@ -4781,9 +4787,18 @@ class State:
         The measurement is cached beside the image's other app data and is
         tied to the scan's hash.
         """
+        capture_id = str(item.get("id") or "")
+        key = (capture_id, str(capture))
+        known_multi_line = self._banding_applicable.get(key) if capture_id else None
+        if known_multi_line is False:
+            return None
         bundle = CaptureBundle.load(capture, verify=False, cache_root=self._packed_cache_root(capture))
         hashes = bundle.manifest.get("sha256", {})
-        if not _scan_read_multi_line(bundle):
+        if known_multi_line is None:
+            known_multi_line = _scan_read_multi_line(bundle)
+            if capture_id:
+                self._banding_applicable[key] = known_multi_line
+        if not known_multi_line:
             return None
         scan_hash = str(hashes.get(bundle.manifest["scan"]["file"], ""))
         cache = Path(item["metadata"]) / "nkcolor" / "banding-frame.json"
@@ -5126,17 +5141,16 @@ class State:
         with perf_trace.span("open.autocrop", capture_id=capture_id):
             autocrop = crop_record.load(image, scan_hash)
             if autocrop is None:
-                # Autocrop immediately reduces to 1800 px. When prepared
-                # previews are already on disk (so the full scan is not in
-                # memory), avoid forcing a cold 300-700 MB full-scan read.
-                full_loaded = getattr(editor, "_full_source", None)
-                detect_source = (
-                    full_loaded
-                    if full_loaded is not None
-                    else editor.sources["editor"]
-                    if prepared is not None and "editor" in editor.sources
-                    else editor.full_source
-                )
+                # Autocrop immediately reduces to 1800 px. Prefer the already-
+                # built 1800 px editor preview over the 60M-pixel full scan
+                # (saved ~6 s per LS-8000 frame in 2026-12-15 trace).
+                if "editor" in editor.sources:
+                    detect_source = editor.sources["editor"]
+                else:
+                    full_loaded = getattr(editor, "_full_source", None)
+                    detect_source = (
+                        full_loaded if full_loaded is not None else editor.full_source
+                    )
                 autocrop = crop_record.load_or_detect(image, scan_hash, detect_source)
         density_crop = recovery_raw_bounds(
             self._saved_geometry(capture_id),
@@ -5181,8 +5195,19 @@ class State:
                     density_bounds_key=density_key,
                 )
         if prepared_editor is not None:
-            editor.sources = dict(prepared.sources)
-            editor.infrared_sources = dict(prepared.infrared_sources)
+            # Keep the already-built in-memory preview arrays instead of
+            # reloading the .npy files just written to disk (saved ~3.5 s per
+            # frame in 2026-12-15 trace).
+            editor.sources = {
+                name: np.asarray(editor.sources[name])
+                for name in ("draft", "display", "editor")
+                if name in editor.sources
+            }
+            editor.infrared_sources = {
+                name: np.asarray(editor.infrared_sources[name])
+                for name in ("draft", "display", "editor")
+                if name in editor.infrared_sources
+            }
         self._keep_headroom_grid(editor, prepared, prepared_store, prepared_key, image, transform, capture_id)
         # The previews are saved, so a corrected session gives up its full
         # scan too; Full detail corrects it again from the saved banding
@@ -5400,9 +5425,18 @@ class State:
     ) -> None:
         try:
             self._prepare_capture_context(capture_id, generation, banding=False)
-            # The corrected previews too, when the frame's edit has banding
-            # on: the browser's renders and the Edit tab read them.
-            if self._banding_enabled(capture_id) and self._banding_applies(capture_id):
+            # Defer the background 480 MB full-scan banding rebuild while a
+            # scan job is actively reading/writing scans on the same disk
+            # (2026-12-15 trace: blocked select/precal-context for 30-96 s).
+            scanner_busy = (
+                getattr(self, "scan_service", None) is not None
+                and self.scan_service.is_busy()
+            )
+            if (
+                not scanner_busy
+                and self._banding_enabled(capture_id)
+                and self._banding_applies(capture_id)
+            ):
                 self._prepare_capture_context(capture_id, generation, banding=True)
         except StaleProjectError:
             return
@@ -5825,7 +5859,10 @@ class State:
             item = self.captures.get(capture_id)
             if item is None or item.get("hidden") or not item.get("nikon_available"):
                 raise ValueError("this image has no complete Nikon capture")
-        prepared = self._prepare_capture_context(capture_id)
+        # Meter pixels and frame setup parameters do not depend on scan-pixel
+        # banding; use banding=False so this never blocks on a 480 MB banding
+        # rebuild (2026-12-15 trace: 33-96 s stalls).
+        prepared = self._prepare_capture_context(capture_id, banding=False)
         editor = prepared["editor"]
         frame = editor.frame_context
         meter = np.ascontiguousarray(frame.meter_pixels, dtype="<u2")
@@ -5854,7 +5891,7 @@ class State:
             item = self.captures.get(capture_id)
             if item is None or item.get("hidden") or not item.get("nikon_available"):
                 raise ValueError("this image has no complete Nikon capture")
-        prepared = self._prepare_capture_context(capture_id)
+        prepared = self._prepare_capture_context(capture_id, banding=False)
         editor = prepared["editor"]
         frame = editor.frame_context
         assets = editor.precalibration_builder.assets
