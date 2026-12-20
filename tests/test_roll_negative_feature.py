@@ -99,60 +99,70 @@ def test_film_settings_post_draw_and_decide_server_renders(browser):
     result = browser.evaluate(
         """
         (async()=>{
-          const status=document.createElement('p'),type=document.createElement('select');
-          for(const value of ['c41','ecn2']){const o=document.createElement('option');o.value=value;type.append(o)}
-          const developed=document.createElement('input');developed.type='checkbox';
-          const host=document.createElement('label');host.append(developed);
-          const balance=document.createElement('select');
-          for(const value of ['daylight','tungsten']){const o=document.createElement('option');o.value=value;balance.append(o)}
-          document.body.append(status,type,host,balance);
-          const posted=[];let film={type:'c41',ecn2_development:false,balance:'daylight'};
-          const base={available:true,measured:true,state:'ready',image_count:3,measured_image_count:3,
+          const status=document.createElement('p');
+          const alignBase=document.createElement('input');alignBase.type='checkbox';
+          const anchorBlack=document.createElement('input');anchorBlack.type='checkbox';
+          const slopes=document.createElement('select');
+          for(const value of ['nikon_c41','ecn2','measured']){const o=document.createElement('option');o.value=value;slopes.append(o)}
+          const lightBalance=document.createElement('select');
+          for(const value of ['off','daylight','tungsten']){const o=document.createElement('option');o.value=value;lightBalance.append(o)}
+          const remeasureButton=document.createElement('button');
+          const clearButton=document.createElement('button');
+          const neutralizeSection=document.createElement('div');
+          document.body.append(status,alignBase,anchorBlack,slopes,lightBalance,remeasureButton,clearButton,neutralizeSection);
+          const posted=[];let remeasured=0,cleared=0;
+          let film={align_base:false,anchor_black:false,slopes:'nikon_c41',light_balance:'off'};
+          let measured=true;
+          const base={available:true,state:'ready',image_count:3,measured_image_count:3,
             base_frames:[3,3,3],message:'Measured.'};
           let revision=1;
           const controller=new NkcolorRollNegativeFeature.RollNegativeFeature({
-            elements:{status,filmType:type,ecn2Development:developed,ecn2DevelopmentHost:host,filmBalance:balance},
+            elements:{status,alignBase,anchorBlack,slopes,lightBalance,remeasureButton,clearButton,neutralizeSection},
             services:{
-              requestStatus:async()=>({...base,revision,film}),
-              requestFilm:async value=>{posted.push(value);film=value;revision++;return{...base,revision,film}},
+              requestStatus:async()=>({...base,measured,revision,film}),
+              requestFilm:async value=>{posted.push(value);film=value;revision++;return{...base,measured,revision,film}},
+              requestRemeasure:async()=>{remeasured++;revision++;return{...base,measured:true,revision,film}},
+              requestClear:async()=>{cleared++;measured=false;revision++;return{...base,measured:false,state:'idle',revision,film}},
               schedule:()=>0,cancel:()=>{},
             }});
           controller.setContext('/roll',[{id:'a',process:'negative'}]);
           await new Promise(resolve=>setTimeout(resolve,0));
-          const plain={hidden:host.classList.contains('hidden'),daylight:controller.corrects('daylight'),
-            tungsten:controller.corrects('tungsten'),none:controller.corrects(null),
-            flash:controller.corrects('flash'),overcast:controller.corrects('overcast'),
-            exclude:controller.corrects('exclude')};
-          type.value='ecn2';type.dispatchEvent(new Event('change'));
+          const plain={
+            neutralizeHidden:neutralizeSection.classList.contains('hidden'),
+            daylight:controller.corrects('daylight'),
+            tungsten:controller.corrects('tungsten'),
+            exclude:controller.corrects('exclude'),
+          };
+          slopes.value='measured';slopes.dispatchEvent(new Event('change'));
           await new Promise(resolve=>setTimeout(resolve,0));
-          const ecn2={hidden:host.classList.contains('hidden'),corrects:controller.corrects('daylight')};
-          type.value='c41';type.dispatchEvent(new Event('change'));
+          const measuredMode={
+            neutralizeHidden:neutralizeSection.classList.contains('hidden'),
+            corrects:controller.corrects('daylight'),
+          };
+          lightBalance.value='tungsten';lightBalance.dispatchEvent(new Event('change'));
           await new Promise(resolve=>setTimeout(resolve,0));
-          developed.checked=true;developed.dispatchEvent(new Event('change'));
+          const tungstenMode={
+            daylight:controller.corrects('daylight'),
+            tungsten:controller.corrects('tungsten'),
+            exclude:controller.corrects('exclude'),
+          };
+          remeasureButton.click();
           await new Promise(resolve=>setTimeout(resolve,0));
-          balance.value='tungsten';balance.dispatchEvent(new Event('change'));
+          clearButton.click();
           await new Promise(resolve=>setTimeout(resolve,0));
-          const repeat=await controller.setFilm(controller.film());
-          const answer={plain,ecn2,posted,repeat,film:controller.film()};
+          const answer={plain,measuredMode,tungstenMode,posted,remeasured,cleared,clearDisabled:clearButton.disabled,film:controller.film()};
           controller.dispose();
-          type.value='ecn2';type.dispatchEvent(new Event('change'));
-          answer.afterDispose=posted.length;
-          status.remove();type.remove();host.remove();balance.remove();
+          status.remove();alignBase.remove();anchorBlack.remove();slopes.remove();lightBalance.remove();
+          remeasureButton.remove();clearButton.remove();neutralizeSection.remove();
           return answer;
         })()
         """
     )
-    # Plain C-41: only a frame in another light needs the server; an
-    # excluded frame gets no light shift (2026-11-18)
-    assert result["plain"] == {"hidden": False, "daylight": False, "tungsten": True, "none": False,
-                               "flash": True, "overcast": True, "exclude": False}
-    assert result["ecn2"] == {"hidden": True, "corrects": True}
-    assert result["posted"] == [
-        {"type": "ecn2", "ecn2_development": False, "balance": "daylight"},
-        {"type": "c41", "ecn2_development": False, "balance": "daylight"},
-        {"type": "c41", "ecn2_development": True, "balance": "daylight"},
-        {"type": "c41", "ecn2_development": True, "balance": "tungsten"},
-    ]
-    assert result["repeat"] is False
-    assert result["film"] == {"type": "c41", "ecn2_development": True, "balance": "tungsten"}
-    assert result["afterDispose"] == 4
+    assert result["plain"] == {"neutralizeHidden": True, "daylight": False, "tungsten": False, "exclude": False}
+    assert result["measuredMode"] == {"neutralizeHidden": False, "corrects": False}
+    assert result["tungstenMode"] == {"daylight": True, "tungsten": False, "exclude": False}
+    assert result["remeasured"] == 1 and result["cleared"] == 1 and result["clearDisabled"] is True
+    assert result["film"] == {
+        "align_base": False, "anchor_black": False,
+        "slopes": "measured", "light_balance": "tungsten",
+    }

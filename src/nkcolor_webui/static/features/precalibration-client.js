@@ -221,7 +221,9 @@
         || Number(enhancement.gem || 0)
         || Number(enhancement.roc || 0)
         || dee.enabled
-        || (edit?.infrared_dust && edit.infrared_dust !== 'off'),
+        || (edit?.infrared_dust && edit.infrared_dust !== 'off')
+        || edit?.optical_dust_detect === true
+        || (Array.isArray(edit?.dust_strokes) && edit.dust_strokes.length > 0),
       );
     }
 
@@ -547,7 +549,9 @@
       const area = options.area || 'precal';
       const decisionArea = edit.cms ? `${area}Cms` : area;
       if (this._effectiveDecision(decisionArea) === 'server') {
-        throw new Error(`The browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} render does not match the server, so the server renders this image.`);
+        const message = `The browser ${area === 'precal' ? 'Pre-cal' : 'Edit'} render does not match the server, so the server renders this image.`;
+        console.error(message, {area, decisionArea, image: item?.image});
+        throw new Error(message);
       }
       let pendingDecision = this._effectiveDecision(decisionArea) === null;
       while (pendingDecision && this._checking[decisionArea]) {

@@ -332,6 +332,27 @@ pub unsafe extern "C" fn edit_pixels(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn edit_pixels_fast(
+    source: *const u8,
+    target: *mut u8,
+    bytes: usize,
+    luts: *const u8,
+    offsets: *const f32,
+    controls: *const f64,
+    controls_length: usize,
+) {
+    unsafe {
+        edit::edit_pixels_fast(
+            view(source, bytes),
+            view_mut(target, bytes),
+            view(luts, 768),
+            view(offsets, 768),
+            view(controls, controls_length),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn edit_rgb_histograms(pixels: *const u8, bytes: usize, counts: *mut u32) {
     unsafe { edit::rgb_histograms(view(pixels, bytes), view_mut(counts, 1024)) }
 }

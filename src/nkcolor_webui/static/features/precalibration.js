@@ -1021,7 +1021,7 @@
         const span = bounds[1] - bounds[0];
         const input = (bounds[0] + x * span).toFixed(2);
         const output = (bounds[0] + y * span).toFixed(2);
-        result.title = `Hovered pixel: density ${input} above film base; the curve sends it to ${output}`;
+        result.title = `${input} → ${output}`;
         result.label = {
           x: x > 0.6 ? densityX(x) - 5 : densityX(x) + 5,
           y: densityY(1) + 12,
@@ -1492,14 +1492,28 @@
       if (!preset) return false;
       const rollFilm = this.services.readFilm(this.model);
       if (preset.film && rollFilm) {
-        const rollType = String(rollFilm.type || 'c41');
-        const presetType = String(preset.film.type || 'c41');
-        const rollEcn2 = rollType === 'c41' && Boolean(rollFilm.ecn2_development);
-        const presetEcn2 = presetType === 'c41' && Boolean(preset.film.ecn2_development);
+        const norm = f => (
+          f.align_base !== undefined || f.slopes !== undefined || f.light_balance !== undefined
+            ? {
+                align_base: Boolean(f.align_base),
+                anchor_black: Boolean(f.anchor_black),
+                slopes: String(f.slopes || 'nikon_c41'),
+                light_balance: String(f.light_balance || 'off'),
+              }
+            : {
+                align_base: String(f.type || 'c41') === 'ecn2' || Boolean(f.ecn2_development),
+                anchor_black: false,
+                slopes: String(f.type || 'c41') === 'ecn2' ? 'ecn2' : 'nikon_c41',
+                light_balance: (String(f.type || 'c41') === 'ecn2' || Boolean(f.ecn2_development) || String(f.balance || 'daylight') !== 'daylight')
+                  ? String(f.balance || 'daylight') : 'off',
+              }
+        );
+        const a = norm(rollFilm), b = norm(preset.film);
         if (
-          rollType !== presetType
-          || rollEcn2 !== presetEcn2
-          || String(rollFilm.balance || 'daylight') !== String(preset.film.balance || 'daylight')
+          a.align_base !== b.align_base
+          || a.anchor_black !== b.anchor_black
+          || a.slopes !== b.slopes
+          || a.light_balance !== b.light_balance
         ) {
           return false;
         }
@@ -1684,11 +1698,11 @@
       }
       const film = this.services.readFilm(this.model);
       if (film && typeof film === 'object') {
-        const type = String(film.type || 'c41');
         snapshot.film = {
-          type,
-          ecn2_development: type === 'c41' && Boolean(film.ecn2_development),
-          balance: String(film.balance || 'daylight'),
+          align_base: Boolean(film.align_base),
+          anchor_black: Boolean(film.anchor_black),
+          slopes: String(film.slopes || 'nikon_c41'),
+          light_balance: String(film.light_balance || 'off'),
         };
       }
       return snapshot;
@@ -1921,8 +1935,8 @@
 
     _loadCardImage(image, source, item) {
       this._cancelClientRequest(image);
-      this._releaseClientUrl(image);
       if (!item.clientEdit) {
+        this._releaseClientUrl(image);
         this._clientImages.delete(image);
         this._loadThumbnail(image, source);
         return;
@@ -1951,6 +1965,13 @@
       // The preview is encoded on its own, so it can finish after the exact
       // image of the same request.
       let shown = null;
+      let priorUrl = image.dataset.clientPrecalSource
+        ? {
+          source: image.dataset.clientPrecalSource,
+          owned: image.dataset.clientPrecalOwned === '1',
+          key: this._clientUrlKeys.get(image) || null,
+        }
+        : null;
       const requestedAt = this._requestStamp();
       const show = (value, exact) => {
         if (!current()) return;
@@ -1966,6 +1987,10 @@
         image.dataset.clientPrecalOwned = resolved.owned ? '1' : '0';
         image.src = resolved.source;
         if (shown) this._releaseResolvedClientUrl(image, shown);
+        if (priorUrl) {
+          this._releaseResolvedClientUrl(image, priorUrl);
+          priorUrl = null;
+        }
         shown = resolved;
         if (resolved.key) this._clientUrlKeys.set(image, resolved.key);
       };

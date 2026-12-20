@@ -377,15 +377,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         print_acceleration_results(native, acceleration)
 
     try:
-        serve(
-            args.capture,
-            args.host,
-            args.port,
-            token,
-            nkscan,
-            data_folder,
-            project=args.project,
-            ready=lambda: announce(args.host, args.port, open_browser),
+        return int(
+            serve(
+                args.capture,
+                args.host,
+                args.port,
+                token,
+                nkscan,
+                data_folder,
+                project=args.project,
+                ready=lambda: announce(args.host, args.port, open_browser),
+            )
+            or 0
         )
     except KeyboardInterrupt:
         print("\nnkcolor stopped.", flush=True)

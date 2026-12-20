@@ -362,6 +362,11 @@
         // (failed "Render current full preview" items, user report 2026-12-04).
         infrared_dust: original || this.features.color?.infraredAvailable === false
           ? 'off' : this.state.infrared_dust,
+        ...(original || this.state.optical_dust_detect !== true ? {} : {optical_dust_detect: true}),
+        ...(original || !this.state.optical_dust_model || this.state.optical_dust_model === 'ml'
+          ? {} : {optical_dust_model: this.state.optical_dust_model}),
+        ...(original || !Array.isArray(this.state.dust_strokes) || !this.state.dust_strokes.length
+          ? {} : {dust_strokes: this.state.dust_strokes}),
         inversion_balance: original ? null : (this.state.inversion_balance ?? null),
         ls5000_black: original ? null : this._ls5000BlackPayload(),
         // The color fringe correction (Lens correction tab) only when it is on.

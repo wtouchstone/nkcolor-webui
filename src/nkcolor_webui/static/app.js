@@ -38,6 +38,7 @@ const {SavedEditState,mergeDefaults:mergedDefaults}=globalThis.NkcolorSavedEditS
 const {ShellFeature}=globalThis.NkcolorShellFeature;
 const {FrameLibraryFeature,ThumbnailPipeline}=globalThis.NkcolorFrameLibraryFeature;
 const {EditGeometryFeature}=globalThis.NkcolorEditGeometryFeature;
+const {EditHealFeature}=globalThis.NkcolorEditHealFeature;
 const {EditPixelsFeature,createPixelMath}=globalThis.NkcolorEditPixelsFeature;
 const {EditViewportFeature}=globalThis.NkcolorEditViewportFeature;
 function $(id){return document.getElementById(id)}
@@ -47,10 +48,10 @@ const clientBuild='2026-09-14-client-processing-3';
 const defaultScanQuarterTurns=apiModels.DEFAULT_SCAN_QUARTER_TURNS;
 const identity=()=>[[0,0],[1,1]];
 const hueIdentity=()=>[];
-const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],shadow_rolloff:false,analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:false,highlight_recovery_knee:0.90,inversion_balance:{nikon:true},banding_correction:preferences?.defaults?.bandingCorrection!==false,fringe_correction:false,ls5000_black:{clip:preferences?.defaults?.ls5000BlackClip===true,channel_mix:preferences?.defaults?.ls5000ChannelMix===true},enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:true,autocrop_buffer:0,debug_crop:false}});
+const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],shadow_rolloff:false,analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:false,highlight_recovery_knee:0.90,inversion_balance:{nikon:true},banding_correction:preferences?.defaults?.bandingCorrection!==false,fringe_correction:false,ls5000_black:{clip:preferences?.defaults?.ls5000BlackClip===true,channel_mix:preferences?.defaults?.ls5000ChannelMix===true},enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',optical_dust_detect:false,optical_dust_model:'ml',dust_strokes:[],quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:true,autocrop_buffer:0,debug_crop:false}});
 const sharedStateSchema=apiModels.SHARED_STATE_SCHEMA;
 let preferences=JSON.parse(JSON.stringify(preferenceDefaults));
-const scannerDefaults={device:'',scanFolder:'',namePrefix:'Scan (',startingIndex:'1',nameDigits:'3',nameSuffix:')',film:'negative',format:'',dpi:'4000',previewDpi:'500',overscan:'0',fullWidth:false,samples:'1',superfine:false,irDustRemoval:'during_scan',dustQuality:'normal',whiteBalance:'default',lockAe:false,meter:true,nikonMeter:true,focusMode:'default',focusX:'0.5',focusY:'0.5',focusPosition:'0',forceAutofocus:false,exposureR:'',exposureG:'',exposureB:'',lockPipeline:true,saveThumbnail:false,ejectAfterScan:false};
+const scannerDefaults={device:'',scanFolder:'',namePrefix:'Scan (',startingIndex:'1',nameDigits:'3',nameSuffix:')',film:'negative',format:'',dpi:'4000',previewDpi:'500',overscan:'0',fullWidth:false,samples:'1',superfine:false,irDustRemoval:'during_scan',dustQuality:'normal',scanOpticalDust:false,whiteBalance:'default',lockAe:false,meter:true,nikonMeter:true,focusMode:'default',focusX:'0.5',focusY:'0.5',focusPosition:'0',forceAutofocus:false,exposureR:'',exposureG:'',exposureB:'',lockPipeline:true,saveThumbnail:false,ejectAfterScan:false};
 function normalizedScanner(saved,schema=0){const legacy=saved||{};const result={...scannerDefaults,...legacy};if(!Object.hasOwn(legacy,'irDustRemoval')){const hasLegacy=['dustDriver','clean','infrared'].some(name=>Object.hasOwn(legacy,name));result.irDustRemoval=!hasLegacy||legacy.dustDriver==='nkscan'||legacy.dustDriver==='openice'||legacy.clean===true?'during_scan':legacy.infrared===true?'after_scan':'none'}if(Number(schema||0)<6)Object.assign(result,{film:'negative',whiteBalance:'default',irDustRemoval:'during_scan',meter:true,nikonMeter:true,focusMode:'default',lockPipeline:true,ejectAfterScan:false});for(const id of ['dustDriver','previewDust','infrared','clean','previewClean'])delete result[id];for(const id of ['dpi','previewDpi','overscan','samples','focusX','focusY','focusPosition'])if(result[id]===undefined||result[id]===null||result[id]==='')result[id]=scannerDefaults[id];return result}
 const state=editDefaults();
 const savedEditState=new SavedEditState({state,defaults:editDefaults,cleanGeometry,debugCrop:()=>$('geometrySection')?.open});
@@ -67,6 +68,8 @@ let editRenderFeature=null;
 let editColorFeature=null;
 let lensCorrectionFeature=null;
 let editGeometryFeature=null;
+let editHealFeature=null;
+let dustModeFeature=null;
 let editPixelsFeature=null;
 // True while the Edit view shows the original Nikon output in the browser.
 let originalShown=false;
@@ -300,7 +303,7 @@ const preferencesFeature=new PreferencesFeature({
   onSave:saved=>{const precalWasOn=precalibrationEnabled();workspaceState.setPreferences(saved);preferences=workspaceState.getPreferences();hotkeysFeature?.apply(preferences);applyOpenZoomMode();const precalNowOn=precalibrationEnabled(),precalToggled=precalNowOn!==precalWasOn;applyPrecalibrationPreference(!precalToggled);if(precalToggled){void pushSharedState().then(()=>{if(precalNowOn){void precalibrationFeature?.loadPresets();if(currentProjectPath){rollNegativeFeature?.setContext(currentProjectPath,libraryItems);rollAnalysisFeature?.setContext(currentProjectPath,libraryItems)}}if(editorIsAvailable()){editPixelsFeature?.invalidateBase();loadFullPreview(false,true)}});return}scheduleSharedState();if(editorIsAvailable()){editPixelsFeature?.invalidateBase();loadFullPreview(false,true)}},
 });
 // The top histogram's height scale, a button on the histogram (user direction, 2026-11-18)
-const HISTOGRAM_SCALE_COPY={log:{label:'Log',title:'Height: log of the pixel count. Click for the pixel count.'},linear:{label:'Linear',title:'Height: pixel count. Click for the log of the pixel count.'}};
+const HISTOGRAM_SCALE_COPY={log:{label:'Log',title:'Log scale'},linear:{label:'Linear',title:'Linear scale'}};
 function applyHistogramScale(){const scale=workspaceState.getPreferences().histogramScale==='linear'?'linear':'log';const button=$('histogramScale');if(button){button.textContent=HISTOGRAM_SCALE_COPY[scale].label;button.title=HISTOGRAM_SCALE_COPY[scale].title;button.setAttribute('aria-pressed',String(scale==='log'))}editColorFeature?.setHistogramScale(scale)}
 // The pinned histogram covers the top of the Edit bar: a control scrolled into view lands below it
 {const histogram=$('editHistogram'),panel=$('editPanel');if(histogram&&panel&&typeof ResizeObserver==='function')new ResizeObserver(()=>{panel.style.scrollPaddingTop=getComputedStyle(histogram).position==='sticky'&&!histogram.classList.contains('hidden')?`${histogram.offsetHeight}px`:''}).observe(histogram)}
@@ -479,7 +482,7 @@ editPreviewFeature=new EditPreviewFeature({
       statusEvent('image.preview.browser',{stage:'path-selected',operation_id:imageOpenOperationId,capture_id:item?.id||null,path:'server',resolution});
       const [response,geometry]=await Promise.all([api('/api/crop-source.jpg',withActiveCapture(apiModels.serializeRenderRequest(edit),captureId),{signal}),geometryRequest||requestGeometry()]);
       statusEvent('image.preview.browser',{stage:'headers-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,status:response.status});
-      const bodyStarted=performance.now(),blob=await response.blob();recordPerformance('editor preview body',performance.now()-bodyStarted,blob.size);statusEvent('image.preview.browser',{stage:'body-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,bytes:blob.size});return{blob,geometry,captureId:response.headers.get('X-Nkcolor-Capture-Id'),renderMs:response.headers.get('X-Nkcolor-Render-Ms'),serverTiming:response.headers.get('Server-Timing')||''}
+      const bodyStarted=performance.now(),blob=await response.blob();recordPerformance('editor preview body',performance.now()-bodyStarted,blob.size);statusEvent('image.preview.browser',{stage:'body-ready',operation_id:imageOpenOperationId,capture_id:item?.id||null,bytes:blob.size});if(response.headers.get('X-Nkcolor-Optical-Dust-Pending')==='1'){editHealFeature?.schedulePendingOpticalRefresh(response.headers.get('X-Nkcolor-Capture-Id')||captureId)}return{blob,geometry,captureId:response.headers.get('X-Nkcolor-Capture-Id'),renderMs:response.headers.get('X-Nkcolor-Render-Ms'),serverTiming:response.headers.get('Server-Timing')||''}
     },
     loadRaw:async({captureId=activeCapture(),signal}={})=>{const response=await api('/api/raw-negative.jpg',withActiveCapture(apiModels.serializeEmptyJsonRequest({}),captureId),{signal});return{blob:await response.blob(),captureId:response.headers.get('X-Nkcolor-Capture-Id')}},
     sourceFor:({result,image})=>{const cropGeometry=currentCropGeometry(),width=result.client?result.width:image.naturalWidth,height=result.client?result.height:image.naturalHeight,geometry=displayedGeometry();return{width,height,mode:'source',geometry,detail:sourceDetail(width,height,geometry),crop:!cropEditIsActive()&&cropGeometry?.real_crop?cropGeometry.real_crop:[0,0,1,1]}},
@@ -549,7 +552,7 @@ editPixelsFeature=new EditPixelsFeature({
   elements:{liveCanvas:$('livePreview'),liveContainer:$('imageFrame')},
   objectUrls,
   curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
-  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId);const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview,signal:options.signal});return local?{clientPixels:local}:api('/api/edit-base.jpg',withActiveCapture(apiModels.serializeRenderRequest(payload),captureId),{signal:options.signal})},output:()=>originalShown?editDefaults().output:state.output,highlightRecovery:()=>Boolean(state.highlight_recovery&&!originalShown),highlightRecoveryKnee:()=>Number.isFinite(Number(state.highlight_recovery_knee))?Number(state.highlight_recovery_knee):0.90,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,pixelsKey:activeScanPixels,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',withActiveCapture(apiModels.serializePixelProbeRequest(payload))),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,gpuRender:editGpuRender},
+  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId);const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview,signal:options.signal});return local?{clientPixels:local}:api('/api/edit-base.jpg',withActiveCapture(apiModels.serializeRenderRequest(payload),captureId),{signal:options.signal})},output:()=>originalShown?editDefaults().output:state.output,highlightRecovery:()=>Boolean(state.highlight_recovery&&!originalShown),highlightRecoveryKnee:()=>Number.isFinite(Number(state.highlight_recovery_knee))?Number(state.highlight_recovery_knee):0.90,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,pixelsKey:activeScanPixels,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',withActiveCapture(apiModels.serializePixelProbeRequest(payload))),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,onOpticalDustPending:captureId=>editHealFeature?.schedulePendingOpticalRefresh(captureId),gpuRender:editGpuRender},
 });
 editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
 // The Edit pixel math in WebAssembly (user direction, 2026-11-03). It loads
@@ -574,7 +577,7 @@ const hslFeature=new NkcolorEditHslFeature.HslFeature({elements:{parts:$('hslPar
 const quickTonesFeature=new NkcolorEditQuickTones.QuickTonesFeature({services:{readOutput:()=>state.output}});
 const outputSliders=[['brightness','brightness'],['contrast','contrast'],['balanceRed','balance',0],['balanceGreen','balance',1],['balanceBlue','balance',2],['temperature','temperature'],['luminance','luminance'],['saturation','saturation'],['vibrance','vibrance'],['hue','hue']].map(([id,key,index])=>({input:$(id),output:$(`${id}Value`),read:()=>100*(index===undefined?state.output[key]:state.output[key][index]),write:value=>{if(index===undefined)state.output[key]=value/100;else state.output[key][index]=value/100}})).concat([...document.querySelectorAll('.hsl-color-slider')].map(input=>({input,output:$(`${input.id}Value`),read:()=>hslFeature.read(input.dataset.hslColor),write:value=>hslFeature.write(input.dataset.hslColor,value)}))).concat(quickTonesFeature.sliders(document.querySelectorAll('.quick-tone-slider'),$));
 editColorFeature=new EditColorFeature({
-  elements:{sidebar:$('editPanel'),overviewCanvas:$('histogramCombined'),shadowClipping:$('shadowClipping'),highlightClipping:$('highlightClipping'),histogramModeToggle:$('histogramModeToggle'),tone:{plot:$('toneCurvePlot'),line:$('toneCurveLine'),handles:$('toneHandles'),histogram:$('toneHistogram'),channel:$('toneCurveChannel'),axisHandles:$('toneAxisHandles'),midpoint:$('toneMidpointHandle'),pixelProbe:$('tonePixelProbe'),reset:$('toneResetCurve'),resetAll:$('toneResetAll'),autoBlack:$('autoBlack'),autoWhite:$('autoWhite'),autoBoth:$('autoBlackWhite')},lch:{plot:$('lchCurvePlot'),line:$('lchCurveLine'),handles:$('lchCurveHandles'),histogram:$('lchHistogram'),channel:$('lchCurveChannel'),reset:$('lchResetCurve'),resetAll:$('lchResetAll'),grid:$('lchGrid'),hueBackground:$('lchHueBackground'),hueParts:$('lchHueParts'),hueReadout:$('lchHueReadout'),hueInput:$('lchHueInput'),hueOutput:$('lchHueOutput')},sliders:outputSliders,gradingWheels:[...document.querySelectorAll('.grading-wheel')],gradeNumbers:[...document.querySelectorAll('.grade-number')],exactModeStatus:$('exactModeStatus'),cms:$('cms'),cmsControl:$('cmsControl'),highlightRecovery:$('highlightRecovery'),highlightRecoveryControls:$('highlightRecoveryControls'),highlightRecoveryKnee:$('highlightRecoveryKnee'),highlightRecoveryKneeValue:$('highlightRecoveryKneeValue'),bandingCorrection:$('bandingCorrectionEdit'),bandingCorrectionControl:$('bandingCorrectionEditControl'),nikonColorBalance:$('nikonColorBalance'),inversionBalanceControls:$('inversionBalanceControls'),inversionBalanceRed:$('inversionBalanceRed'),inversionBalanceRedValue:$('inversionBalanceRedValue'),inversionBalanceBlue:$('inversionBalanceBlue'),inversionBalanceBlueValue:$('inversionBalanceBlueValue'),ls5000BlackSection:$('ls5000BlackSection'),ls5000BlackClip:$('ls5000BlackClip'),ls5000ChannelMix:$('ls5000ChannelMix'),ls5000ChannelMixControl:$('ls5000ChannelMixControl'),infraredDust:$('editorDustRemoval'),infraredDustControl:$('editorDustRemovalControl'),infraredDustHelp:$('editorDustRemovalHelp'),enhancementRoc:$('enhancementRoc'),enhancementRocValue:$('enhancementRocValue'),enhancementGem:$('enhancementGem'),enhancementGemValue:$('enhancementGemValue'),enhancementDeeEnabled:$('enhancementDeeEnabled'),enhancementDeeControls:$('enhancementDeeControls'),enhancementDeeShadow:$('enhancementDeeShadow'),enhancementDeeShadowValue:$('enhancementDeeShadowValue'),enhancementDeeHighlight:$('enhancementDeeHighlight'),enhancementDeeHighlightValue:$('enhancementDeeHighlightValue'),enhancementDeeThreshold:$('enhancementDeeThreshold'),enhancementDeeThresholdValue:$('enhancementDeeThresholdValue'),resetAll:$('resetAll'),histogramReadout:$('histogramReadout')},
+  elements:{sidebar:$('editPanel'),overviewCanvas:$('histogramCombined'),shadowClipping:$('shadowClipping'),highlightClipping:$('highlightClipping'),histogramModeToggle:$('histogramModeToggle'),tone:{plot:$('toneCurvePlot'),line:$('toneCurveLine'),handles:$('toneHandles'),histogram:$('toneHistogram'),channel:$('toneCurveChannel'),axisHandles:$('toneAxisHandles'),midpoint:$('toneMidpointHandle'),pixelProbe:$('tonePixelProbe'),reset:$('toneResetCurve'),resetAll:$('toneResetAll'),autoBlack:$('autoBlack'),autoWhite:$('autoWhite'),autoBoth:$('autoBlackWhite')},lch:{plot:$('lchCurvePlot'),line:$('lchCurveLine'),handles:$('lchCurveHandles'),histogram:$('lchHistogram'),channel:$('lchCurveChannel'),reset:$('lchResetCurve'),resetAll:$('lchResetAll'),grid:$('lchGrid'),hueBackground:$('lchHueBackground'),hueParts:$('lchHueParts'),hueReadout:$('lchHueReadout'),hueInput:$('lchHueInput'),hueOutput:$('lchHueOutput')},sliders:outputSliders,gradingWheels:[...document.querySelectorAll('.grading-wheel')],gradeNumbers:[...document.querySelectorAll('.grade-number')],exactModeStatus:$('exactModeStatus'),cms:$('cms'),cmsControl:$('cmsControl'),highlightRecovery:$('highlightRecovery'),highlightRecoveryControls:$('highlightRecoveryControls'),highlightRecoveryKnee:$('highlightRecoveryKnee'),highlightRecoveryKneeValue:$('highlightRecoveryKneeValue'),bandingCorrection:$('bandingCorrectionEdit'),bandingCorrectionControl:$('bandingCorrectionEditControl'),nikonColorBalance:$('nikonColorBalance'),inversionBalanceControls:$('inversionBalanceControls'),inversionBalanceRed:$('inversionBalanceRed'),inversionBalanceRedValue:$('inversionBalanceRedValue'),inversionBalanceBlue:$('inversionBalanceBlue'),inversionBalanceBlueValue:$('inversionBalanceBlueValue'),ls5000BlackSection:$('ls5000BlackSection'),ls5000BlackClip:$('ls5000BlackClip'),ls5000ChannelMix:$('ls5000ChannelMix'),ls5000ChannelMixControl:$('ls5000ChannelMixControl'),infraredDust:$('editorDustRemoval'),infraredDustControl:$('editorDustRemovalControl'),infraredDustHelp:$('editorDustRemovalHelp'),dustHealTools:$('dustHealTools'),dustBrush:$('dustBrush'),dustMaskEye:$('dustMaskEye'),dustBrushSize:$('dustBrushSize'),enhancementRoc:$('enhancementRoc'),enhancementRocValue:$('enhancementRocValue'),enhancementGem:$('enhancementGem'),enhancementGemValue:$('enhancementGemValue'),enhancementDeeEnabled:$('enhancementDeeEnabled'),enhancementDeeControls:$('enhancementDeeControls'),enhancementDeeShadow:$('enhancementDeeShadow'),enhancementDeeShadowValue:$('enhancementDeeShadowValue'),enhancementDeeHighlight:$('enhancementDeeHighlight'),enhancementDeeHighlightValue:$('enhancementDeeHighlightValue'),enhancementDeeThreshold:$('enhancementDeeThreshold'),enhancementDeeThresholdValue:$('enhancementDeeThresholdValue'),resetAll:$('resetAll'),histogramReadout:$('histogramReadout')},
   state,
   components:{CurveEditor,HistogramView,RangeControl,ScrubNumber},
   curves:{evaluate,toneValue:editPixelMath.toneCurveValue,toneMidpoint:editPixelMath.toneMidpointInput,toneGamma:editPixelMath.toneGammaForMidpoint,tonePointShown:editPixelMath.tonePointShown,tonePointStored:editPixelMath.tonePointStored,hueShift:editPixelMath.hueCurveShift,hueColor:globalThis.NkcolorHueCurve.backgroundColor,equal:curveFunctionsEqual,identity,hueIdentity},
@@ -590,7 +593,86 @@ applyHistogramScale();
 lensCorrectionFeature=new NkcolorEditLensCorrection.LensCorrectionFeature({state,elements:{checkbox:$('fringeCorrection'),status:$('fringeCorrectionStatus')},services:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,invalidateBase:()=>editPixelsFeature?.invalidateBase(),clearClientSources:reason=>precalibrationClientRenderer?.clearSources(reason),loadSettledPreview:loadSettledEditorPreview,activeItem:()=>libraryItems.find(entry=>entry.id===activeCapture())}}).bind();
 
 function committedGeometry(key){return editWorkspace?.committedGeometry(key)||savedEditState.geometry(key)}
-async function commitGeometryChanges(options){return editWorkspace?.commitGeometryChanges(options)}
+async function commitGeometryChanges(options){const result=await editWorkspace?.commitGeometryChanges(options);editHealFeature?.refreshEye();return result}
+editHealFeature=new EditHealFeature({
+  state,
+  elements:{
+    imageFrame:$('imageFrame'),
+    autoDetect:$('opticalAutoDetect'),
+    modelSelect:$('opticalDustModel'),
+    brush:$('dustBrush'),
+    eye:$('dustMaskEye'),
+    undo:$('dustUndo'),
+    clear:$('dustClear'),
+    size:$('dustBrushSize'),
+    sizeValue:$('dustBrushSizeValue'),
+    strokeCount:$('dustStrokeCount'),
+    hint:$('dustBrushHint'),
+    tools:$('dustHealTools'),
+  },
+  services:{
+    displayedGeometry,
+    cropGeometry:currentCropGeometry,
+    cropEditing:cropEditIsActive,
+    activeCapture,
+    commit:async()=>{
+      savedEditState.commitBatch();
+      editPixelsFeature?.invalidateBase();
+      await pushSharedState();
+      loadSettledEditorPreview();
+      editPixelsFeature?.queueHistograms();
+    },
+    onOpticalDustReady:()=>{
+      editPixelsFeature?.invalidateBase();
+      loadSettledEditorPreview();
+      editPixelsFeature?.queueHistograms();
+    },
+  },
+}).bind();
+dustModeFeature=new DustModeFeature({
+  state,
+  elements:{
+    openButton:$('dustModeOpen'),
+    overlay:$('dustModeOverlay'),
+    prevButton:$('dustModePrev'),
+    nextButton:$('dustModeNext'),
+    counterText:$('dustModeCounter'),
+    miniGrid:$('dustModeGrid'),
+    autoDetectCheckbox:$('dustModeAutoDetect'),
+    modelSelect:$('dustModeModel'),
+    lightButton:$('dustModeLight'),
+    darkButton:$('dustModeDark'),
+    contrastButton:$('dustModeContrast'),
+    sourceButton:$('dustModeSource'),
+    maskButton:$('dustModeMask'),
+    undoButton:$('dustModeUndo'),
+    clearButton:$('dustModeClear'),
+    sizeInput:$('dustModeSize'),
+    sizeValue:$('dustModeSizeValue'),
+    doneButton:$('dustModeDone'),
+    imageCanvas:$('dustModeImageCanvas'),
+    overlayCanvas:$('dustModeOverlayCanvas'),
+    statusText:$('dustModeStatus'),
+  },
+  services:{
+    activeCaptureId:activeCapture,
+    syncDustCount:()=>editHealFeature?.sync(),
+    saveStrokesAsync:()=>{
+      savedEditState.commitBatch();
+      pushSharedState();
+    },
+    onExitDustMode:async()=>{
+      savedEditState.commitBatch();
+      editPixelsFeature?.invalidateBase();
+      await pushSharedState();
+      loadSettledEditorPreview();
+      editPixelsFeature?.queueHistograms();
+      editHealFeature?.sync();
+      editHealFeature?.refreshEye();
+    },
+  },
+});
+dustModeFeature.bind();
 editGeometryFeature=new EditGeometryFeature({
   state,
   elements:{sidebar:$('editPanel'),section:$('geometrySection'),viewer:$('viewer'),overlay:$('levelOverlay'),autocrop:$('autocrop'),autocropBuffer:$('autocropBuffer'),rotationValue:$('rotationValue'),rotationDown:$('rotationDown'),rotationUp:$('rotationUp'),rotateCcw:$('rotateCcw'),rotateCw:$('rotateCw'),flipHorizontal:$('flipHorizontal'),flipVertical:$('flipVertical'),guidedLevel:$('guidedLevel'),applyLevel:$('applyLevel'),levelStatus:$('levelStatus'),acceptCrop:$('acceptCrop'),resetGeometry:$('resetGeometry')},
@@ -667,7 +749,7 @@ function framingThumbnailRows(left,right,bounds,stripHeight){const boundLeft=Num
 function drawFramingThumbnail(canvas,item){if(!framingStripImage.complete||!framingStripImage.naturalWidth||!Array.isArray(item.rect)||!Array.isArray(item.thumbnailBounds))return false;const [top,left,bottom,right]=adjustedFrameRect(item).map(Number),stripHeight=framingStripImage.naturalHeight;let sourceX,sourceWidth,sourceY=0,height=stripHeight;if(Array.isArray(item.thumbnailFrame)&&item.thumbnailFrame.length===3){const [start,end,extent]=item.thumbnailFrame.map(Number);sourceWidth=end-start;sourceX=start+(top-Number(item.rect[0]))*sourceWidth/Math.max(1,extent)}else{const [boundTop,,boundBottom]=item.thumbnailBounds.map(Number),scale=(boundBottom-boundTop)/Math.max(1,framingStripImage.naturalWidth);if(!Number.isFinite(scale)||scale<=0)return false;sourceX=(top-boundTop)/scale;sourceWidth=(bottom-top)/scale;[sourceY,height]=framingThumbnailRows(left,right,item.thumbnailBounds,stripHeight);if(height<=0)return false}if(!Number.isFinite(sourceX)||!Number.isFinite(sourceWidth)||sourceWidth<=0)return false;const width=Math.max(1,Math.round(sourceWidth)),turns=frameQuarterTurns(item),sideways=turns%2===1;canvas.width=sideways?height:width;canvas.height=sideways?width:height;const context=canvas.getContext('2d');context.clearRect(0,0,canvas.width,canvas.height);context.translate(canvas.width/2,canvas.height/2);context.rotate(-turns*Math.PI/2);context.drawImage(framingStripImage,sourceX,sourceY,sourceWidth,height,-width/2,-height/2,width,height);return true}
 let frameThumbnailUpdate=0;
 function updateFrameOffsetThumbnails(item){cancelAnimationFrame(frameThumbnailUpdate);frameThumbnailUpdate=requestAnimationFrame(()=>{const model=scanFrames.find(candidate=>candidate.frame===item.frame)||item;document.querySelectorAll(`canvas[data-framing-frame="${model.frame}"]`).forEach(canvas=>drawFramingThumbnail(canvas,model))})}
-function selectLibraryItem(item,showEditor=true,options={}){return editWorkspace?.select(item,showEditor,options)}
+function selectLibraryItem(item,showEditor=true,options={}){const out=editWorkspace?.select(item,showEditor,options);document.dispatchEvent(new CustomEvent('nkcolor:selection'));return out}
 // The frame list shows the edited render only (user report, 2026-11-13: it
 // followed the Raw negative button). The live canvas holds the edited render
 // while it is on screen. The image element can hold the raw negative or the
@@ -691,10 +773,24 @@ bandingFeature=new BandingFeature({
   },
 });
 rollNegativeFeature=new RollNegativeFeature({
-  elements:{status:$('rollNegativeStatus'),filmType:$('rollFilmType'),ecn2Development:$('rollEcn2Development'),ecn2DevelopmentHost:$('rollEcn2DevelopmentHost'),filmBalance:$('rollFilmBalance')},
+  elements:{
+    status:$('rollNegativeStatus'),
+    alignBase:$('rollAlignBase'),
+    anchorBlack:$('rollAnchorBlack'),
+    slopes:$('rollSlopes'),
+    lightBalance:$('rollLightBalance'),
+    remeasureButton:$('remeasureRollBase'),
+    clearButton:$('clearRollBase'),
+    neutralizeSection:$('neutralizeSection'),
+    helpButton:$('rollSettingsHelp'),
+    helpDialog:$('rollSettingsHelpDialog'),
+    helpCloseButton:$('rollSettingsHelpClose'),
+  },
   services:{
     requestStatus:()=>api('/api/precalibration/roll-negative'),
     requestFilm:film=>api('/api/precalibration/roll-film',apiModels.serializeRollFilmRequest(film)),
+    requestRemeasure:()=>api('/api/precalibration/roll-negative/remeasure',{}),
+    requestClear:()=>api('/api/precalibration/roll-negative/clear',{}),
     onChanged:async()=>{
       // One frame's light changed: only its conversion moved, so only it
       // draws again (2026-11-21: each light click cleared every browser
@@ -826,7 +922,7 @@ scanFrameListFeature=new ScanFrameListFeature({
 });
 frameLists=new FrameListCoordinator({features:{scan:scanFrameListFeature,library:frameLibraryFeature,precalibration:precalibrationFeature},readModel:()=>({scanFrames:activeScanFrames(),libraryItems,activeCaptureId:activeCapture(),editorAvailable:editorIsAvailable(),selection:savedEditState.selection,batchEdits:savedEditState.batchEnabled,exactNikonAvailable:editWorkspace?.exactNikonAvailable||false,analysisRect:state.analysis_rect,selectionActive:editSelectionSnapshot().active,histogramCaptureId:precalibrationFeature.histograms&&activeCapture(),thumbnailEdits:{...precalibrationSettings(),frame_edits:savedEditState.serializeFrameEdits()}}),beforeRender:()=>{mergeFrameSources();publishProjectSection()},recordRender:detail=>debugEvent('frame-list.render',detail),recordPerformance});
 function renderFrameLists(force=false){return frameLists?.render({force})}
-const exportFeature=new ExportFeature({lookup:$,components:{RangeControl},formats:apiModels.EXPORT_FORMATS,getSelection:()=>({selected:selectedCaptures(),active:libraryItems.find(item=>item.id===activeCapture())||null}),targetState:{saveCurrent:()=>savedEditState.saveCurrent(),readEdit:item=>savedEditState.read(savedEditState.keyFor(item)),completeEdit:saved=>savedEditState.complete(saved),readPrecalibration:()=>({...precalibrationSettings(),densityBounds:precalibrationFeature.densityBounds})},serializeRequest:apiModels.serializeExportRequest,request:api});
+const exportFeature=new ExportFeature({lookup:$,components:{RangeControl},formats:apiModels.EXPORT_FORMATS,getSelection:()=>({selected:selectedCaptures(),active:libraryItems.find(item=>item.id===activeCapture())||null}),targetState:{saveCurrent:()=>savedEditState.saveCurrent()},flushState:()=>sessionFeature.flush(),serializeRequest:apiModels.serializeExportRequest,request:api});
 exportFeature.bind();
 const scannerActivityView=new ScannerActivityView({elements:{root:$('scannerActivity'),dot:$('scannerActivityDot'),text:$('scannerActivityText'),progressBar:$('scannerProgressBar'),taskList:$('scannerTaskList')},eta:scanEta});
 function renderScannerActivity(job={}){return scannerActivityView.render(job,scannerConnected)}
@@ -898,7 +994,7 @@ const sessionDocumentSection=new SessionDocumentSection({
   schema:sharedStateSchema,
   savedEdits:savedEditState,
   geometry:{activeContext:()=>({key:savedEditState.activeKey,geometry:state.geometry,sourceQuarterTurns:editWorkspace?.sourceQuarterTurns||0,cropGeometry:currentCropGeometry()}),select:context=>editGeometryFeature?.select(context)},
-  scanner:{snapshot:scannerSnapshot,normalize:normalizedScanner,applyControls:value=>{for(const id of sharedScannerIds){const element=$(id),saved=value?.[id];if(!element||saved===undefined)continue;if(element.type==='checkbox')element.checked=!!saved;else if(id!=='device'||Array.from(element.options).some(option=>option.value===String(saved)))element.value=saved}scanFeature.syncExposureControls();scanFeature.syncOverscanControls();scanFeature.syncFilmFormat();scanFeature.syncFullWidthControl();scanFeature.syncNameControls();syncFocusControls()},mergeFrames:mergeSharedFrames,setFrames:value=>{scanFrames=value}},
+  scanner:{snapshot:scannerSnapshot,normalize:normalizedScanner,applyControls:value=>{for(const id of sharedScannerIds){const element=$(id),saved=value?.[id];if(!element||saved===undefined)continue;if(element.type==='checkbox')element.checked=!!saved;else if(element.tagName!=='SELECT'||Array.from(element.options).some(option=>!option.disabled&&option.value===String(saved)))element.value=saved}scanFeature.syncExposureControls();scanFeature.syncOverscanControls();scanFeature.syncFilmFormat();scanFeature.syncFullWidthControl();scanFeature.syncNameControls();syncFocusControls()},mergeFrames:mergeSharedFrames,setFrames:value=>{scanFrames=value}},
   frames:{read:()=>scanFrames,render:()=>renderFrameLists()},
   preferences:{read:()=>workspaceState.getPreferences(),normalize:value=>mergedDefaults(preferenceDefaults,value),write:value=>{workspaceState.setPreferences(value);preferences=workspaceState.getPreferences()},apply:value=>{hotkeysFeature?.apply(value);const applied=preferencesFeature?.apply(value);applyPrecalibrationPreference();applyHistogramScale();return applied}},
   precalibration:{clearDensityHistory:()=>precalibrationFeature?.clearDensityHistory(),syncPresetSelection:()=>precalibrationFeature?.syncPresetSelection()},
@@ -930,12 +1026,23 @@ shellFeature=new ShellFeature({
   cleanup:[()=>applicationStartup?.dispose(),()=>scanFeature.dispose(),()=>editWorkspace.dispose(),()=>preferencesFeature.dispose(),()=>hotkeysFeature.dispose(),()=>editRenderFeature.dispose(),()=>editPixelsFeature.dispose(),()=>editViewportFeature.dispose(),()=>bandingFeature.dispose(),()=>rollNegativeFeature.dispose(),()=>precalibrationFeature.dispose(),()=>precalibrationClientRenderer.dispose(),()=>frameLists.dispose(),()=>workspaceState.dispose(),()=>thumbnailPipeline.dispose(),()=>objectUrls.clear()],
   notify:(type,detail)=>{if(type==='following'){followSession=detail.active;if(followSession&&lastServerActiveId&&lastServerActiveId!==activeCapture()&&!editSelectionSnapshot().active){const item=libraryItems.find(entry=>entry.id===lastServerActiveId);if(item)void selectLibraryItem(item,false,{follow:true})}}else if(type==='activate'){renderFrameLists();thumbnailPipeline.checkVisibility();updateExportSummary()}else if(type==='error')$('connection').textContent=detail.error.message},
 }).bind();
+function applyOpticalDustMlLabel(label){
+  const text=typeof label==='string'?label.trim():'';
+  if(!text)return;
+  for(const id of ['opticalDustModel','dustModeModel']){
+    const opt=$(id)?.querySelector?.('option[value="ml"]');
+    if(opt)opt.textContent=text;
+  }
+  const control=$('opticalDustModelControl');
+  if(control)control.title=`Choose ${text} optical dust detector (default) or heuristic detector.`;
+  dustModeFeature?.setMlLabel?.(text);
+}
 applicationStartup=new ApplicationStartupController({
   elements:{cms:$('cms'),connection:$('connection'),scanFolder:$('scanFolder'),exportFolder:$('exportFolder'),scannerStatus:$('scannerStatus')},
   sharedControls:sharedScannerIds.map(id=>$(id)).filter(Boolean),
   features:{session:sessionFeature,scan:scanFeature,project:projectFeature,export:exportFeature,color:editColorFeature,edit:editWorkspace,geometry:editGeometryFeature,preferences:{apply:value=>{hotkeysFeature.apply(value);return preferencesFeature.apply(value)}},precalibration:precalibrationFeature,frames:frameLists,shell:shellFeature},
   state:{workspace:workspaceState,savedEdits:savedEditState,readEditState:()=>state,readCropGeometry:currentCropGeometry,readExportFormats:()=>exportFormats,readPreferences:()=>preferences,readDustDrivers:()=>dustDrivers,readLibrary:()=>libraryItems,write:writeApplicationRuntime,applyOpenFolder},
-  services:{requestStatus:async()=>{const status=await api('/api/status');noteActiveSerial(status?.active_serial);if(status?.active_capture_id)lastServerActiveId=status.active_capture_id;return status},sourceQuarterTurns:frameQuarterTurns,scheduleSharedState,publish:publishAppSections,clearEditor:clearEditorState,settle:settled,reportStart:detail=>debugEvent('client.start',detail),recordPerformance},
+  services:{requestStatus:async()=>{const status=await api('/api/status');noteActiveSerial(status?.active_serial);if(status?.active_capture_id)lastServerActiveId=status.active_capture_id;if(status?.optical_dust_ml_label)applyOpticalDustMlLabel(status.optical_dust_ml_label);return status},sourceQuarterTurns:frameQuarterTurns,scheduleSharedState,publish:publishAppSections,clearEditor:clearEditorState,settle:settled,reportStart:detail=>debugEvent('client.start',detail),recordPerformance},
   client:{build:clientBuild,userAgent:navigator.userAgent,location:location.href},
 });
 applicationStartup.start().then(()=>precalibrationClientRenderer.benchmarkEnvironment(location.origin)).catch(()=>{});

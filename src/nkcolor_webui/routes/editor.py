@@ -278,10 +278,18 @@ def post(
             raise RuntimeError("no capture is open")
         work_key = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         revision = _render_revision(state)
+        active_editor = None if active_context is None else active_context.get("editor")
+        ensure_dmax = getattr(state, "ensure_optical_dust_dmax", None)
+
+        def _render_with_dmax(_context, cache=render_cache, ed=active_editor, req=data):
+            if callable(ensure_dmax) and req.get("optical_dust_detect") is True:
+                ensure_dmax(ed, req)
+            return cache.get(req)
+
         png, metadata = state.work_queue.run(
             "Render current image",
             WorkPriority.IMMEDIATE,
-            lambda _context, cache=render_cache: cache.get(data),
+            _render_with_dmax,
             category="image",
             key=f"render:{active_capture_id}:{revision}:{work_key}",
         )
@@ -330,6 +338,16 @@ def post(
     if request.path == "/api/precalibration/roll-film":
         model = RollFilmRequest.from_mapping(data)
         value = RollNegativeStatusResponse.from_mapping(state.set_roll_film(model.to_mapping())).to_mapping()
+        return HttpResponse.json_response(value)
+
+    if request.path == "/api/precalibration/roll-negative/remeasure":
+        EmptyJsonRequest.from_mapping(data)
+        value = RollNegativeStatusResponse.from_mapping(state.remeasure_roll_base()).to_mapping()
+        return HttpResponse.json_response(value, status=202)
+
+    if request.path == "/api/precalibration/roll-negative/clear":
+        EmptyJsonRequest.from_mapping(data)
+        value = RollNegativeStatusResponse.from_mapping(state.clear_roll_base()).to_mapping()
         return HttpResponse.json_response(value)
 
     if request.path == "/api/precalibration/grey-picks":
@@ -410,39 +428,76 @@ def post(
             operation_id=operation_id, capture_id=capture_id,
             route=request.path, resolution="full" if full else "fast",
         )
+        optical_dust_pending = False
+        active_editor = None if active_context is None else active_context.get("editor")
+        ensure_dmax = getattr(state, "ensure_optical_dust_dmax", None)
         try:
             if request.path == "/api/crop-source.jpg":
                 if full and crop_cache is None:
                     raise RuntimeError("no capture is open")
                 if full:
+                    def _run_crop_full(_context, cache=crop_cache, ed=active_editor, req=data):
+                        if callable(ensure_dmax) and req.get("optical_dust_detect") is True:
+                            ensure_dmax(ed, req)
+                        return cache.get(req)
+
                     jpeg, metadata = state.work_queue.run(
                         "Render current full preview",
                         WorkPriority.IMMEDIATE,
-                        lambda _context, cache=crop_cache: cache.get(data),
+                        _run_crop_full,
                         category="image",
                     )
                 else:
+                    defer_fn = getattr(state, "defer_cold_optical_dust", None)
+                    render_data, optical_dust_pending = (
+                        defer_fn(data, capture_id, active_context)
+                        if callable(defer_fn)
+                        else (data, False)
+                    )
+
+                    def _run_crop_fast(_context, cache=preview_cache, ed=active_editor, req=render_data):
+                        if callable(ensure_dmax) and req.get("optical_dust_detect") is True:
+                            ensure_dmax(ed, req)
+                        return cache.get(req, apply_output=True)
+
                     jpeg, metadata = state.work_queue.run(
                         "Render current editor preview",
                         WorkPriority.IMMEDIATE,
-                        lambda _context, cache=preview_cache: cache.get(data, apply_output=True),
+                        _run_crop_fast,
                         category="image",
                     )
             else:
                 if full and full_base_cache is None:
                     raise RuntimeError("no capture is open")
                 if full:
+                    def _run_base_full(_context, cache=full_base_cache, ed=active_editor, req=data):
+                        if callable(ensure_dmax) and req.get("optical_dust_detect") is True:
+                            ensure_dmax(ed, req)
+                        return cache.get(req)
+
                     _image, jpeg, metadata = state.work_queue.run(
                         "Build current full image",
                         WorkPriority.IMMEDIATE,
-                        lambda _context, cache=full_base_cache: cache.get(data),
+                        _run_base_full,
                         category="image",
                     )
                 else:
+                    defer_fn = getattr(state, "defer_cold_optical_dust", None)
+                    render_data, optical_dust_pending = (
+                        defer_fn(data, capture_id, active_context)
+                        if callable(defer_fn)
+                        else (data, False)
+                    )
+
+                    def _run_base_fast(_context, cache=preview_cache, ed=active_editor, req=render_data):
+                        if callable(ensure_dmax) and req.get("optical_dust_detect") is True:
+                            ensure_dmax(ed, req)
+                        return cache.get(req, apply_output=False)
+
                     jpeg, metadata = state.work_queue.run(
                         "Build current editor image",
                         WorkPriority.IMMEDIATE,
-                        lambda _context, cache=preview_cache: cache.get(data, apply_output=False),
+                        _run_base_fast,
                         category="image",
                     )
         except Exception as error:
@@ -466,6 +521,8 @@ def post(
             "X-Nkcolor-Shape": ",".join(map(str, metadata["shape"])),
             "Server-Timing": timing_header(metadata),
         }
+        if optical_dust_pending:
+            headers["X-Nkcolor-Optical-Dust-Pending"] = "1"
         if capture_id is not None:
             headers["X-Nkcolor-Capture-Id"] = str(capture_id)
         return HttpResponse.bytes(
@@ -610,6 +667,9 @@ def post(
                 "inversion_balance",
                 "ls5000_black",
                 "infrared_dust",
+                "optical_dust_detect",
+                "optical_dust_model",
+                "dust_strokes",
             )
             if k in payload
         }

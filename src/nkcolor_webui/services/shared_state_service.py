@@ -215,6 +215,36 @@ class SharedStateService:
             self._author = str(author)[:100]
             return self._snapshot_locked()
 
+    def set_scanner_folder(
+        self,
+        folder: str,
+        author: str = "ui-scan-folder",
+    ) -> SharedStateSnapshot:
+        """Explicitly set scanner.scanFolder from a dedicated UI command."""
+        if not isinstance(folder, str):
+            raise TypeError("scan folder must be text")
+        cleaned = folder.strip()
+        with self._lock:
+            updated = _copy_mapping(self._state)
+            scanner = (
+                dict(updated.get("scanner", {}))
+                if isinstance(updated.get("scanner"), Mapping)
+                else {}
+            )
+            if scanner.get("scanFolder", "") == cleaned:
+                return self._snapshot_locked()
+            scanner["scanFolder"] = cleaned
+            updated["scanner"] = scanner
+            prepared = self._sanitize(updated)
+            if not isinstance(prepared, Mapping):
+                raise TypeError("shared-state sanitizer must return an object")
+            if type(prepared) is not dict:
+                prepared = _copy_mapping(prepared)
+            self._state = prepared
+            self._revision += 1
+            self._author = str(author)[:100]
+            return self._snapshot_locked()
+
     def update(
         self,
         envelope: StateMapping,
@@ -261,6 +291,16 @@ class SharedStateService:
                 raise ValueError(
                     "the page has not synced with this server yet; refresh the shared state"
                 )
+            # 2026-12-16 requirement: POST /api/ui-state NEVER changes
+            # scanner.scanFolder. Only the explicit POST /api/scanner/scan-folder
+            # UI command may change it.
+            existing_scanner = self._state.get("scanner")
+            locked_scan_folder = (
+                existing_scanner.get("scanFolder", "")
+                if isinstance(existing_scanner, Mapping)
+                and isinstance(existing_scanner.get("scanFolder"), str)
+                else ""
+            )
             old_crop_geometries = _crop_geometry_map(self._state)
             merged = self._merge(self._state, base, state)
             prepared = self._sanitize(merged)
@@ -268,6 +308,10 @@ class SharedStateService:
                 raise TypeError("shared-state sanitizer must return an object")
             if type(prepared) is not dict:
                 prepared = _copy_mapping(prepared)
+            if isinstance(prepared.get("scanner"), Mapping):
+                scanner_copy = dict(prepared["scanner"])
+                scanner_copy["scanFolder"] = locked_scan_folder
+                prepared["scanner"] = scanner_copy
             if media_loaded is False:
                 prepared["scan_frames"] = []
             new_crop_geometries = _crop_geometry_map(prepared)

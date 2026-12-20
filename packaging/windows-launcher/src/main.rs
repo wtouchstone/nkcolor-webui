@@ -1,5 +1,6 @@
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::PathBuf,
@@ -8,6 +9,8 @@ use std::{
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const RESTART_EXIT_CODE: i32 = 75;
 
 const STD_INPUT_HANDLE: u32 = -10_i32 as u32;
 const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
@@ -111,7 +114,7 @@ fn main() {
     fs::create_dir_all(log_path.parent().expect("the server log has no parent"))
         .expect("could not create the nkcolor log folder");
     if log_path.is_file() {
-        fs::remove_file(&log_path).expect("could not replace the old nkcolor server log");
+        let _ = fs::remove_file(&log_path);
     }
     let log = Arc::new(Mutex::new(
         OpenOptions::new()
@@ -153,6 +156,7 @@ fn main() {
         .arg(&nkscan)
         .args(env::args_os().skip(1))
         .env("NKCOLOR_CRASH_LOG", &log_path)
+        .env("NKCOLOR_LAUNCHER_RESTART", "1")
         .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -187,6 +191,27 @@ fn main() {
         "INFO",
         &format!("server process stopped with exit code {:?}", status.code()),
     );
+    if status.code() == Some(RESTART_EXIT_CODE) {
+        append_log(&log, "INFO", "restart requested; relaunching server");
+        let mut args: Vec<OsString> = env::args_os().skip(1).collect();
+        if !args
+            .iter()
+            .any(|arg| arg == "--browser" || arg == "--no-browser")
+        {
+            args.push(OsString::from("--no-browser"));
+        }
+        drop(log);
+        match Command::new(&executable).args(&args).spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(error) => {
+                eprintln!(
+                    "nkcolor could not relaunch {}: {error}",
+                    executable.display()
+                );
+                std::process::exit(1);
+            }
+        }
+    }
     eprintln!("nkcolor stopped. See {}", log_path.display());
     std::process::exit(status.code().unwrap_or(1));
 }

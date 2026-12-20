@@ -15,6 +15,7 @@ from nkcolor_webui.models import (
     LogTailQuery,
     OkResponse,
     RootQuery,
+    ServerRestartRequest,
     SharedStateEnvelope,
     SharedStateUpdateEnvelope,
     StaticAssetQuery,
@@ -56,6 +57,9 @@ _STATIC_TYPES = {
     "features/edit-pixels.js": "text/javascript; charset=utf-8",
     "features/edit-viewport.js": "text/javascript; charset=utf-8",
     "features/edit-geometry.js": "text/javascript; charset=utf-8",
+    "features/edit-heal.js": "text/javascript; charset=utf-8",
+    "features/dust-tile-engine.js": "text/javascript; charset=utf-8",
+    "features/dust-mode.js": "text/javascript; charset=utf-8",
     "features/frame-library.js": "text/javascript; charset=utf-8",
     "features/precalibration-client.js": "text/javascript; charset=utf-8",
     "features/banding.js": "text/javascript; charset=utf-8",
@@ -161,6 +165,12 @@ def _status_response(state) -> StatusResponse:
             "angle": active_autocrop.angle,
         }
     )
+    from nkcolor.nikon.optical_heal import (
+        DEFAULT_OPTICAL_DUST_MODEL,
+        OPTICAL_DUST_ML_LABEL,
+        OPTICAL_DUST_ML_VERSION,
+    )
+
     nkscan_version = state.scan_service.version()
     response = {
         "capture": capture,
@@ -180,6 +190,9 @@ def _status_response(state) -> StatusResponse:
             "off": {"available": True},
             "nkscan": {"available": nkscan_version is not None},
         },
+        "optical_dust_default_model": DEFAULT_OPTICAL_DUST_MODEL,
+        "optical_dust_ml_version": OPTICAL_DUST_ML_VERSION,
+        "optical_dust_ml_label": OPTICAL_DUST_ML_LABEL,
         "direct_scanner": state.scan_service.direct_available,
         "devices": (
             state.scan_service.cached_devices()
@@ -333,5 +346,21 @@ def post(request: HttpRequest, state) -> RouteResponse:
         EmptyJsonRequest.from_mapping(request.json)
         response = DebugLogResponse.from_mapping(state.clear_debug_log())
         return _json(response)
+
+    if request.path == "/api/server/restart":
+        restart = ServerRestartRequest.from_mapping(request.json)
+        handler = getattr(state, "request_server_restart", None)
+        if handler is None:
+            return HttpResponse.json_response(
+                {"error": "Server restart is not supported in this configuration."},
+                status=501,
+            )
+        result = handler(force=restart.force)
+        if not result.get("ok"):
+            return HttpResponse.json_response(
+                {"error": str(result.get("error") or "The server cannot restart right now.")},
+                status=int(result.get("status", 409)),
+            )
+        return _json(OkResponse.from_mapping(result))
 
     return None

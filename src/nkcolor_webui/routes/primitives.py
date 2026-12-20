@@ -95,6 +95,8 @@ def _validated_headers(
     elif content_type == "image/tiff":
         TiffResponseMetadata.from_mapping(result)
     elif content_type == "application/octet-stream":
+        if "X-Nkcolor-Dust-Tile" in result:
+            return result
         model = (
             ClientPrecalModelBinaryMetadata
             if "X-Nkcolor-Table-Length" in result

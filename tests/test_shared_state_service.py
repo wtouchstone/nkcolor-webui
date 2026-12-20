@@ -253,3 +253,40 @@ def test_unsynced_client_with_negative_base_revision_cannot_overwrite_populated_
 
     assert service.snapshot().state["scanner"]["scanFolder"] == "/new-roll"
     assert service.snapshot().state["scanner"]["namePrefix"] == "new-roll ("
+
+
+def test_update_never_changes_scan_folder_only_explicit_command_does():
+    service = SharedStateService(
+        initial_state={
+            "scanner": {
+                "scanFolder": "/active-roll",
+                "namePrefix": "active (",
+            }
+        },
+        initial_revision=10,
+        sanitize=_sanitize,
+        merge=_merge,
+    )
+
+    # Even a synced client pushing a new scanFolder through /api/ui-state
+    # cannot change scanner.scanFolder.
+    service.update(
+        {
+            "server_id": service.server_id,
+            "author": "other-tab",
+            "base_revision": 10,
+            "base_state": {
+                "scanner": {"scanFolder": "/active-roll", "namePrefix": "active ("}
+            },
+            "state": {
+                "scanner": {"scanFolder": "/wrong-roll", "namePrefix": "renamed ("}
+            },
+        }
+    )
+    assert service.scanner_folder() == "/active-roll"
+    assert service.snapshot().state["scanner"]["namePrefix"] == "renamed ("
+
+    # Only the explicit UI command changes scanner.scanFolder.
+    snapshot = service.set_scanner_folder("/explicit-roll")
+    assert snapshot.state["scanner"]["scanFolder"] == "/explicit-roll"
+    assert service.scanner_folder() == "/explicit-roll"

@@ -1,17 +1,19 @@
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zip::ZipArchive;
 
 static PAYLOAD: &[u8] = include_bytes!(env!("NKCOLOR_PAYLOAD_ZIP"));
 const PAYLOAD_SHA256: &str = env!("NKCOLOR_PAYLOAD_SHA256");
+const RESTART_EXIT_CODE: i32 = 75;
 const STD_INPUT_HANDLE: u32 = -10_i32 as u32;
 const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
 const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
@@ -72,7 +74,13 @@ fn extract_payload(destination: &Path) -> Result<(), Box<dyn std::error::Error>>
         fs::remove_dir_all(&staging)?;
     }
     if destination.exists() {
-        fs::remove_dir_all(destination)?;
+        for attempt in 0..10 {
+            match fs::remove_dir_all(destination) {
+                Ok(()) => break,
+                Err(_) if attempt < 9 => thread::sleep(Duration::from_millis(200)),
+                Err(error) => return Err(Box::new(error)),
+            }
+        }
     }
     fs::create_dir_all(&staging)?;
 
@@ -103,8 +111,92 @@ fn runtime_root() -> PathBuf {
     let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
-    base.join("nkcolor")
-        .join(format!("test-runtime-{}", &PAYLOAD_SHA256[..16]))
+    base.join("nkcolor").join("test-runtime")
+}
+
+fn runtime_matches_payload(root: &Path) -> bool {
+    fs::read_to_string(root.join(".complete"))
+        .map(|text| text.trim() == PAYLOAD_SHA256)
+        .unwrap_or(false)
+}
+
+fn cleanup_legacy_hashed_runtimes(root: &Path) {
+    let Some(parent) = root.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("test-runtime-") && entry.path().is_dir() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn ensure_firewall_rule(python: &Path, log: &Arc<Mutex<File>>) {
+    const RULE_NAME: &str = "nkcolor server";
+    let python_str = python.to_string_lossy();
+    let show = Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule", &format!("name={RULE_NAME}"), "verbose"])
+        .output();
+    if let Ok(output) = show {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+            let path_lower = python_str.to_lowercase();
+            if text.contains(&path_lower)
+                && text.contains("private")
+                && text.contains("public")
+                && text.contains("allow")
+            {
+                return;
+            }
+        }
+    }
+
+    let _ = Command::new("netsh")
+        .args(["advfirewall", "firewall", "delete", "rule", &format!("name={RULE_NAME}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let add = Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            &format!("name={RULE_NAME}"),
+            "dir=in",
+            "action=allow",
+            &format!("program={python_str}"),
+            "enable=yes",
+            "profile=private,public",
+        ])
+        .output();
+
+    match add {
+        Ok(output) if output.status.success() => {
+            append_log(
+                log,
+                "INFO",
+                &format!("Windows Defender Firewall rule set for {python_str}"),
+            );
+        }
+        _ => {
+            append_log(
+                log,
+                "INFO",
+                &format!(
+                    "Windows Defender Firewall rule not updated (not elevated). \
+                     To allow Private and Public networks once without prompts, run as Administrator: \
+                     netsh advfirewall firewall add rule name=\"{RULE_NAME}\" dir=in action=allow program=\"{python_str}\" enable=yes profile=private,public"
+                ),
+            );
+        }
+    }
 }
 
 fn server_log_path() -> PathBuf {
@@ -158,12 +250,76 @@ fn mirror_output<R: Read + Send + 'static>(
     })
 }
 
+fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut text = path.as_os_str().to_os_string();
+    text.push(suffix);
+    PathBuf::from(text)
+}
+
+fn cleanup_previous_executable(startup_exe: &Path) {
+    let previous = sibling_with_suffix(startup_exe, ".prev");
+    if !previous.is_file() {
+        return;
+    }
+    thread::spawn(move || {
+        for _ in 0..10 {
+            if fs::remove_file(&previous).is_ok() || !previous.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
+fn apply_staged_executable(startup_exe: &Path, log: &Arc<Mutex<File>>) {
+    let staged = sibling_with_suffix(startup_exe, ".new");
+    if !staged.is_file() {
+        return;
+    }
+    let previous = sibling_with_suffix(startup_exe, ".prev");
+    let _ = fs::remove_file(&previous);
+    if let Err(error) = fs::rename(startup_exe, &previous) {
+        append_log(
+            log,
+            "ERROR",
+            &format!("could not move running executable aside for update: {error}"),
+        );
+        return;
+    }
+    if let Err(error) = fs::rename(&staged, startup_exe) {
+        append_log(
+            log,
+            "ERROR",
+            &format!("could not move staged executable into place: {error}"),
+        );
+        let _ = fs::rename(&previous, startup_exe);
+        return;
+    }
+    append_log(log, "INFO", "staged update moved into place");
+}
+
+fn relaunch_args() -> Vec<OsString> {
+    let mut args: Vec<OsString> = env::args_os().skip(1).collect();
+    let has_browser_flag = args
+        .iter()
+        .any(|arg| arg == "--browser" || arg == "--no-browser");
+    if !has_browser_flag {
+        args.push(OsString::from("--no-browser"));
+    }
+    args
+}
+
 fn main() {
+    let startup_exe = env::current_exe().ok();
+    if let Some(ref exe) = startup_exe {
+        cleanup_previous_executable(exe);
+    }
+
     let log_path = server_log_path();
     fs::create_dir_all(log_path.parent().expect("the server log has no parent"))
         .expect("could not create the nkcolor log folder");
     if log_path.is_file() {
-        fs::remove_file(&log_path).expect("could not replace the old nkcolor server log");
+        let _ = fs::remove_file(&log_path);
     }
     let log = Arc::new(Mutex::new(
         OpenOptions::new()
@@ -192,7 +348,7 @@ fn main() {
     append_log(&log, "INFO", "launcher started");
 
     let root = runtime_root();
-    if !root.join(".complete").is_file() {
+    if !runtime_matches_payload(&root) {
         println!("Preparing nkcolor. This one-time step can take a few minutes.");
         if let Err(error) = extract_payload(&root) {
             append_log(
@@ -202,9 +358,11 @@ fn main() {
             );
             panic!("could not prepare nkcolor at {}: {error}", root.display());
         }
+        cleanup_legacy_hashed_runtimes(&root);
     }
 
     let python = root.join("runtime").join("python.exe");
+    ensure_firewall_rule(&python, &log);
     let server = root.join("runtime").join("server.py");
     let nkscan = root.join("bin").join("nkscan.exe");
     let mut child = Command::new(&python)
@@ -213,6 +371,7 @@ fn main() {
         .arg(&nkscan)
         .args(env::args_os().skip(1))
         .env("NKCOLOR_CRASH_LOG", &log_path)
+        .env("NKCOLOR_LAUNCHER_RESTART", "1")
         .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -247,6 +406,21 @@ fn main() {
         "INFO",
         &format!("server process stopped with exit code {:?}", status.code()),
     );
+    if status.code() == Some(RESTART_EXIT_CODE) {
+        if let Some(ref exe) = startup_exe {
+            append_log(&log, "INFO", "restart requested; relaunching server");
+            apply_staged_executable(exe, &log);
+            let args = relaunch_args();
+            drop(log);
+            match Command::new(exe).args(&args).spawn() {
+                Ok(_) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("nkcolor could not relaunch {}: {error}", exe.display());
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
     eprintln!("nkcolor stopped. See {}", log_path.display());
     std::process::exit(status.code().unwrap_or(1));
 }

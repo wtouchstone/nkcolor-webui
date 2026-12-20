@@ -131,7 +131,16 @@
         }
         this._pendingScanner = this._scanner.normalize(clone(saved.scanner), saved.schema);
         if (Array.isArray(saved.scan_frames)) {
-          this._scanner.setFrames(this._scanner.mergeFrames(clone(saved.scan_frames)));
+          const job = envelope?.job;
+          const keepFreshDiscovery = saved.scan_frames.length === 0
+            && job?.kind === 'thumbnail'
+            && job?.state === 'complete'
+            && Array.isArray(job?.result?.frames)
+            && job.result.frames.length > 0
+            && this._frames.read().length > 0;
+          if (!keepFreshDiscovery) {
+            this._scanner.setFrames(this._scanner.mergeFrames(clone(saved.scan_frames)));
+          }
         }
         this._scanner.applyControls(clone(this._pendingScanner));
         this._editor.syncControls();

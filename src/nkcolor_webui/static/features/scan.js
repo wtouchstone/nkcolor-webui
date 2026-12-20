@@ -46,6 +46,7 @@
     'superfine',
     'irDustRemoval',
     'dustQuality',
+    'scanOpticalDust',
     'whiteBalance',
     'lockAe',
     'meter',
@@ -455,9 +456,13 @@
         ? allFrames.filter(item => item.queued)
         : selectedFrames;
       if (!Array.isArray(selected)) throw new TypeError('Selected scanner frames must be an array.');
-      const frameTableItems = allFrames
-        .map(item => this._frames.tableItem(item))
-        .filter(item => item && item.rect !== undefined && item.rect !== null);
+      const currentFormat = this._control('format').value;
+      const formatMatchesDiscovery = !this._discoveredFormat || this._discoveredFormat === currentFormat;
+      const frameTableItems = formatMatchesDiscovery
+        ? allFrames
+            .map(item => this._frames.tableItem(item))
+            .filter(item => item && item.rect !== undefined && item.rect !== null)
+        : [];
       return {
         ui_scanner: this.snapshot(),
         device: this._control('device').value,
@@ -480,6 +485,7 @@
         superfine: this._control('superfine').checked,
         ir_dust_removal: this._control('irDustRemoval').value,
         dust_quality: this._control('dustQuality').value,
+        optical_dust_detect: Boolean(this._controls.scanOpticalDust?.checked),
         white_balance: this._control('whiteBalance').value,
         lock_ae: this._control('lockAe').checked,
         meter: this._control('meter').checked,
@@ -1097,7 +1103,8 @@
           }
         }
         if (result.job) this.syncJob(result.job);
-        if (result.holder_formats) this.applyHolderFormats(result.holder_formats);
+        if (result.capabilities) this.applyCapabilities(result.capabilities);
+        else if (result.holder_formats) this.applyHolderFormats(result.holder_formats);
         if (result.error) {
           this._notify('media-error', {message: String(result.error)});
         }
@@ -1170,6 +1177,7 @@
         items: [{frame: 'strip', state: 'scanning', phase: 'opening scanner', progress: null}],
       });
       const payload = this._serializers.settings(this.settings());
+      this._discoveredFormat = this._control('format').value || null;
       const job = await this._request('/api/scanner/discover', payload);
       this.syncJob(job);
       this._scheduleJobPoll(0);
@@ -1274,6 +1282,14 @@
         this._listen(this._controls[id], 'change', () => {
           this._nameIndexTouched = false;
           this._renderNameExample();
+          if (id === 'scanFolder') {
+            this._safe(
+              () => this._request('/api/scanner/scan-folder', {
+                path: this._controls.scanFolder.value.trim(),
+              }),
+              'scan-folder',
+            );
+          }
           this._safe(() => this.refreshNameSuggestion(), 'name-suggestion');
           this._scheduleState();
         });
@@ -1295,7 +1311,10 @@
         this.syncOverscanControls();
       });
       if (this._controls.format) {
-        this._listen(this._controls.format, 'change', () => this.syncFullWidthControl());
+        this._listen(this._controls.format, 'change', () => {
+          this.syncFullWidthControl();
+          this._scheduleState();
+        });
       }
       this._listen(this._controls.irDustRemoval, 'change', () => this.syncDustControls());
       if (this._controls.nikonMeter) {

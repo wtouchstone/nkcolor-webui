@@ -66,6 +66,12 @@ class PrecalibrationKey:
     ls5000_black: str = "off"
     #: Shadow colour roll-off toward grey near film base; False is Nikon's.
     shadow_rolloff: bool = False
+    #: Explicit optical full-image dust detection; False does not auto-detect.
+    optical_dust_detect: bool = False
+    #: Selectable optical dust auto-detector ("heuristic" or "ml").
+    optical_dust_model: str = "ml"
+    #: Painted dust strokes: ((points), size, erase) each; () paints nothing.
+    dust_strokes: object = ()
 
     @classmethod
     def from_payload(cls, source: SourceKey, payload: Mapping[str, object]):
@@ -73,6 +79,18 @@ class PrecalibrationKey:
         return cls(
             source=source,
             infrared_dust=settings.infrared_dust,
+            optical_dust_detect=settings.optical_dust_detect,
+            optical_dust_model=settings.optical_dust_model,
+            dust_strokes=tuple(
+                (
+                    tuple(stroke["points"]),
+                    stroke["size"],
+                    stroke["erase"],
+                    bool(stroke.get("raw", False)),
+                    str(stroke.get("polarity", "light")),
+                )
+                for stroke in settings.dust_strokes
+            ),
             curves=tuple(_curve(value) for value in settings.curves),
             matrix=_array_tuple(settings.matrix),
             density_bounds=(

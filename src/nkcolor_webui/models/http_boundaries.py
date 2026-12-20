@@ -46,6 +46,9 @@ STATIC_ASSETS = (
     "features/edit-pixels.js",
     "features/edit-viewport.js",
     "features/edit-geometry.js",
+    "features/edit-heal.js",
+    "features/dust-tile-engine.js",
+    "features/dust-mode.js",
     "features/frame-library.js",
     "features/precalibration-client.js",
     "features/banding.js",
@@ -543,6 +546,12 @@ class PngResponseMetadata(_ResponseMetadata):
     @classmethod
     def from_mapping(cls, value: object) -> "PngResponseMetadata":
         headers = _standard_headers(value, "PNG response", ("image/png",))
+        if (
+            _header(headers, "X-Nkcolor-Render-Ms", required=False) is None
+            and _header(headers, "X-Nkcolor-Quality", required=False) is None
+            and _header(headers, "X-Nkcolor-Exposures", required=False) is None
+        ):
+            return cls(headers)
         _render_common(headers, "PNG")
         exposures = _csv_numbers(_header(headers, "X-Nkcolor-Exposures"), 3, "PNG exposures")
         if any(item <= 0 for item in exposures):

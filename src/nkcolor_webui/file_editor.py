@@ -125,10 +125,13 @@ class FileEditSession:
         self.cms_supported = False
 
     def _read_source(self) -> np.ndarray:
-        try:
-            source = np.asarray(tifffile.memmap(self._source_path, mode="r"))
-        except (OSError, ValueError):
-            source = np.asarray(tifffile.imread(self._source_path))
+        from nkcolor.nikon.edit import DISK_READS
+
+        with DISK_READS:
+            try:
+                source = np.asarray(tifffile.memmap(self._source_path, mode="r"))
+            except (OSError, ValueError):
+                source = np.asarray(tifffile.imread(self._source_path))
         if source.ndim != 3 or source.shape[2] < 3:
             raise ValueError("the TIFF must contain at least three color channels")
         source = source[..., :3]

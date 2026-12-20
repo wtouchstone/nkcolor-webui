@@ -352,7 +352,7 @@ class RollNegativeStatusResponse:
     base_frames: Tuple[int, int, int]
     revision: int
     message: str
-    film: Tuple[str, bool, str] = ("c41", False, "daylight")
+    film: Tuple[bool, bool, str, str] = (False, False, "nikon_c41", "off")
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollNegativeStatusResponse":
@@ -391,17 +391,18 @@ class RollNegativeStatusResponse:
             "base_frames": list(self.base_frames),
             "revision": self.revision,
             "message": self.message,
-            "film": {"type": self.film[0], "ecn2_development": self.film[1], "balance": self.film[2]},
+            "film": {
+                "align_base": self.film[0],
+                "anchor_black": self.film[1],
+                "slopes": self.film[2],
+                "light_balance": self.film[3],
+            },
         }
 
 
-def _film(value: object) -> Tuple[str, bool, str]:
-    data = require_mapping(value, "roll film settings")
-    film_type = text(data.get("type"), "film type")
-    balance = text(data.get("balance"), "film balance")
-    if film_type not in ("c41", "ecn2") or balance not in ("daylight", "tungsten"):
-        raise ValueError("roll film settings are invalid")
-    return film_type, boolean(data.get("ecn2_development"), "developed in ECN-2"), balance
+def _film(value: object) -> Tuple[bool, bool, str, str]:
+    parsed = RollFilmRequest.from_mapping(value)
+    return parsed.align_base, parsed.anchor_black, parsed.slopes, parsed.light_balance
 
 
 @dataclass(frozen=True)

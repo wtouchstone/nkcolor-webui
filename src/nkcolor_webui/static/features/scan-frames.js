@@ -422,9 +422,18 @@
         empty.textContent = job.error || 'No scanner work is queued.';
         this._elements.taskList.append(empty);
       } else {
+        const activeItems = [];
+        const queuedItems = [];
+        const completedItems = [];
         for (const item of items) {
+          if (item.state === 'complete') completedItems.push(item);
+          else if (item.state === 'queued') queuedItems.push(item);
+          else activeItems.push(item);
+        }
+        const renderItemRow = item => {
           const row = this._document.createElement('div');
           row.className = 'scanner-task';
+          if (item.state === 'failed') row.classList.add('failed');
           const name = this._document.createElement('span');
           name.textContent = item.frame === 'strip' ? 'Frame detection' : `Frame ${item.frame}`;
           const status = this._document.createElement('span');
@@ -442,6 +451,23 @@
             // A step keeps its time on its own line when the row wraps
             status.textContent += ` · ${times.replace(/(\S) (\d)/g, '$1\u00a0$2')}`;
           }
+          row.append(name, status);
+          this._elements.taskList.append(row);
+        };
+        for (const item of activeItems) renderItemRow(item);
+        for (const item of queuedItems) renderItemRow(item);
+        if (completedItems.length) {
+          const row = this._document.createElement('div');
+          row.className = 'scanner-task';
+          const name = this._document.createElement('span');
+          name.textContent = 'Completed';
+          const status = this._document.createElement('span');
+          status.textContent = completedItems.length === 1
+            ? (completedItems[0].frame === 'strip' ? 'Frame detection' : `Frame ${completedItems[0].frame}`)
+            : `${completedItems.length} frames`;
+          status.title = completedItems
+            .map(item => (item.frame === 'strip' ? 'Frame detection' : `Frame ${item.frame}`))
+            .join(', ');
           row.append(name, status);
           this._elements.taskList.append(row);
         }

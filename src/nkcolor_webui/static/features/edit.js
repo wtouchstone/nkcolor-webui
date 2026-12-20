@@ -16,6 +16,13 @@
     return requireFunction(value, name);
   }
 
+  function dispatchLifecycleEvent(name, detail) {
+    if (typeof root.document?.dispatchEvent !== 'function' || typeof root.CustomEvent !== 'function') {
+      return;
+    }
+    root.document.dispatchEvent(new root.CustomEvent(name, detail === undefined ? undefined : {detail}));
+  }
+
   function normalizedTurns(value) {
     const number = Number(value);
     return Number.isFinite(number) ? ((Math.round(number) % 4) + 4) % 4 : 0;
@@ -95,6 +102,7 @@
     }
 
     clearDisplay(message = 'Opening image…') {
+      dispatchLifecycleEvent('nkcolor:selection-begin');
       const {render, pixels, geometry, preview} = this.features;
       render.clear();
       this.runtime.write({cropGeometry: null, activeThumbnailUrl: null});
@@ -110,6 +118,7 @@
     }
 
     reset() {
+      dispatchLifecycleEvent('nkcolor:selection-begin');
       const {render, pixels, geometry, preview, viewport, precalibration, color} = this.features;
       this.runtime.write({editorAvailable: false, activeCaptureId: null});
       this.savedEdits.setActive(null);
@@ -545,6 +554,9 @@
           capture_id: item.id,
           elapsed_ms: Math.round((this.services.now() - started) * 10) / 10,
         });
+        if (this._current(version)) {
+          dispatchLifecycleEvent('nkcolor:preview-ready', {captureId: this.activeId});
+        }
         return current;
       } catch (error) {
         this.services.report('image.open.browser', {
@@ -558,6 +570,7 @@
         if (this._current(version)) {
           this.services.setStatus(error instanceof Error ? error.message : String(error));
           this.services.setProcessing(false, '');
+          dispatchLifecycleEvent('nkcolor:preview-ready', {captureId: this.activeId});
         }
         return false;
       } finally {

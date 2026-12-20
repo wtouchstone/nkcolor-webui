@@ -593,32 +593,44 @@ class DirectNkscan:
         first = next(iter(colors.values()))
         return np.repeat(np.asarray(first)[..., None], 3, axis=-1).astype(np.uint16)
 
+    @staticmethod
+    def _capabilities_dict(caps) -> Dict[str, object]:
+        names = (
+            "vendor", "product", "revision", "model", "x_dpi_range", "y_dpi_range",
+            "optical_dpi", "max_frames", "thumbnail_dpi", "focus_range", "max_samples",
+            "framing", "thumbnail", "multi_line", "eject", "autofocus",
+            "hardware_metering", "interleavings",
+        )
+        result = {name: getattr(caps, name) for name in names}
+        result["x_boundary"] = int(getattr(caps, "x_boundary", 0))
+        result["y_boundary"] = int(getattr(caps, "y_boundary", 0))
+        result["full_width"] = int(getattr(caps, "full_width", 0))
+        result["exposure_range"] = getattr(caps, "exposure_range", (1, 0x3FFFFFF))
+        result["calibrate"] = bool(getattr(caps, "calibrate", False))
+        result["exact_nikon"] = supports_scanner_model(caps.product)
+        result["nikon_cms"] = supports_cms_model(caps.product)
+        result["nikon_negative_meter"] = supports_nikon_negative_meter(caps.product)
+        result["nikon_monochrome_meter"] = uses_nikon_negative_meter(caps.product, "mono")
+        result["nkscan_dust"] = nkscan_dust_supported(caps.product)
+        formats = formats_of_holder(caps)
+        if formats is not None:
+            result["holder_formats"] = formats
+        return result
+
     def capabilities(self, location: str) -> Dict[str, object]:
         if not self.available:
             raise RuntimeError("Install the nkscan Python package with Python 3.13 to use live previews")
         with self.lock:
             caps = self._use(location, self._current_capabilities)
-            names = (
-                "vendor", "product", "revision", "model", "x_dpi_range", "y_dpi_range",
-                "optical_dpi", "max_frames", "thumbnail_dpi", "focus_range", "max_samples",
-                "framing", "thumbnail", "multi_line", "eject", "autofocus",
-                "hardware_metering", "interleavings",
-            )
-            result = {name: getattr(caps, name) for name in names}
-            result["x_boundary"] = int(getattr(caps, "x_boundary", 0))
-            result["y_boundary"] = int(getattr(caps, "y_boundary", 0))
-            result["full_width"] = int(getattr(caps, "full_width", 0))
-            result["exposure_range"] = getattr(caps, "exposure_range", (1, 0x3FFFFFF))
-            result["calibrate"] = bool(getattr(caps, "calibrate", False))
-            result["exact_nikon"] = supports_scanner_model(caps.product)
-            result["nikon_cms"] = supports_cms_model(caps.product)
-            result["nikon_negative_meter"] = supports_nikon_negative_meter(caps.product)
-            result["nikon_monochrome_meter"] = uses_nikon_negative_meter(caps.product, "mono")
-            result["nkscan_dust"] = nkscan_dust_supported(caps.product)
-            formats = formats_of_holder(caps)
-            if formats is not None:
-                result["holder_formats"] = formats
-            return result
+            return self._capabilities_dict(caps)
+
+    def cached_capabilities(self, location: str) -> Optional[Dict[str, object]]:
+        """Return the session's current capabilities without an extra SCSI command."""
+        if not self.available:
+            return None
+        with self.lock:
+            caps = self._use(location, lambda session: session.capabilities)
+            return self._capabilities_dict(caps)
 
     @staticmethod
     def _current_capabilities(session):

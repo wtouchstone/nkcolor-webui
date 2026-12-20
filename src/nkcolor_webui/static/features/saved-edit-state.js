@@ -14,6 +14,9 @@
     'grading_set',
     'enhancement',
     'infrared_dust',
+    'optical_dust_detect',
+    'optical_dust_model',
+    'dust_strokes',
     'inversion_balance',
     'banding_correction',
     'fringe_correction',
@@ -23,7 +26,7 @@
   // The fields that belong to one frame. The other document fields
   // (density curves, matrix, shadow colour roll-off, light) are shared by the roll.
   const FRAME_KEYS = Object.freeze([
-    'analysis_rect', 'output', 'grading_set', 'enhancement', 'infrared_dust',
+    'analysis_rect', 'output', 'grading_set', 'enhancement', 'infrared_dust', 'optical_dust_detect', 'optical_dust_model', 'dust_strokes',
     'inversion_balance', 'banding_correction', 'fringe_correction', 'ls5000_black', 'geometry',
   ]);
 
@@ -174,6 +177,11 @@
           : {}),
         enhancement: this.state.enhancement,
         infrared_dust: this.state.infrared_dust,
+        ...(this.state.optical_dust_detect === true ? {optical_dust_detect: true} : {}),
+        ...(this.state.optical_dust_model && this.state.optical_dust_model !== 'ml'
+          ? {optical_dust_model: this.state.optical_dust_model} : {}),
+        ...(Array.isArray(this.state.dust_strokes) && this.state.dust_strokes.length
+          ? {dust_strokes: this.state.dust_strokes} : {}),
         inversion_balance: this.state.inversion_balance,
         banding_correction: this.state.banding_correction,
         fringe_correction: this.state.fringe_correction,

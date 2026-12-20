@@ -38,3 +38,42 @@ body.viewer-only #viewer{height:calc(100vh - 38px);border:0}
 body.viewer-only #preCalibrationPanel,body.viewer-only #preCalibrationWorkspace{display:none!important}
 /* Keep sidebar content fixed when dynamic content changes its scroll height. */
 aside.panel,.edit-rail{overflow-x:hidden;overflow-y:scroll;scrollbar-gutter:stable}
+/* Optical dust removal toolbar and in-frame overlays (follows zoom & pan). */
+.dust-heal-tools{display:grid;gap:6px;margin:6px 0 4px;padding:7px 8px;border:1px solid var(--line);border-radius:4px;background:#141414}
+.dust-heal-tools[hidden]{display:none}
+.dust-heal-actions{display:flex;align-items:center;gap:6px}
+.dust-heal-actions button.active{border-color:var(--gold);color:var(--gold);background:#2a251b}
+.dust-stroke-count{margin-left:auto;font-size:11px;color:var(--muted)}
+.dust-size-value{display:inline-flex;align-items:center;justify-content:flex-end;font-variant-numeric:tabular-nums;font-size:11px;color:var(--muted)}
+.dust-brush-hint{margin:0;font-size:10px;color:var(--muted)}
+.image-frame .dust-mask-layer,.image-frame .dust-brush-layer{position:absolute;inset:0;left:0;top:0;width:100%;height:100%;display:none;visibility:visible}
+.image-frame .dust-mask-layer{pointer-events:none;z-index:6;image-rendering:auto}
+.image-frame .dust-brush-layer{z-index:7;touch-action:none;cursor:none}
+.dust-mode-open-btn{width:100%;margin-top:2px;font-size:11px;padding:5px 8px}
+.dust-mode-overlay{position:fixed;inset:0;z-index:200;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:#0e0e0e;overflow:hidden}
+.dust-mode-overlay[hidden]{display:none}
+.dust-mode-hud{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);background:#161616}
+.dust-mode-nav{display:flex;align-items:center;gap:6px}
+.dust-mode-counter{font-size:12px;font-variant-numeric:tabular-nums;min-width:74px;text-align:center;color:var(--text)}
+.dust-mode-grid{display:grid;gap:2px;padding:2px;border:1px solid var(--line);border-radius:3px;background:#0c0c0c}
+.dust-grid-cell{width:9px;height:9px;padding:0;border:0;border-radius:1px;background:#333;cursor:pointer}
+.dust-grid-cell.visited{background:#3b6b46}
+.dust-grid-cell.current{background:var(--gold);box-shadow:0 0 0 1px #fff}
+.dust-mode-controls{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}
+.dust-mode-controls button.active{border-color:var(--gold);color:var(--gold);background:#2a251b}
+.dust-mode-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text);cursor:pointer;user-select:none;padding:0 4px}
+.dust-mode-select{padding:4px 8px;font-size:12px;color:var(--text);background:#1b1b1b;border:1px solid var(--line);border-radius:4px;cursor:pointer}
+.dust-mode-polarity{display:inline-flex;align-items:center}
+.dust-mode-polarity button{border-radius:0}
+.dust-mode-polarity button:first-child{border-radius:4px 0 0 4px}
+.dust-mode-polarity button:last-child{border-radius:0 4px 4px 0;margin-left:-1px}
+.dust-mode-polarity #dustModeDark.active{border-color:#4cc3ff;color:#7cd4ff;background:#162936}
+.dust-kbd{display:inline-block;margin-left:4px;padding:1px 4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.2;color:var(--muted);background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.18);border-radius:3px;box-shadow:0 1px 0 rgba(0,0,0,0.5);vertical-align:middle}
+button.primary .dust-kbd{color:#1a1508;background:rgba(0,0,0,0.18);border-color:rgba(0,0,0,0.3);box-shadow:none}
+.dust-mode-size{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
+.dust-mode-size input{width:90px}
+.dust-mode-stage{display:flex;align-items:center;justify-content:center;overflow:hidden;padding:12px;min-height:0;width:100%;height:100%;box-sizing:border-box}
+.dust-mode-canvas-wrap{position:relative;line-height:0;box-shadow:0 0 0 1px #333;flex:0 0 auto}
+.dust-mode-canvas-wrap canvas{display:block;width:100%;height:100%}
+#dustModeOverlayCanvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.dust-mode-status{padding:6px 14px;border-top:1px solid var(--line);background:#141414;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}

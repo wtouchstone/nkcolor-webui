@@ -374,7 +374,9 @@
         return detail;
       }
 
-      if (mode === 'scan') this._elements.scanFolder.value = selectedPath;
+      if (mode === 'scan') {
+        this._elements.scanFolder.value = selectedPath;
+      }
       this._library = [];
       if (this._elements.projectName) {
         this._elements.projectName.textContent = `Opening ${selectedPath}…`;
@@ -389,7 +391,7 @@
         const path = opened.project_path || selectedPath;
         const library = Array.isArray(opened.library) ? opened.library : [];
         this.setProject(path, library);
-        this._elements.scanFolder.value = selectedPath;
+        this._elements.scanFolder.value = mode === 'scan' ? selectedPath : path;
         if (this._elements.emptyPreview) {
           this._elements.emptyPreview.textContent = library.length
             ? 'Preparing scans…'

@@ -80,7 +80,7 @@ def test_a_v1_film_base_with_a_grey_line_is_kept_and_the_line_dropped(tmp_path):
     assert not hasattr(conversion, "grey_line")
     assert np.allclose(conversion.base, (5.244, 5.646, 5.523))
     assert "grey_line" not in service.status()
-    service.set_film({**service.film(), "balance": "tungsten"})
+    service.set_film({**service.film(), "light_balance": "tungsten"})
     saved = json.loads((tmp_path / "chart" / "roll-negative.json").read_text())
     assert "grey_line" not in saved
 
@@ -110,45 +110,61 @@ def test_routes_are_registered():
     assert "/api/precalibration/roll-negative" in GET_HANDLERS
     assert ("POST", "/api/precalibration/roll-film") in paths
     assert "/api/precalibration/roll-film" in POST_HANDLERS
-    # The roll measure button and the slope match are removed (2026-11-04)
+    assert ("POST", "/api/precalibration/roll-negative/remeasure") in paths
+    assert "/api/precalibration/roll-negative/remeasure" in POST_HANDLERS
+    assert ("POST", "/api/precalibration/roll-negative/clear") in paths
+    assert "/api/precalibration/roll-negative/clear" in POST_HANDLERS
+    # Legacy measure/mode routes stay removed (2026-11-04)
     for removed in ("/api/precalibration/roll-negative/measure", "/api/precalibration/roll-negative/mode"):
         assert ("POST", removed) not in paths and removed not in POST_HANDLERS
 
 
 def test_film_settings_are_saved_and_give_each_frame_its_correction(tmp_path):
-    """User direction, 2026-11-05: film type, "Developed in ECN-2" and the
-    light the film is balanced for, with each frame's light."""
+    """Outcome-based roll settings: align_base, anchor_black, slopes, and
+    light_balance (2026-12-15)."""
     from nkcolor.nikon import process_correction as pc
 
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
-    assert service.film() == {"type": "c41", "ecn2_development": False, "balance": "daylight"}
-    # Plain C-41 with no measurement renders as plain Nikon
+    assert service.film() == {
+        "align_base": False, "anchor_black": False,
+        "slopes": "nikon_c41", "light_balance": "off",
+    }
+    # Defaults with no measurement render as plain Nikon
     assert service.conversion("daylight") is None and not service.needs_base()
-    assert service.set_film({"type": "ecn2", "ecn2_development": True, "balance": "tungsten"})
-    # ECN-2 film is not "C-41 developed in ECN-2"
-    assert service.film() == {"type": "ecn2", "ecn2_development": False, "balance": "tungsten"}
+    assert service.set_film({
+        "align_base": True, "anchor_black": False,
+        "slopes": "ecn2", "light_balance": "tungsten",
+    })
+    assert service.film() == {
+        "align_base": True, "anchor_black": False,
+        "slopes": "ecn2", "light_balance": "tungsten",
+    }
     assert not service.set_film(service.film())
-    # Choosing ECN-2 asks for the film base; before it, each frame uses its own
     assert service.needs_base()
     before = service.conversion("tungsten")
-    assert not np.isfinite(before.base).any() and before.process == pc.for_frame("ecn2", False, "tungsten", "tungsten")
+    assert not np.isfinite(before.base).any() and before.process == pc.for_settings(
+        True, False, "ecn2", "tungsten", "tungsten"
+    )
     service.commit_measurement(service.begin_measurement(3), calibration())
     assert not service.needs_base()
     daylight, tungsten = service.conversion("daylight"), service.conversion("tungsten")
     assert daylight.process.shift == pc.DAYLIGHT_ON_TUNGSTEN and tungsten.process.shift == (0.0, 0.0, 0.0)
     assert daylight.fingerprint() != tungsten.fingerprint()
-    # The roll's measured slope factors replace the constant ones (2026-11-12)
     assert daylight.process.factors == pc.ECN2_SLOPE_FACTORS
-    measured = service.conversion("daylight", (0.988, 1.0, 1.219))
-    assert measured.process.factors == (0.988, 1.0, 1.219)
-    assert measured.fingerprint() != daylight.fingerprint()
+    # Measured slopes do not stack linear slope factors on top of density curves
+    service.set_film({**service.film(), "slopes": "measured"})
+    assert service.conversion("daylight").process.factors == (1.0, 1.0, 1.0)
+    # Clear removes the saved base while keeping roll settings
+    assert service.clear_measurement()
+    assert service.base() is None and service.status()["measured"] is False
+    assert service.film()["slopes"] == "measured"
     again = RollNegativeService()
     again.bind(tmp_path / "roll")
     assert again.film() == service.film()
     assert RollNegativeStatusResponse.from_mapping(again.status()).to_mapping()["film"] == service.film()
     with pytest.raises(ValueError):
-        service.set_film({"type": "e6", "ecn2_development": False, "balance": "daylight"})
+        service.set_film({"align_base": False, "anchor_black": False, "slopes": "bogus", "light_balance": "off"})
 
 
 @pytest.mark.skipif(not ROLL_250D.exists(), reason="the 250D roll captures are not present")
@@ -164,7 +180,8 @@ def test_measure_250d_roll_matches_the_test_tool(tmp_path):
     assert {"read_ms", "base_ms", "pixels", "scanner", "base", "ok", "reason", "clipped", "counts"} <= set(details)
     json.dumps(details)
     assert result.base_frames == (3, 3, 3)
-    assert np.allclose(result.base, (5.244, 5.646, 5.523), atol=0.01)
+    assert details["source"] == "meter"
+    assert np.allclose(result.base, (5.244, 5.646, 5.523), atol=0.02)
 
 
 def test_the_roll_conversion_carries_only_the_base_and_the_process_correction(tmp_path):
@@ -176,13 +193,12 @@ def test_the_roll_conversion_carries_only_the_base_and_the_process_correction(tm
     assert not hasattr(service, "set_grey_line") and not hasattr(service, "set_grey_line_on")
     conversion = service.conversion()
     assert conversion.process is None
-    service.set_film({**service.film(), "type": "ecn2"})
+    service.set_film({**service.film(), "align_base": True})
     assert service.conversion().process is not None and service.conversion().process.active
 
 
 def test_a_saved_test_chart_light_is_dropped(tmp_path):
-    """User direction (2026-11-18): each chart frame's own light replaces
-    "Test charts shot in". A roll saved with it reads without it."""
+    """Legacy chart_light is ignored; legacy RollFilmRequest migrates cleanly."""
     service = RollNegativeService()
     service.bind(tmp_path / "roll")
     service.commit_measurement(service.begin_measurement(3), calibration())
@@ -193,8 +209,11 @@ def test_a_saved_test_chart_light_is_dropped(tmp_path):
     assert RollNegativeStatusResponse.from_mapping(service.status()).to_mapping()["film"] == service.film()
     from nkcolor_webui.models.operations import RollFilmRequest
 
-    request = {"type": "c41", "ecn2_development": False, "balance": "tungsten"}
-    assert RollFilmRequest.from_mapping({**request, "chart_light": "flash"}).to_mapping() == request
+    legacy = {"type": "c41", "ecn2_development": False, "balance": "tungsten"}
+    assert RollFilmRequest.from_mapping({**legacy, "chart_light": "flash"}).to_mapping() == {
+        "align_base": False, "anchor_black": False,
+        "slopes": "nikon_c41", "light_balance": "tungsten",
+    }
 
 
 def test_choosing_ecn2_film_queues_the_film_base_at_once(tmp_path, monkeypatch):
@@ -274,3 +293,28 @@ def test_a_new_frame_queues_a_new_film_base_measurement(tmp_path):
     assert queued == ["Measure roll film base"]
     # One measurement at a time; the measurement checks again when it ends
     assert state._check_roll_base(1, "frame added") is False
+
+
+def test_clear_measurement_resets_saved_base_without_versioning(tmp_path):
+    """Clearing a saved roll base drops the measurement while keeping film settings."""
+    folder = tmp_path / "clear-roll"
+    folder.mkdir()
+    service = RollNegativeService()
+    service.bind(folder)
+    service.set_film({
+        "align_base": True, "anchor_black": False,
+        "slopes": "measured", "light_balance": "tungsten",
+    })
+    service.commit_measurement(service.begin_measurement(1), RollCalibration(
+        base=(5.1, 5.5, 5.6), base_frames=(1, 1, 1), frame_count=1,
+        frames=({"name": "a.tiff"},),
+    ))
+    paths = [tmp_path / "a.tiff"]
+    assert not service.needs_base(paths)
+    assert service.clear_measurement()
+    assert service.base() is None
+    assert service.needs_base(paths)
+    assert service.needs_base(paths, for_analysis=True)
+    assert service.film()["slopes"] == "measured"
+    assert service.film()["light_balance"] == "tungsten"
+

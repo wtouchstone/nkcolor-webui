@@ -175,6 +175,13 @@ def post(request: HttpRequest, state) -> RouteResponse:
             state.scan_service.queue_banding_diagnostics(data)
         ).to_mapping()
         return HttpResponse.json_response(value, status=202)
+    if request.path == "/api/scanner/scan-folder":
+        folder_path = str(data.get("path", "")).strip() if isinstance(data, dict) else ""
+        return HttpResponse.json_response(
+            SharedStateEnvelope.from_mapping(
+                state.set_scan_folder(folder_path)
+            ).to_mapping()
+        )
     if request.path == "/api/scanner/frames/orientation":
         request_model = FrameOrientationRequest.from_mapping(data)
         state.set_frame_orientation(request_model.frame, request_model.quarter_turns)

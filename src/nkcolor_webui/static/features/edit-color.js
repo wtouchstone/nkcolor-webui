@@ -410,6 +410,10 @@
           elements.ls5000ChannelMixControl,
           'LS-5000 channel mix control',
         ),
+        dustHealTools: optionalElement(elements.dustHealTools, 'dust heal tools'),
+        dustBrush: optionalElement(elements.dustBrush, 'dust brush button'),
+        dustMaskEye: optionalElement(elements.dustMaskEye, 'dust mask eye button'),
+        dustBrushSize: optionalElement(elements.dustBrushSize, 'dust brush size'),
         infraredDust: optionalElement(elements.infraredDust, 'infrared dust input'),
         infraredDustControl: optionalElement(
           elements.infraredDustControl,
@@ -1005,6 +1009,10 @@
           dee: {enabled: false, shadow: 0, highlight: 0, threshold: 0},
         };
         this.state.infrared_dust = 'off';
+        this.state.optical_dust_detect = false;
+        this.state.optical_dust_model = 'ml';
+        this.state.dust_strokes = [];
+        this._syncHealTools();
         this.state.inversion_balance = {nikon: true};
         this._syncEnhancementControls();
         this._syncInversionBalance();
@@ -1073,8 +1081,13 @@
       }
       if (elements.infraredDust) {
         this._listen(elements.infraredDust, 'change', () => {
-          if (elements.infraredDust.disabled) return;
-          this.state.infrared_dust = elements.infraredDust.value;
+          const value = elements.infraredDust.value;
+          if ((value === 'normal' || value === 'fine') && !this._infraredAvailable) {
+            elements.infraredDust.value = String(this.state.infrared_dust || 'off');
+            return;
+          }
+          this.state.infrared_dust = value;
+          this._syncHealTools();
           this._commit('infrared-dust');
         });
       }
@@ -1116,10 +1129,19 @@
         else input.disabled = !enhancement.dee.enabled;
       }
       if (elements.infraredDust) {
-        elements.infraredDust.value = this._infraredAvailable
-          ? String(this.state.infrared_dust || 'off')
-          : 'off';
+        let value = String(this.state.infrared_dust || 'off');
+        if (value === 'optical') {
+          value = 'off';
+          this.state.infrared_dust = 'off';
+        }
+        elements.infraredDust.value = (value === 'normal' || value === 'fine') && !this._infraredAvailable ? 'off' : value;
+        if (elements.infraredDust.value !== this.state.infrared_dust) this.state.infrared_dust = elements.infraredDust.value;
       }
+      this._syncHealTools();
+    }
+
+    _syncHealTools() {
+      document.dispatchEvent(new CustomEvent('nkcolor:heal-sync'));
     }
 
     /** Whether the open scan has an infrared layer for edit-time dust removal. */
@@ -1130,20 +1152,24 @@
     setInfraredAvailability(available) {
       this._infraredAvailable = Boolean(available);
       const {infraredDust, infraredDustControl, infraredDustHelp} = this._elements;
-      if (infraredDust) infraredDust.disabled = !this._infraredAvailable;
+      if (infraredDust) {
+        infraredDust.disabled = !this._infraredAvailable;
+        for (const option of infraredDust.options || []) {
+          if (option.value === 'normal' || option.value === 'fine') option.disabled = !this._infraredAvailable;
+        }
+      }
       if (infraredDustControl) {
         infraredDustControl.classList.toggle('unavailable', !this._infraredAvailable);
         infraredDustControl.setAttribute('aria-disabled', String(!this._infraredAvailable));
         infraredDustControl.title = this._infraredAvailable
-          ? "Removes dust with the scan's infrared layer before inversion. The original scan stays unchanged."
-          : 'Not available: this scan has no infrared layer. Scans made with IR Dust Removal set to During scan were already cleaned by the scanner. To use this control, scan with After scan.';
-        // The select carries the same hover text as its label.
+          ? "Removes dust before inversion using the scan's infrared layer. The original scan stays unchanged."
+          : 'This scan has no infrared layer. Scan with During scan or After scan to capture infrared.';
         if (infraredDust) infraredDust.title = infraredDustControl.title;
       }
       if (infraredDustHelp) {
         infraredDustHelp.textContent = this._infraredAvailable
-          ? 'Uses the packed TIFF infrared channel. The original scan stays unchanged.'
-          : 'Capture infrared with After scan to use edit-time dust removal.';
+          ? 'Normal and Fine use the packed TIFF infrared channel. The original scan stays unchanged.'
+          : 'This scan has no infrared layer. Scan with During scan or After scan to capture infrared.';
       }
       this._syncEnhancementControls();
       return this._infraredAvailable;

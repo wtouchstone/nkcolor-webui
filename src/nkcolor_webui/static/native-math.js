@@ -242,6 +242,25 @@
       return target;
     }
 
+    function editPixelsFast(source, target, luts, gradeOffsets, output) {
+      if (typeof api.edit_pixels_fast !== 'function' || source.length < SMALL_IMAGE * 4) {
+        return editPixels(source, target, luts, gradeOffsets, output);
+      }
+      const controls = controlParameters(output);
+      const sourcePointer = native.put('source', source, source);
+      const targetPointer = native.block('target', source.length).pointer;
+      const lutPointer = native.put('edit luts', joined(luts, Uint8Array));
+      const offsetPointer = native.put('edit offsets', joined(gradeOffsets, Float32Array));
+      const controlPointer = native.put('controls', controls);
+      api.edit_pixels_fast(sourcePointer, targetPointer, source.length, lutPointer, offsetPointer, controlPointer, controls.length);
+      target.set(native.view(Uint8Array, targetPointer, source.length));
+      return target;
+    }
+
+    function hasColorControls(output) {
+      return controlParameters(output)[0] !== 0;
+    }
+
     function counted(name, pixels, length, run) {
       const pixelPointer = native.put('counted pixels', pixels, pixels);
       const out = native.block(name, length * 4).pointer;
@@ -298,6 +317,8 @@
       hdrOutputLuts,
       gradingOffsets,
       editPixels,
+      editPixelsFast,
+      hasColorControls,
       editPixelsHdr,
       lastEditHdrPeak,
       measureClipping,

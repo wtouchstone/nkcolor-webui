@@ -272,64 +272,28 @@ def test_export_feature_applies_format_support_and_removes_its_listeners():
         }
 
 
-def test_target_state_preparation_preserves_order_copies_and_exact_payload():
+def test_target_state_preparation_saves_once_and_sends_only_ids():
     with running_browser() as page:
         load_modules(page)
         result = page.evaluate(
             """
-            (async()=>{
+            (()=>{
               const items=[{id:'frame-b',name:'B'},{id:'frame-a',name:'A'}];
-              const edits={
-                'frame-a':{output:{brightness:.1},curves:{old:'a'},matrix:[['a']]},
-                'frame-b':{output:{brightness:.2},curves:{old:'b'},matrix:[['b']]},
-              };
-              const precalibration={curves:{red:[[0,0],[.4,.5],[1,1]],green:[[0,0],[1,1]],blue:[[0,0],[1,1]]},
-                matrix:[[1,.1,0],[0,1,0],[0,0,1]],densityBounds:[[.1,.9],[.2,.8],[.3,.7]]};
-              const before=JSON.stringify({items,edits,precalibration});
-              let saves=0;const reads=[];
+              let saves=0;
               const feature=new NkcolorExportFeature.ExportFeature({
                 lookup:id=>document.getElementById(id),getSelection:()=>({selected:items,active:null}),
                 components:{RangeControl:NkcolorRangeControl.RangeControl},formats:NkcolorApiModels.EXPORT_FORMATS,
-                targetState:{
-                  saveCurrent:()=>{saves++},
-                  readEdit:item=>{reads.push(item.id);return edits[item.id]},
-                  completeEdit:saved=>({analysis_rect:null,output:{contrast:0,...saved.output},
-                    geometry:{crop:[0,0,1,1]},curves:saved.curves,matrix:saved.matrix}),
-                  readPrecalibration:()=>precalibration,
-                },
+                targetState:{saveCurrent:()=>{saves++}},
                 serializeRequest:value=>value,request:async()=>({}),
               });
-              const targets=feature.prepareTargets(items),encoded=JSON.stringify(targets);
-              const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(encoded));
-              targets[0].edit.curves.red[0][0]=.75;
-              targets[0].edit.matrix[0][0]=9;
-              targets[0].edit.density_bounds[0][0]=.75;
-              return {targets:JSON.parse(encoded),saves,reads,
-                unchanged:before===JSON.stringify({items,edits,precalibration}),
-                digest:[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')};
+              return {targets:feature.prepareTargets(items),saves};
             })()
             """
         )
 
         assert result["saves"] == 1
-        assert result["reads"] == ["frame-b", "frame-a"]
-        assert [item["id"] for item in result["targets"]] == ["frame-b", "frame-a"]
-        assert result["targets"][0]["edit"] == {
-            "analysis_rect": None,
-            "output": {"contrast": 0, "brightness": 0.2},
-            "geometry": {"crop": [0, 0, 1, 1]},
-            "curves": {
-                "red": [[0, 0], [0.4, 0.5], [1, 1]],
-                "green": [[0, 0], [1, 1]],
-                "blue": [[0, 0], [1, 1]],
-            },
-            "matrix": [[1, 0.1, 0], [0, 1, 0], [0, 0, 1]],
-            "shadow_rolloff": False,
-            "density_bounds": [[0.1, 0.9], [0.2, 0.8], [0.3, 0.7]],
-        }
-        assert result["targets"][1]["edit"]["output"]["brightness"] == 0.1
-        assert result["unchanged"] is True
-        assert result["digest"] == "144e71bc4fd934c0291dddac14610372dabe976227534412e9ae5a3c1c5ad229"
+        assert result["targets"] == [{"id": "frame-b"}, {"id": "frame-a"}]
+
 
 
 def test_export_feature_shows_each_formats_settings_and_sends_them_in_a_browser():

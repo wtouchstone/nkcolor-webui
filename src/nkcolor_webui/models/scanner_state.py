@@ -51,6 +51,7 @@ _SCAN_FIELDS = (
     "superfine",
     "ir_dust_removal",
     "dust_quality",
+    "optical_dust_detect",
     "dust_driver",
     "preview_dust",
     "infrared",
@@ -169,6 +170,7 @@ class ScanSettings:
     superfine: bool = False
     ir_dust_removal: str = "during_scan"
     dust_quality: str = "normal"
+    optical_dust_detect: bool = False
     white_balance: str = "default"
     lock_ae: bool = False
     meter: bool = True
@@ -249,6 +251,9 @@ class ScanSettings:
             dust_quality=_choice(
                 data.get("dust_quality", "normal"), "dust quality", DUST_QUALITIES
             ),
+            optical_dust_detect=boolean(
+                data.get("optical_dust_detect", False), "optical dust detection"
+            ),
             white_balance=_choice(
                 data.get("white_balance", "default"),
                 "white-balance mode",
@@ -314,6 +319,7 @@ class ScanSettings:
                 "superfine": self.superfine,
                 "ir_dust_removal": self.ir_dust_removal,
                 "dust_quality": self.dust_quality,
+                "optical_dust_detect": self.optical_dust_detect,
                 "white_balance": self.white_balance,
                 "lock_ae": self.lock_ae,
                 "meter": self.meter,

@@ -134,6 +134,34 @@ ROUTES = (
         "TiffResponseMetadata",
         "binary",
     ),
+    RouteBoundary(
+        "GET",
+        "/api/library/dust-mask.jpg",
+        "LibraryThumbnailQuery",
+        "PngResponseMetadata",
+        "image",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/library/dust-tiles/plan",
+        "CaptureIdRequest",
+        "JsonResponseMetadata",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/library/dust-tiles/tile",
+        "CaptureIdRequest",
+        "ClientPrecalSourceBinaryMetadata",
+        "binary",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/library/dust-feedback",
+        "CaptureIdRequest",
+        "JsonResponseMetadata",
+        "json",
+    ),
     RouteBoundary("POST", "/api/render", "RenderRequest", "PngResponseMetadata", "image"),
     RouteBoundary(
         "POST",
@@ -153,6 +181,20 @@ ROUTES = (
         "POST",
         "/api/precalibration/roll-film",
         "RollFilmRequest",
+        "RollNegativeStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/precalibration/roll-negative/remeasure",
+        "EmptyJsonRequest",
+        "RollNegativeStatusResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/precalibration/roll-negative/clear",
+        "EmptyJsonRequest",
         "RollNegativeStatusResponse",
         "json",
     ),
@@ -280,6 +322,7 @@ ROUTES = (
     RouteBoundary("POST", "/api/debug-log", "DebugEventRequest", "OkResponse", "json"),
     RouteBoundary("POST", "/api/trace", "TraceEventsRequest", "OkResponse", "json"),
     RouteBoundary("POST", "/api/trace/switch", "TraceSwitchRequest", "TraceStatusResponse", "json"),
+    RouteBoundary("POST", "/api/server/restart", "ServerRestartRequest", "OkResponse", "json"),
     RouteBoundary(
         "POST", "/api/debug-log/clear", "EmptyJsonRequest", "DebugLogResponse", "json"
     ),
@@ -357,6 +400,13 @@ ROUTES = (
     ),
     RouteBoundary(
         "POST", "/api/scanner/calibrate", "ScanSettings", "ScannerCalibrateResponse", "json"
+    ),
+    RouteBoundary(
+        "POST",
+        "/api/scanner/scan-folder",
+        "FolderOpenRequest",
+        "SharedStateEnvelope",
+        "json",
     ),
     RouteBoundary(
         "POST",

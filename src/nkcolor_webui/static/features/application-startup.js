@@ -227,9 +227,6 @@
       this.elements.connection.textContent = status.nkscan_version || 'nkscan executable not found';
 
       this.state.applyOpenFolder(status.project_path || '', status.project_generation);
-      if (!this.elements.scanFolder.value && status.project_path) {
-        this.elements.scanFolder.value = status.project_path;
-      }
       if (!this.elements.exportFolder.value && status.project_path) {
         this.elements.exportFolder.value = `${String(status.project_path).replace(/[\\/]$/, '')}/exports`;
       }

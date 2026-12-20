@@ -59,6 +59,7 @@ from .operations import (
     SavePrecalPresetRequest,
     SaveScanPresetRequest,
     ScannerCapabilitiesRequest,
+    ServerRestartRequest,
 )
 from .persistence import (
     FramePlacementRecord,
@@ -161,6 +162,7 @@ __all__ = [
     "SaveScanPresetRequest",
     "FrameOrientationRequest",
     "ScannerCapabilitiesRequest",
+    "ServerRestartRequest",
     "ClientPrecalSourceRequest",
     "ClientPrecalModelRequest",
     "ClientPrecalReferenceRequest",

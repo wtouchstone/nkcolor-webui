@@ -301,6 +301,69 @@ def test_delete_submitted_and_clear_actions_preserve_order(browser):
     assert result["runtime"]["scanFrames"] == []
 
 
+def test_discovery_reapplies_after_clear_and_defers_blocked_save(browser):
+    result = browser.evaluate(
+        """
+        (() => {
+          let applying = true;
+          let saves = 0;
+          const microtasks = [];
+          const runtime = {scanFrames: [], libraryItems: [], activeCaptureId: null, currentProjectPath: '/roll'};
+          const elements = {
+            scanFolder: document.createElement('input'),
+            scannerStatus: document.createElement('span'),
+            scanWorkspaceStatus: document.createElement('span'),
+            renderStatus: document.createElement('span'),
+          };
+          const coordinator = new NkcolorScanWorkspace.ScanWorkspaceCoordinator({
+            runtime: {read: () => runtime, write: patch => Object.assign(runtime, patch)},
+            elements,
+            positioning: {
+              createDiscoveredFrames: (res, version) => res.frames.map(f => ({frame: f.frame, version})),
+              updatePreviewJob: () => {},
+              resolveScanJobFrame: () => null,
+              applyScanCapture: () => {},
+              captureLibraryItem: () => ({}),
+              resolveScannedCapture: () => null,
+              clearScanCapture: () => {},
+            },
+            edits: {serializeFrameEdits: () => ({}), replaceAll: () => {}, keyFor: () => ''},
+            requests: {deleteCapture: async () => ({})},
+            services: {
+              now: () => 42,
+              publishProject: () => {},
+              setMediaLoaded: () => {},
+              clearFramingStrip: () => {},
+              loadFramingStrip: () => {},
+              renderFrames: () => {},
+              renderActivity: () => {},
+              scheduleState: () => { if (applying) return false; saves++; return true; },
+              clearEditor: () => {},
+              selectReplacement: () => {},
+              scheduleMicrotask: cb => microtasks.push(cb),
+            },
+          });
+          const disc = {id: 'strip-1', thumbnail: true, frames: [{frame: 1}, {frame: 2}]};
+          const first = coordinator.applyDiscovery(disc);
+          applying = false;
+          while (microtasks.length) microtasks.shift()();
+          const dup = coordinator.applyDiscovery(disc);
+          runtime.scanFrames = [];
+          const reapplied = coordinator.applyDiscovery(disc);
+          return {first, dup, reapplied, saves, count: runtime.scanFrames.length};
+        })()
+        """
+    )
+
+    assert result == {
+        "first": True,
+        "dup": False,
+        "reapplied": True,
+        "saves": 2,
+        "count": 2,
+    }
+
+
 def test_module_has_no_scanner_positioning_or_thumbnail_math():
     source = MODULE.read_text()
 

@@ -283,13 +283,14 @@ def test_the_amsterdam_daylight_curves_add_less_blue_to_the_shadows(tmp_path):
         service.begin("collect", len(paths)),
         *RollAnalysisService.collect(paths, open_editor=open_editor),
     )
-    # The collection still records its detection; it no longer sets the
-    # lights (2026-11-27), so the test marks the detected frames by hand.
+    # Collection no longer runs automatic light detection; every frame defaults
+    # to daylight, and this test marks the known tungsten frames by hand.
     saved = json.loads((tmp_path / "cache/roll-analysis.json").read_text())
-    tungsten = sorted(Path(f["path"]).stem[-5:-1] for f in saved["frames"] if f["detected"] == "tungsten")
-    assert tungsten == ["1008", "1009", "1010", "1011", "1012", "1015", "1017", "1020", "1021"]
+    assert {f["detected"] for f in saved["frames"]} == {"daylight"}
+    tungsten_ids = {"1008", "1009", "1010", "1011", "1012", "1015", "1017", "1020", "1021"}
     for frame in saved["frames"]:
-        service.set_light(Path(frame["path"]), frame["detected"])
+        light = "tungsten" if Path(frame["path"]).stem[-5:-1] in tungsten_ids else "daylight"
+        service.set_light(Path(frame["path"]), light)
     # Pixel samples only, about 16 MB
     assert (tmp_path / "cache/roll-analysis.npz").stat().st_size < 18e6
 

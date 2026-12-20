@@ -89,6 +89,13 @@ def main() -> int:
         NKCOLOR_NATIVE / "target" / "release" / built_name,
         native_destination / installed_name,
     )
+    if platform.system() == "Darwin":
+        # A fresh cargo build is linker-signed only, which macOS kills on
+        # load (Code Signature Invalid, 2026-12-16). Re-sign ad hoc.
+        run([
+            "codesign", "--force", "-s", "-",
+            str(native_destination / installed_name),
+        ])
     run([python, "-m", "pip", "install", "--upgrade", NKCOLOR, WEBUI])
 
     run(["cargo", "build", "--release", "--features", "cli", "--bin", "nkscan"], cwd=NKSCAN)

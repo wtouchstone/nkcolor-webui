@@ -1,34 +1,57 @@
 (function (root) {
   'use strict';
 
-  // The roll film base status and the roll's film settings. The film base is
-  // measured by a roll analysis run, or when the user chooses an ECN-2 film
-  // type (2026-11-05), never on open. The film settings and each frame's
-  // light give the frame's film process correction on the server.
+  // Roll film base measurement and outcome-based pre-calibration settings.
   const noAction = () => {};
   const STATES = ['idle', 'queued', 'measuring', 'ready', 'failed'];
-  const FILM_TYPES = ['c41', 'ecn2'];
-  const LIGHTS = ['daylight', 'tungsten'];
+  const SLOPE_MODES = ['nikon_c41', 'ecn2', 'measured'];
+  const LIGHT_BALANCES = ['off', 'daylight', 'tungsten'];
   const FRAME_LIGHTS = ['daylight', 'tungsten', 'flash', 'overcast'];
-  const DEFAULT_FILM = Object.freeze({type: 'c41', ecn2_development: false, balance: 'daylight'});
+  const DEFAULT_FILM = Object.freeze({
+    align_base: false,
+    anchor_black: false,
+    slopes: 'nikon_c41',
+    light_balance: 'off',
+  });
 
   function normalizedFilm(value) {
     const film = value && typeof value === 'object' && !Array.isArray(value) ? value : DEFAULT_FILM;
-    const type = FILM_TYPES.includes(film.type) ? film.type : DEFAULT_FILM.type;
-    const balance = LIGHTS.includes(film.balance) ? film.balance : DEFAULT_FILM.balance;
+    if (
+      film.align_base !== undefined
+      || film.anchor_black !== undefined
+      || film.slopes !== undefined
+      || film.light_balance !== undefined
+    ) {
+      const slopes = SLOPE_MODES.includes(film.slopes) ? film.slopes : DEFAULT_FILM.slopes;
+      const light_balance = LIGHT_BALANCES.includes(film.light_balance)
+        ? film.light_balance : DEFAULT_FILM.light_balance;
+      return {
+        align_base: Boolean(film.align_base),
+        anchor_black: Boolean(film.anchor_black),
+        slopes,
+        light_balance,
+      };
+    }
+    const type = film.type === 'ecn2' ? 'ecn2' : 'c41';
+    const ecn2Dev = type === 'c41' && Boolean(film.ecn2_development);
+    const balance = film.balance === 'tungsten' ? 'tungsten' : 'daylight';
     return {
-      type,
-      ecn2_development: type === 'c41' && Boolean(film.ecn2_development),
-      balance,
+      align_base: type === 'ecn2' || ecn2Dev,
+      anchor_black: false,
+      slopes: type === 'ecn2' ? 'ecn2' : 'nikon_c41',
+      light_balance: (type === 'ecn2' || ecn2Dev || balance !== 'daylight') ? balance : 'off',
     };
   }
 
   /** True when this frame's renders carry the film process correction. */
   function filmCorrects(film, frameLight) {
     const value = normalizedFilm(film);
-    if (value.type === 'ecn2' || value.ecn2_development) return true;
-    // Any light but the film's own shifts the frame; an excluded frame gets none
-    return FRAME_LIGHTS.includes(frameLight) && frameLight !== value.balance;
+    if (value.align_base || value.anchor_black || value.slopes === 'ecn2') return true;
+    return (
+      value.light_balance !== 'off'
+      && FRAME_LIGHTS.includes(frameLight)
+      && frameLight !== value.light_balance
+    );
   }
 
   function requireElement(value, name) {
@@ -51,7 +74,9 @@
     }
     const state = String(value.state || 'idle');
     if (!STATES.includes(state)) throw new RangeError('Roll measurement state is invalid.');
-    const frames = Array.isArray(value.base_frames) ? value.base_frames.map(v => Math.max(0, Number(v) || 0)) : [0, 0, 0];
+    const frames = Array.isArray(value.base_frames)
+      ? value.base_frames.map(v => Math.max(0, Number(v) || 0))
+      : [0, 0, 0];
     return {
       available: Boolean(value.available),
       measured: Boolean(value.measured),
@@ -70,14 +95,22 @@
       const elements = options.elements || {};
       const services = options.services || {};
       this.statusElement = requireElement(elements.status, 'status');
-      // The film controls are optional, so a status-only view still works
-      this.filmType = elements.filmType ? requireElement(elements.filmType, 'film type') : null;
-      this.ecn2Development = elements.ecn2Development ? requireElement(elements.ecn2Development, 'ECN-2 development') : null;
-      this.ecn2DevelopmentHost = elements.ecn2DevelopmentHost || null;
-      this.filmBalance = elements.filmBalance ? requireElement(elements.filmBalance, 'film balance') : null;
+      this.alignBase = elements.alignBase ? requireElement(elements.alignBase, 'align base') : null;
+      this.anchorBlack = elements.anchorBlack ? requireElement(elements.anchorBlack, 'anchor black') : null;
+      this.slopes = elements.slopes ? requireElement(elements.slopes, 'channel slopes') : null;
+      this.lightBalance = elements.lightBalance ? requireElement(elements.lightBalance, 'light balance') : null;
+      this.remeasureButton = elements.remeasureButton ? requireElement(elements.remeasureButton, 'remeasure button') : null;
+      this.clearButton = elements.clearButton ? requireElement(elements.clearButton, 'clear button') : null;
+      this.neutralizeSection = elements.neutralizeSection || null;
+      this.helpButton = elements.helpButton || null;
+      this.helpDialog = elements.helpDialog || null;
+      this.helpCloseButton = elements.helpCloseButton || null;
+      const hasFilmControls = Boolean(this.alignBase || this.anchorBlack || this.slopes || this.lightBalance);
       this.services = Object.freeze({
         requestStatus: requireFunction(services.requestStatus, 'requestStatus'),
-        requestFilm: this.filmType ? requireFunction(services.requestFilm, 'requestFilm') : noAction,
+        requestFilm: hasFilmControls ? requireFunction(services.requestFilm, 'requestFilm') : noAction,
+        requestRemeasure: this.remeasureButton ? requireFunction(services.requestRemeasure, 'requestRemeasure') : noAction,
+        requestClear: this.clearButton ? requireFunction(services.requestClear, 'requestClear') : noAction,
         onChanged: typeof services.onChanged === 'function' ? services.onChanged : noAction,
         onError: typeof services.onError === 'function' ? services.onError : noAction,
         schedule: typeof services.schedule === 'function'
@@ -91,22 +124,48 @@
       this.pollTimer = null;
       this.disposed = false;
       this._filmChange = () => this.setFilm({
-        type: this.filmType?.value,
-        ecn2_development: Boolean(this.ecn2Development?.checked),
-        balance: this.filmBalance?.value,
+        align_base: Boolean(this.alignBase?.checked),
+        anchor_black: Boolean(this.anchorBlack?.checked),
+        slopes: this.slopes?.value || DEFAULT_FILM.slopes,
+        light_balance: this.lightBalance?.value || DEFAULT_FILM.light_balance,
       });
       for (const element of this._filmElements()) {
         element?.addEventListener('change', this._filmChange);
       }
+      this._onRemeasure = () => this.remeasureBase();
+      this._onClear = () => this.clearBase();
+      this.remeasureButton?.addEventListener('click', this._onRemeasure);
+      this.clearButton?.addEventListener('click', this._onClear);
+      this._onHelpOpen = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.helpDialog && typeof this.helpDialog.showModal === 'function') {
+          if (!this.helpDialog.open) this.helpDialog.showModal();
+        }
+      };
+      this._onHelpClose = () => {
+        if (this.helpDialog && this.helpDialog.open) this.helpDialog.close();
+      };
+      this._onHelpBackdrop = event => {
+        if (event.target === this.helpDialog && this.helpDialog.open) this.helpDialog.close();
+      };
+      if (this.helpButton && root.NkcolorGlyphs) {
+        root.NkcolorGlyphs.render(this.helpButton, 'help');
+      }
+      if (this.helpCloseButton && root.NkcolorGlyphs) {
+        root.NkcolorGlyphs.render(this.helpCloseButton, 'close');
+      }
+      this.helpButton?.addEventListener('click', this._onHelpOpen);
+      this.helpCloseButton?.addEventListener('click', this._onHelpClose);
+      this.helpDialog?.addEventListener('click', this._onHelpBackdrop);
       this._draw();
     }
 
     _filmElements() {
-      return [this.filmType, this.ecn2Development, this.filmBalance];
+      return [this.alignBase, this.anchorBlack, this.slopes, this.lightBalance];
     }
 
-
-    /** The roll's film settings. */
+    /** The roll's pre-calibration settings. */
     film() {
       return {...this.value.film};
     }
@@ -116,7 +175,7 @@
       return filmCorrects(this.value.film, frameLight);
     }
 
-    /** Save new film settings on the server. */
+    /** Save new roll settings on the server. */
     async setFilm(value) {
       const film = normalizedFilm(value);
       if (JSON.stringify(film) === JSON.stringify(this.value.film)) {
@@ -137,6 +196,36 @@
       }
     }
 
+    async remeasureBase() {
+      if (!this.value.available || this._busy()) return false;
+      const requestVersion = ++this.requestVersion;
+      this._stopPolling();
+      try {
+        return this._apply(await this.services.requestRemeasure(), requestVersion);
+      } catch (error) {
+        if (!this.disposed && requestVersion === this.requestVersion) {
+          this.services.onError(error);
+          await this.refresh();
+        }
+        return false;
+      }
+    }
+
+    async clearBase() {
+      if (!this.value.available || !this.value.measured || this._busy()) return false;
+      const requestVersion = ++this.requestVersion;
+      this._stopPolling();
+      try {
+        return this._apply(await this.services.requestClear(), requestVersion);
+      } catch (error) {
+        if (!this.disposed && requestVersion === this.requestVersion) {
+          this.services.onError(error);
+          await this.refresh();
+        }
+        return false;
+      }
+    }
+
     _busy() {
       return this.value.state === 'queued' || this.value.state === 'measuring';
     }
@@ -144,10 +233,20 @@
     _draw() {
       this.statusElement.textContent = this.value.message;
       const film = this.value.film;
-      if (this.filmType) this.filmType.value = film.type;
-      if (this.ecn2Development) this.ecn2Development.checked = film.ecn2_development;
-      if (this.ecn2DevelopmentHost) this.ecn2DevelopmentHost.classList.toggle('hidden', film.type !== 'c41');
-      if (this.filmBalance) this.filmBalance.value = film.balance;
+      if (this.alignBase) this.alignBase.checked = film.align_base;
+      if (this.anchorBlack) this.anchorBlack.checked = film.anchor_black;
+      if (this.slopes) this.slopes.value = film.slopes;
+      if (this.lightBalance) this.lightBalance.value = film.light_balance;
+      if (this.neutralizeSection) {
+        this.neutralizeSection.classList.toggle('hidden', film.slopes !== 'measured');
+      }
+      const busy = this._busy();
+      if (this.remeasureButton) {
+        this.remeasureButton.disabled = !this.value.available || this.value.image_count < 1 || busy;
+      }
+      if (this.clearButton) {
+        this.clearButton.disabled = !this.value.available || !this.value.measured || busy;
+      }
       for (const element of this._filmElements()) {
         if (element) element.disabled = !this.value.available;
       }
@@ -193,7 +292,6 @@
       } catch (error) {
         if (!this.disposed && requestVersion === this.requestVersion) {
           this.services.onError(error);
-          // A failed request must not freeze a running measurement's status
           if (this._busy()) this._schedulePoll(requestVersion);
         }
         return false;
@@ -220,6 +318,11 @@
       for (const element of this._filmElements()) {
         element?.removeEventListener('change', this._filmChange);
       }
+      this.remeasureButton?.removeEventListener('click', this._onRemeasure);
+      this.clearButton?.removeEventListener('click', this._onClear);
+      this.helpButton?.removeEventListener('click', this._onHelpOpen);
+      this.helpCloseButton?.removeEventListener('click', this._onHelpClose);
+      this.helpDialog?.removeEventListener('click', this._onHelpBackdrop);
     }
   }
 

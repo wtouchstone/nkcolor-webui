@@ -19,11 +19,21 @@ def post(request: HttpRequest, state) -> RouteResponse:
         return None
 
     request_model = ExportRequest.from_mapping(request.json)
+    payload = request_model.to_mapping()
+    snapshot = (
+        state.snapshot_export_context(payload)
+        if hasattr(state, "snapshot_export_context")
+        else None
+    )
     try:
         response = state.work_queue.run(
             "Export full-resolution images",
             WorkPriority.INTERACTIVE,
-            lambda context: state.export_images(request_model.to_mapping(), context),
+            lambda context: (
+                state.export_images(payload, context, snapshot=snapshot)
+                if snapshot is not None
+                else state.export_images(payload, context)
+            ),
             category="export",
             group="background",
         )

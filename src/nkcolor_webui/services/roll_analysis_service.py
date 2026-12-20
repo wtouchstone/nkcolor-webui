@@ -31,7 +31,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from nkcolor import density_curves, roll_grey, roll_light
+from nkcolor import density_curves, roll_grey
 from nkcolor.nikon import grey_line, process_correction, roll_negative
 from nkcolor.nikon.edit import EditSettings
 from nkcolor.nikon.frame_context import NikonFrameContext
@@ -87,9 +87,11 @@ def frame_signature(path: Path) -> Dict[str, object]:
     return {"path": str(path), "size": int(stat.st_size), "mtime_ns": int(stat.st_mtime_ns)}
 
 
-def picture_sample(image: np.ndarray) -> np.ndarray:
+def picture_sample(image: np.ndarray, analysis_rect=None) -> np.ndarray:
     """The fixed sample of a display-size image's picture pixels, one row each."""
-    rows = roll_negative.picture(np.asarray(image)[..., :3]).reshape(-1, 3)
+    rows = roll_negative.picture(
+        np.asarray(image)[..., :3], analysis_rect=analysis_rect
+    ).reshape(-1, 3)
     return rows[::STRIDE]
 
 
@@ -464,30 +466,27 @@ class RollAnalysisService:
 
     @staticmethod
     def collect(paths: Iterable[Path], *, open_editor) -> Tuple[List[dict], List[np.ndarray]]:
-        """Read every frame once: pixel sample, reference, light."""
-        frames, samples, densities = [], [], []
+        """Read every frame once: pixel sample (inside Nikon's analysis rect) and reference."""
+        frames, samples = [], []
         for path in [Path(path) for path in paths]:
             editor = open_editor(path)
+            context = NikonFrameContext.from_capture(editor.bundle)
             display = editor.sources["display"]
-            rows = picture_sample(display).astype(np.uint16)
-            reference = np.asarray(
-                NikonFrameContext.from_capture(editor.bundle).scan_density_reference(),
-                dtype=np.float64,
-            )
-            _keep, density = roll_grey.readable_densities(rows, reference)
-            densities.append(density)
+            rows = picture_sample(
+                display, analysis_rect=context.default_analysis_rectangle()
+            ).astype(np.uint16)
+            reference = np.asarray(context.scan_density_reference(), dtype=np.float64)
             samples.append(rows)
-            frames.append({**frame_signature(path), "reference": reference.tolist()})
+            frames.append({
+                **frame_signature(path),
+                "reference": reference.tolist(),
+                "red_shift": 0.0,
+                "blue_shift": 0.0,
+                "warmth": 0.0,
+                "detected": DEFAULT_LIGHT,
+            })
         if not frames:
             raise ValueError("the roll has no Nikon negatives to analyze")
-        light = roll_light.detect(densities)
-        for index, frame in enumerate(frames):
-            frame.update({
-                "red_shift": light.red_shift[index],
-                "blue_shift": light.blue_shift[index],
-                "warmth": light.warmth[index],
-                "detected": "tungsten" if light.tungsten[index] else "daylight",
-            })
         return frames, samples
 
     @staticmethod

@@ -102,12 +102,6 @@
         const targetState = options.targetState || {};
         this._targetState = Object.freeze({
           saveCurrent: requiredFunction(targetState.saveCurrent, 'targetState.saveCurrent'),
-          readEdit: requiredFunction(targetState.readEdit, 'targetState.readEdit'),
-          completeEdit: requiredFunction(targetState.completeEdit, 'targetState.completeEdit'),
-          readPrecalibration: requiredFunction(
-            targetState.readPrecalibration,
-            'targetState.readPrecalibration',
-          ),
         });
         this._prepareTargets = null;
       } else {
@@ -116,6 +110,11 @@
           'a target preparation function',
         );
       }
+      // Export sends image ids only. The server holds each image's edit and
+      // the roll's pre-calibration, so this must finish saving them first.
+      this._flushState = options.flushState === undefined
+        ? null
+        : requiredFunction(options.flushState, 'a state flush function');
       this._RangeControl = requiredFunction(
         options.components?.RangeControl,
         'components.RangeControl',
@@ -364,23 +363,10 @@
     prepareTargets(items) {
       if (!Array.isArray(items)) throw new TypeError('export targets must be an array');
       if (!this._targetState) return this._prepareTargets(items);
+      // Put the open frame's live edits into the saved edits, so the flush
+      // before the request sends them.
       this._targetState.saveCurrent();
-      const precalibration = this._targetState.readPrecalibration() || {};
-      return items.map(item => {
-        const saved = clone(this._targetState.readEdit(item));
-        const edit = clone(this._targetState.completeEdit(saved));
-        edit.curves = clone(precalibration.curves);
-        if (precalibration.density_curves) edit.density_curves = clone(precalibration.density_curves);
-        else delete edit.density_curves;
-        edit.matrix = clone(precalibration.matrix);
-        edit.shadow_rolloff = precalibration.shadow_rolloff === true;
-        edit.density_bounds = clone(
-          precalibration.densityBounds === undefined
-            ? precalibration.density_bounds
-            : precalibration.densityBounds,
-        );
-        return {id: item.id, edit};
-      });
+      return items.map(item => ({id: item.id}));
     }
 
     async export() {
@@ -397,6 +383,11 @@
       this._elements.exportStatus.textContent = `Exporting ${items.length} image${items.length === 1 ? '' : 's'} at full resolution…`;
       this._elements.exportResults.replaceChildren();
       try {
+        if (this._flushState && !(await this._flushState())) {
+          this._elements.exportStatus.textContent =
+            'Could not save your edits to the server. Nothing was exported.';
+          return;
+        }
         const payload = this._serializeRequest({
           folder: this._elements.exportFolder.value.trim(),
           format: this._elements.exportFormat.value,

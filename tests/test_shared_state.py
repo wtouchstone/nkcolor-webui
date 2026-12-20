@@ -399,6 +399,30 @@ def test_opening_a_project_replaces_and_persists_the_scan_folder(tmp_path):
     state.close()
 
 
+def test_project_open_route_sets_and_persists_scan_folder(tmp_path):
+    from nkcolor_webui.routes import project as project_routes
+    from nkcolor_webui.routes.primitives import HttpRequest
+
+    data = tmp_path / "app-data"
+    old_roll = tmp_path / "old-roll"
+    new_roll = tmp_path / "new-roll"
+    old_roll.mkdir()
+    new_roll.mkdir()
+    state = app.State(None, "missing-nkscan", data, open_library_project=False)
+    try:
+        state.set_scan_folder(str(old_roll))
+        response = project_routes.post(
+            HttpRequest("POST", "/api/project/open", {}, {"path": str(new_roll)}),
+            state,
+        )
+        assert response is not None
+        assert response.status == 200
+        assert state.shared_ui_state()["state"]["scanner"]["scanFolder"] == str(new_roll.resolve())
+        assert saved_settings(data)["state"]["scanner"]["scanFolder"] == str(new_roll.resolve())
+    finally:
+        state.close()
+
+
 def test_restart_reopens_the_saved_scan_folder(tmp_path):
     data = tmp_path / "app-data"
     roll = tmp_path / "saved roll"
@@ -414,6 +438,28 @@ def test_restart_reopens_the_saved_scan_folder(tmp_path):
         assert restarted.project is not None
         assert restarted.project.root == roll.resolve()
         assert restarted.shared_ui_state()["project_path"] == str(roll.resolve())
+    finally:
+        restarted.close()
+
+
+def test_restart_reopens_last_open_folder_even_when_scan_folder_differs(tmp_path):
+    data = tmp_path / "app-data"
+    scan_roll = tmp_path / "scan roll"
+    edit_roll = tmp_path / "edit roll"
+    data.mkdir()
+    scan_roll.mkdir()
+    edit_roll.mkdir()
+    first = app.State(None, "missing-nkscan", data, open_library_project=False)
+    first.set_scan_folder(scan_roll)
+    first.open_project(edit_roll, select_first=False)
+    first.close()
+
+    restarted = app.State(None, "missing-nkscan", data, open_library_project=False)
+    try:
+        assert restarted.reopen_saved_project(background=False) is True
+        assert restarted.project is not None
+        assert restarted.project.root == edit_roll.resolve()
+        assert restarted.shared_state_service.scanner_folder() == str(scan_roll.resolve())
     finally:
         restarted.close()
 

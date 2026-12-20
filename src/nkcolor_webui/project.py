@@ -123,8 +123,9 @@ def scanned_command(bundle) -> Optional[list]:
     if "evidence/command.json" not in bundle.manifest.get("sha256", {}):
         return None
     try:
-        command = json.loads(bundle.path("evidence/command.json").read_text())
-    except (OSError, ValueError, KeyError):
+        raw = bundle.read_bytes("evidence/command.json")
+        command = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, KeyError, UnicodeDecodeError):
         return None
     return command if isinstance(command, list) else None
 
@@ -268,9 +269,10 @@ class Project:
                 scan = manifest["scan"]
                 scan_hash = str(manifest["sha256"][scan["file"]])
                 infrared_available = scan.get("infrared_channel") == 3
-                super_fine = scanned_super_fine(bundle)
+                command = scanned_command(bundle)
+                super_fine = command is not None and "--superfine" in command
                 _nikon_available, warning = nikon_evidence(manifest)
-                slide = capture_slide(manifest, scanned_command(bundle))
+                slide = capture_slide(manifest, command)
                 if slide is not None:
                     # A slide renders with Nikon's slide tables; the negative
                     # meter warning does not apply to it

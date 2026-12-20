@@ -44,7 +44,7 @@
     chartNeedsGreys: 'Mark at least 2 grey patches.',
     // Picked greys (user direction, 2026-11-23); wording waits for approval
     greys: 'Picked greys',
-    greysNeedPicks: 'Pick a grey with the grey dropper first.',
+    greysNeedPicks: 'Pick a grey first.',
     dropper: 'Grey dropper',
     clearGreys: 'Clear picked greys',
   });

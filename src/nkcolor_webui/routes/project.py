@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import time
-from typing import Optional, Union
+from typing import Mapping, Optional, Union
 
 from nkcolor_webui.models import (
     CaptureIdRequest,
@@ -93,6 +93,26 @@ def get(request: HttpRequest, state) -> RouteResponse:
             body,
             "image/tiff",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    if request.path == "/api/library/dust-mask.jpg":
+        query = LibraryThumbnailQuery.from_mapping(request.query)
+        capture_id = query.id
+        if not state.capture_known(capture_id):
+            raise ValueError("unknown scan")
+        started = time.perf_counter()
+        body = state.work_queue.run(
+            f"Dust mask {state.capture_label(capture_id)}",
+            WorkPriority.THUMBNAIL,
+            lambda _context: state.capture_dust_mask(capture_id),
+            category="thumbnail",
+            key=f"dust-mask:{capture_id}:{query.version}",
+            group="background",
+        )
+        return HttpResponse.bytes(
+            body,
+            "image/png",
+            headers={"Cache-Control": "no-store"},
         )
 
     return None
@@ -243,5 +263,51 @@ def post(request: HttpRequest, state) -> RouteResponse:
             state.delete_capture(capture_id)
         ).to_mapping()
         return HttpResponse.json_response(response)
+
+    if request.path == "/api/library/dust-tiles/plan":
+        body = dict(request.json) if request.json is not None else {}
+        capture_id = str(body.get("id", "")).strip()
+        if not capture_id or not state.capture_known(capture_id):
+            raise ValueError("unknown scan")
+        geometry = dict(body["geometry"]) if isinstance(body.get("geometry"), Mapping) else None
+        target_size = int(body.get("target_size", 1000) or 1000)
+        plan = state.capture_dust_tile_plan(capture_id, geometry=geometry, target_size=target_size)
+        return HttpResponse.json_response(plan)
+
+    if request.path == "/api/library/dust-tiles/tile":
+        body = dict(request.json) if request.json is not None else {}
+        capture_id = str(body.get("id", "")).strip()
+        if not capture_id or not state.capture_known(capture_id):
+            raise ValueError("unknown scan")
+        tile_index = int(body.get("index", 0))
+        geometry = dict(body["geometry"]) if isinstance(body.get("geometry"), Mapping) else None
+        edit = dict(body["edit"]) if isinstance(body.get("edit"), Mapping) else None
+        target_size = int(body.get("target_size", 1000) or 1000)
+        packet = state.capture_dust_tile(
+            capture_id,
+            tile_index,
+            geometry=geometry,
+            edit=edit,
+            target_size=target_size,
+        )
+        return HttpResponse.bytes(
+            packet,
+            "application/octet-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Nkcolor-Dust-Tile": "1",
+            },
+        )
+
+    if request.path == "/api/library/dust-feedback":
+        body = dict(request.json) if request.json is not None else {}
+        capture_id = str(body.get("id", "")).strip()
+        events = body.get("events")
+        if not capture_id or not state.capture_known(capture_id):
+            raise ValueError("unknown scan")
+        if not isinstance(events, list):
+            raise ValueError("events must be a list")
+        recorded = state.record_dust_feedback(capture_id, events)
+        return HttpResponse.json_response({"ok": True, "recorded": recorded})
 
     return None

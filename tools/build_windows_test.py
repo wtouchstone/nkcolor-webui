@@ -40,8 +40,9 @@ PYTHON_ZIP = f"python-{PYTHON_VERSION}-embed-amd64.zip"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/{PYTHON_ZIP}"
 
 
-def run(command, cwd=None, env=None) -> None:
-    print("+ " + " ".join(str(item) for item in command), flush=True)
+def run(command, cwd=None, env=None, quiet: bool = False) -> None:
+    if not quiet:
+        print("+ " + " ".join(str(item) for item in command), flush=True)
     subprocess.run([str(item) for item in command], cwd=cwd, env=env, check=True)
 
 
@@ -92,14 +93,29 @@ def copy_package(source: Path, destination: Path) -> None:
 
 def main() -> int:
     trace = "--trace" in sys.argv[1:]
+    quiet = "--quiet" in sys.argv[1:]
+    refresh_wheels = "--refresh-wheels" in sys.argv[1:]
     suffix = "trace" if trace else "test"
     if sys.version_info < (3, 8):
         raise SystemExit("Run this builder with Python 3.8 or newer.")
-    cargo_xwin = shutil.which("cargo-xwin")
-    if not cargo_xwin:
-        raise SystemExit(
-            "cargo-xwin is required. Install it with: cargo install cargo-xwin"
-        )
+    native_windows = os.name == "nt"
+    cargo_jobs = os.environ.get("NKCOLOR_CARGO_JOBS") or str(os.cpu_count() or 8)
+    quiet_flag = ["--quiet"] if quiet else []
+    if native_windows:
+        if not shutil.which("cargo"):
+            raise SystemExit("cargo is required to build the Windows package.")
+        if sys.version_info[:2] != (3, 13):
+            raise SystemExit(
+                "Run this builder on Windows with Python 3.13 so nkscan links against Python 3.13."
+            )
+        cargo_cmd = ["cargo", "build", "--release", "--target", TARGET, "-j", cargo_jobs, *quiet_flag]
+    else:
+        cargo_xwin = shutil.which("cargo-xwin")
+        if not cargo_xwin:
+            raise SystemExit(
+                "cargo-xwin is required. Install it with: cargo install cargo-xwin"
+            )
+        cargo_cmd = ["cargo", "xwin", "build", "--release", "--target", TARGET, "-j", cargo_jobs, *quiet_flag]
 
     BUILD.mkdir(parents=True, exist_ok=True)
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
@@ -112,27 +128,52 @@ def main() -> int:
     site.mkdir(parents=True)
     binary.mkdir(parents=True)
     environment = os.environ.copy()
-    environment.update({"PYO3_CROSS": "1", "PYO3_CROSS_PYTHON_VERSION": "3.13"})
+    if native_windows:
+        environment["PYO3_PYTHON"] = sys.executable
+    else:
+        environment.update({"PYO3_CROSS": "1", "PYO3_CROSS_PYTHON_VERSION": "3.13"})
     run(
-        ["cargo", "xwin", "build", "--release", "--target", TARGET],
+        cargo_cmd,
         cwd=NKCOLOR_NATIVE,
         env=environment,
+        quiet=quiet,
     )
     run(
-        ["cargo", "xwin", "build", "--release", "--target", TARGET, "--features", "cli", "--bin", "nkscan"],
+        [*cargo_cmd, "--features", "cli", "--bin", "nkscan"],
         cwd=NKSCAN,
         env=environment,
+        quiet=quiet,
     )
     run(
-        ["cargo", "xwin", "build", "--release", "--target", TARGET, "--features", "python", "--lib"],
+        [*cargo_cmd, "--features", "python", "--lib"],
         cwd=NKSCAN,
         env=environment,
+        quiet=quiet,
     )
     run(
-        ["cargo", "xwin", "build", "--release", "--target", TARGET],
+        cargo_cmd,
         cwd=WEBUI / "packaging" / "windows-launcher",
         env=environment,
+        quiet=quiet,
     )
+
+    wasm_installed = subprocess.run(
+        ["rustup", "target", "list", "--installed"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if "wasm32-unknown-unknown" in wasm_installed.stdout:
+        run(
+            ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown", "-j", cargo_jobs, *quiet_flag],
+            cwd=WEBUI / "browser-native",
+            env=environment,
+            quiet=quiet,
+        )
+        shutil.copy2(
+            WEBUI / "browser-native" / "target" / "wasm32-unknown-unknown" / "release" / "nkcolor_browser_native.wasm",
+            WEBUI / "src" / "nkcolor_webui" / "static" / "nkcolor-native.wasm",
+        )
 
     python_archive = DOWNLOADS / PYTHON_ZIP
     download(PYTHON_URL, python_archive)
@@ -141,32 +182,51 @@ def main() -> int:
     path_file = runtime / "python313._pth"
     path_file.write_text("python313.zip\n.\nLib/site-packages\nimport site\n", encoding="utf-8")
 
-    for wheel in WHEELS.glob("*.whl"):
-        wheel.unlink()
-    run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "download",
-            "--dest",
-            WHEELS,
-            "--only-binary=:all:",
-            "--no-deps",
-            "--platform",
-            "win_amd64",
-            "--implementation",
-            "cp",
-            "--python-version",
-            "3.13",
-            "--abi",
-            "cp313",
-            "numpy==2.2.6",
-            "opencv-python-headless==4.12.0.88",
-            "tifffile==2026.8.23",
-            "imagecodecs==2026.8.16",
-        ]
+    expected_wheels = (
+        "numpy==2.2.6",
+        "opencv-python-headless==4.12.0.88",
+        "tifffile==2026.8.23",
+        "imagecodecs==2026.8.16",
     )
+    cached_wheels = sorted(WHEELS.glob("*.whl"))
+    expected_prefixes = tuple(
+        item.split("==", 1)[0].replace("-", "_") + "-" + item.split("==", 1)[1]
+        for item in expected_wheels
+    )
+    have_cached_wheels = (
+        not refresh_wheels
+        and len(cached_wheels) == len(expected_wheels)
+        and all(
+            any(wheel.name.startswith(prefix) for wheel in cached_wheels)
+            for prefix in expected_prefixes
+        )
+    )
+    if not have_cached_wheels:
+        for wheel in cached_wheels:
+            wheel.unlink()
+        run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "download",
+                *(["--quiet"] if quiet else []),
+                "--dest",
+                WHEELS,
+                "--only-binary=:all:",
+                "--no-deps",
+                "--platform",
+                "win_amd64",
+                "--implementation",
+                "cp",
+                "--python-version",
+                "3.13",
+                "--abi",
+                "cp313",
+                *expected_wheels,
+            ],
+            quiet=quiet,
+        )
     for wheel in sorted(WHEELS.glob("*.whl")):
         extract_wheel(wheel, site)
     removed_video = remove_opencv_video_runtime(site)
@@ -240,9 +300,10 @@ def main() -> int:
         }
     )
     run(
-        ["cargo", "xwin", "build", "--release", "--target", TARGET],
+        cargo_cmd,
         cwd=WEBUI / "packaging" / "windows-onefile",
         env=onefile_environment,
+        quiet=quiet,
     )
     onefile = WEBUI / "dist" / f"nkcolor-server-windows-x86_64-{suffix}.exe"
     shutil.copy2(

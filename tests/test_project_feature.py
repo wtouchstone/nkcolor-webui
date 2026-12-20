@@ -204,7 +204,7 @@ def test_project_open_closes_and_emits_provisional_library_before_reply(browser)
     }
     assert result["projectPath"] == "/roll/canonical"
     assert result["library"] == [{"id": "one"}, {"id": "two"}]
-    assert result["scanFolder"] == "/roll"
+    assert result["scanFolder"] == "/roll/canonical"
     assert result["projectName"] == "/roll/canonical"
     assert result["empty"] == "Preparing scans…"
     assert result["processing"] is True

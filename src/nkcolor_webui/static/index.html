@@ -59,7 +59,7 @@
           <canvas id="histogramCombined" width="360" height="180" aria-label="Crop histogram"></canvas>
           <span id="shadowClipping" class="clipping-indicator clipping-shadow" role="img" tabindex="0" aria-label="No shadow clipping" data-glyph="shadowClipping"></span>
           <span id="highlightClipping" class="clipping-indicator clipping-highlight" role="img" tabindex="0" aria-label="No highlight clipping" data-glyph="highlightClipping"></span>
-          <button id="histogramScale" class="histogram-scale" type="button" aria-pressed="true" title="Height: log of the pixel count. Click for the pixel count.">Log</button>
+          <button id="histogramScale" class="histogram-scale" type="button" aria-pressed="true" title="Log scale">Log</button>
         </div>
         <div id="histogramReadout" class="histogram-readout"></div>
       </section>
@@ -68,23 +68,37 @@
         <h2>Pre-calibration</h2>
         <label>Pre-calibration preset<select id="preset"><option value="custom">Custom</option></select></label>
         <details id="rollNegativeSection" open>
-          <summary>Roll film base and neutralization</summary>
-          <label>Film type<select id="rollFilmType"><option value="c41">Color negative (C-41)</option><option value="ecn2">ECN-2 film</option></select></label>
-          <label id="rollEcn2DevelopmentHost" class="toggle"><input id="rollEcn2Development" type="checkbox"><span>Developed in ECN-2</span></label>
-          <label>Film balanced for<select id="rollFilmBalance"><option value="daylight">Daylight</option><option value="tungsten">Tungsten</option></select></label>
+          <summary><span class="section-title"><span>Roll film base and slopes</span><span class="summary-actions"><button id="rollSettingsHelp" type="button" class="icon-button" aria-label="Explain pre-calibration roll settings" title="Explain what each setting does" data-glyph="help"></button></span></span></summary>
           <p id="rollNegativeStatus" class="field-help">Open a roll to measure its film base.</p>
-          <fieldset id="neutralizeInputs" class="neutralize-inputs"><legend>Neutralize from</legend>
-            <label id="neutralizeDaylightHost" class="toggle"><input id="neutralizeDaylight" type="checkbox" checked><span id="neutralizeDaylightLabel">Daylight frames</span></label>
-            <label id="neutralizeTungstenHost" class="toggle"><input id="neutralizeTungsten" type="checkbox"><span id="neutralizeTungstenLabel">Tungsten frames</span></label>
-            <label id="neutralizeFlashHost" class="toggle"><input id="neutralizeFlash" type="checkbox" checked><span id="neutralizeFlashLabel">Flash frames</span></label>
-            <label id="neutralizeOvercastHost" class="toggle"><input id="neutralizeOvercast" type="checkbox" checked><span id="neutralizeOvercastLabel">Overcast frames</span></label>
-            <label id="neutralizeChartsHost" class="toggle"><input id="neutralizeCharts" type="checkbox" checked><span id="neutralizeChartsLabel">Test chart greys</span></label>
-            <label id="neutralizeGreysHost" class="toggle"><input id="neutralizeGreys" type="checkbox" checked><span id="neutralizeGreysLabel">Picked greys</span></label>
-          </fieldset>
-          <div class="row"><span id="autoNeutralizeHost" class="disabled-help"><button id="autoNeutralize" type="button" disabled>Neutralize</button></span><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>
-          <div class="row"><button id="greyDropper" type="button" aria-pressed="false" title="Click a spot on a frame that should be grey" disabled>Grey dropper</button><button id="clearGreyPicks" type="button" disabled>Clear picked greys</button></div>
-          <p id="rollAnalysisStatus" class="field-help">Open a roll to analyze it.</p>
+          <div class="row"><button id="remeasureRollBase" type="button" disabled>Re-measure base</button><button id="clearRollBase" type="button" disabled>Clear base</button></div>
+          <label class="toggle"><input id="rollAlignBase" type="checkbox"><span>Align film base to Nikon</span></label>
+          <label class="toggle"><input id="rollAnchorBlack" type="checkbox"><span>Anchor Nikon black point to roll base</span></label>
+          <label>Channel slopes<select id="rollSlopes"><option value="nikon_c41">Nikon C-41</option><option value="ecn2">ECN-2</option><option value="measured">Measured (this roll)</option></select></label>
+          <label>Film light balance<select id="rollLightBalance"><option value="off">Off</option><option value="daylight">Daylight (5500K)</option><option value="tungsten">Tungsten (3200K)</option></select></label>
+          <div id="neutralizeSection" class="hidden">
+            <fieldset id="neutralizeInputs" class="neutralize-inputs"><legend>Neutralize from</legend>
+              <label id="neutralizeDaylightHost" class="toggle"><input id="neutralizeDaylight" type="checkbox" checked><span id="neutralizeDaylightLabel">Daylight frames</span></label>
+              <label id="neutralizeTungstenHost" class="toggle"><input id="neutralizeTungsten" type="checkbox"><span id="neutralizeTungstenLabel">Tungsten frames</span></label>
+              <label id="neutralizeFlashHost" class="toggle"><input id="neutralizeFlash" type="checkbox" checked><span id="neutralizeFlashLabel">Flash frames</span></label>
+              <label id="neutralizeOvercastHost" class="toggle"><input id="neutralizeOvercast" type="checkbox" checked><span id="neutralizeOvercastLabel">Overcast frames</span></label>
+              <label id="neutralizeChartsHost" class="toggle"><input id="neutralizeCharts" type="checkbox" checked><span id="neutralizeChartsLabel">Test chart greys</span></label>
+              <label id="neutralizeGreysHost" class="toggle"><input id="neutralizeGreys" type="checkbox" checked><span id="neutralizeGreysLabel">Picked greys</span></label>
+            </fieldset>
+            <div class="row"><span id="autoNeutralizeHost" class="disabled-help"><button id="autoNeutralize" type="button" disabled>Neutralize</button></span><button id="identifyTestCharts" type="button" aria-pressed="false" disabled>Identify test charts</button></div>
+            <div class="row"><button id="greyDropper" type="button" aria-pressed="false" title="Click a spot on a frame that should be grey" disabled>Grey dropper</button><button id="clearGreyPicks" type="button" disabled>Clear picked greys</button></div>
+            <p id="rollAnalysisStatus" class="field-help">Open a roll to analyze it.</p>
+          </div>
         </details>
+        <dialog id="rollSettingsHelpDialog" class="preferences-dialog" aria-labelledby="rollSettingsHelpTitle">
+          <div class="folder-dialog-head"><strong id="rollSettingsHelpTitle">Roll pre-calibration settings</strong><button id="rollSettingsHelpClose" type="button" class="icon-button" aria-label="Close help" data-glyph="close"></button></div>
+          <section>
+            <p><strong>Re-measure base / Clear base:</strong> Measures the unexposed film border across the roll from Nikon's low-exposure meter scan. Measuring the base alone changes no pixels; it sets the shared zero point for the density axis and Neutralize. Click Re-measure base after adding frames or if a saved base looks wrong. Click Clear base to remove the saved measurement.</p>
+            <p><strong>Align film base to Nikon:</strong> Shifts the roll's measured film base onto Nikon's expected C-41 base line before inversion. Turn on for ECN-2 film or C-41 film developed in ECN-2 whose mask is denser or bluer than standard C-41.</p>
+            <p><strong>Anchor Nikon black point to roll base:</strong> Overrides Nikon's per-frame black point with the roll's film base. Leave off for standard Nikon behaviour; turn on only if shadows take a colour cast because the thinnest scene pixel sits above film base.</p>
+            <p><strong>Channel slopes:</strong> Controls how channel contrast above the film base is matched to Nikon's C-41 curves. <em>Nikon C-41</em> applies no stretch. <em>ECN-2</em> applies the fixed Vision3 contrast stretch. <em>Measured (this roll)</em> applies no fixed stretch and opens the Neutralize, Test chart, and Picked grey tools so you can fit curves from this roll.</p>
+            <p><strong>Film light balance:</strong> Sets the light the film emulsion is balanced for. When set to <em>Daylight (5500K)</em> or <em>Tungsten (3200K)</em>, any frame tagged with a different shooting light receives a colour-temperature exposure shift (for example, a Daylight frame on Tungsten film receives a warming shift). Choose <em>Off</em> to apply no light shift while keeping per-frame light tags available for test charts and Neutralize.</p>
+          </section>
+        </dialog>
         <details id="analysisRectangleSection" open>
           <summary>Analysis rectangle</summary>
           <div id="analysisRectangleUnavailable" class="analysis-rectangle-unavailable">Open a scan with complete Nikon capture data.</div>
@@ -163,6 +177,26 @@
           <label id="ls5000ChannelMixControl" class="toggle"><input id="ls5000ChannelMix" type="checkbox"><span>LS-5000 channel mix</span></label>
         </div>
       </details>
+      <details id="dustRemovalSection" class="tool-group">
+        <summary>Dust removal</summary>
+        <label id="editorDustRemovalControl" title="Normal and Fine need a verified infrared channel. Capture infrared with After scan to use them.">Infrared dust removal<select id="editorDustRemoval" title="Normal and Fine need a verified infrared channel."><option value="off">Off</option><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
+        <label id="opticalAutoDetectControl" class="toggle" title="Automatically detect dust across the full image without infrared and heal it. Off by default.">
+          <input id="opticalAutoDetect" type="checkbox"><span>Auto-detect dust (optical)</span>
+        </label>
+        <label id="opticalDustModelControl" title="Choose ML v6 optical dust detector (default) or heuristic detector.">Optical detector<select id="opticalDustModel"><option value="ml" selected>ML v6</option><option value="heuristic">Heuristic</option></select></label>
+        <div id="dustHealTools" class="dust-heal-tools">
+          <div class="dust-heal-actions">
+            <button id="dustBrush" type="button" class="icon-button" aria-pressed="false" aria-label="Paint dust mask" title="Paint dust mask (left drag heals, right drag erases, [ / ] resizes)" data-glyph="brush"></button>
+            <button id="dustMaskEye" type="button" class="icon-button" aria-pressed="false" aria-label="Show dust mask" title="Show detected and painted dust mask over the image" data-glyph="preview"></button>
+            <button id="dustUndo" type="button" class="icon-button" aria-label="Undo last dust stroke" title="Undo last dust stroke" data-glyph="rotateLeft" disabled></button>
+            <button id="dustClear" type="button" class="icon-button" aria-label="Clear painted dust strokes" title="Clear painted dust strokes" data-glyph="removeCircle" disabled></button>
+            <span id="dustStrokeCount" class="dust-stroke-count"></span>
+          </div>
+          <div class="slider-row"><label class="slider-label" for="dustBrushSize">Brush size</label><input id="dustBrushSize" type="range" min="0.001" max="0.025" step="0.001" value="0.004"><span id="dustBrushSizeValue" class="slider-value dust-size-value">0.4%</span></div>
+          <p id="dustBrushHint" class="dust-brush-hint" hidden>Left drag: heal · Right drag: erase · [ / ]: size · Esc: done</p>
+          <button id="dustModeOpen" type="button" class="secondary dust-mode-open-btn" title="Step through full-resolution tiles to paint dust fast and guarantee full coverage">Frame dusting mode</button>
+        </div>
+      </details>
       <details id="lensCorrectionSection" class="tool-group">
         <summary>Lens correction</summary>
         <label id="fringeCorrectionControl" class="toggle" title="This correction measures red and blue against green in this picture. It corrects only the color fringes that it finds. A picture with aligned colors does not change."><input id="fringeCorrection" type="checkbox" title="This correction measures red and blue against green in this picture. It corrects only the color fringes that it finds. A picture with aligned colors does not change."><span>Color fringe correction</span></label>
@@ -172,7 +206,6 @@
         <summary>Color</summary>
         <details id="nikonEnhancementsSection" class="subtool">
           <summary>Nikon enhancements</summary>
-          <label id="editorDustRemovalControl" title="This control is available when the packed TIFF contains a verified infrared channel. Capture infrared with After scan to use edit-time dust removal.">IR Dust Removal<select id="editorDustRemoval" disabled title="This control is available when the packed TIFF contains a verified infrared channel. Capture infrared with After scan to use edit-time dust removal."><option value="off">Off</option><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
           <fieldset id="nikonEnhancementProcessors" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels.">
           <div class="slider-row"><label class="slider-label" for="enhancementRoc" title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels.">Digital ROC</label><input id="enhancementRoc" type="range" min="0" max="10" step="1" value="0" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."><input id="enhancementRocValue" class="slider-value" type="number" min="0" max="10" step="1" value="0" aria-label="Digital ROC value" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."></div>
           <div class="slider-row"><label class="slider-label" for="enhancementGem" title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels.">Digital GEM</label><input id="enhancementGem" type="range" min="0" max="4" step="1" value="0" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."><input id="enhancementGemValue" class="slider-value" type="number" min="0" max="4" step="1" value="0" aria-label="Digital GEM value" disabled title="Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."></div>
@@ -307,6 +340,7 @@
         <div id="dustSettings" class="dust-driver-settings">
           <label>Quality<select id="dustQuality"><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
         </div>
+        <label class="toggle" title="Detect optical dust on newly scanned frames without infrared. Sets Auto-detect dust (optical) on scanned frames in the Edit tab."><input id="scanOpticalDust" type="checkbox"><span>Optical dust removal</span></label>
       </section>
       <section>
         <h2>Meter and focus</h2>
@@ -432,6 +466,41 @@
   <script src="/static/features/edit-pixels.js"></script>
   <script src="/static/features/edit-viewport.js"></script>
   <script src="/static/features/edit-geometry.js"></script>
+  <div id="dustModeOverlay" class="dust-mode-overlay" hidden>
+    <div class="dust-mode-hud">
+      <div class="dust-mode-nav">
+        <button id="dustModePrev" type="button" class="secondary" title="Previous tile (A or Left arrow)">Prev <kbd class="dust-kbd">A</kbd></button>
+        <span id="dustModeCounter" class="dust-mode-counter">Tile 1 / 1</span>
+        <button id="dustModeNext" type="button" class="primary" title="Next tile (D, Right arrow, or Space)">Next <kbd class="dust-kbd">D</kbd></button>
+      </div>
+      <div id="dustModeGrid" class="dust-mode-grid" aria-label="Tile coverage map"></div>
+      <div class="dust-mode-controls">
+        <label class="dust-mode-check" title="Auto-detect bigger dust and hairs on each tile (pre-runs next tile ahead of time)"><input id="dustModeAutoDetect" type="checkbox" checked><span>Auto-detect</span></label>
+        <select id="dustModeModel" class="dust-mode-select" aria-label="Optical detector model" title="Optical dust auto-detect model"><option value="ml" selected>ML v6</option><option value="heuristic">Heuristic</option></select>
+        <div class="dust-mode-polarity" role="group" aria-label="Dust brush type">
+          <button id="dustModeLight" type="button" class="secondary active" title="Light dust on positive (red mask) · R to switch">Light</button>
+          <button id="dustModeDark" type="button" class="secondary" title="Dark spot on positive (blue mask) · R to switch">Dark <kbd class="dust-kbd">R</kbd></button>
+        </div>
+        <button id="dustModeContrast" type="button" class="secondary" title="Click to toggle · Hold C for temporary contrast boost">Contrast <kbd class="dust-kbd">C</kbd></button>
+        <button id="dustModeSource" type="button" class="secondary" title="Click to toggle or hold E, F, or \ to view the undusted source.">Original <kbd class="dust-kbd">E</kbd></button>
+        <button id="dustModeMask" type="button" class="secondary" title="Click to toggle · Hold Q for temporary mask view">Mask <kbd class="dust-kbd">Q</kbd></button>
+        <button id="dustModeUndo" type="button" class="secondary" title="Undo last paint, erase, or clear (Z)" disabled>Undo <kbd class="dust-kbd">Z</kbd></button>
+        <button id="dustModeClear" type="button" class="secondary" title="Clear strokes on this tile (X)">Clear <kbd class="dust-kbd">X</kbd></button>
+        <label class="dust-mode-size"><span>Size <kbd class="dust-kbd">S</kbd><kbd class="dust-kbd">W</kbd></span><input id="dustModeSize" type="range" min="0.001" max="0.025" step="0.0005" value="0.004"><span id="dustModeSizeValue">0.4%</span></label>
+        <button id="dustModeDone" type="button" class="secondary" title="Exit frame dusting mode and update full frame (Esc)">Done <kbd class="dust-kbd">Esc</kbd></button>
+      </div>
+    </div>
+    <div class="dust-mode-stage">
+      <div class="dust-mode-canvas-wrap">
+        <canvas id="dustModeImageCanvas"></canvas>
+        <canvas id="dustModeOverlayCanvas"></canvas>
+      </div>
+    </div>
+    <div id="dustModeStatus" class="dust-mode-status"></div>
+  </div>
+  <script src="/static/features/edit-heal.js"></script>
+  <script src="/static/features/dust-tile-engine.js"></script>
+  <script src="/static/features/dust-mode.js"></script>
   <script src="/static/features/frame-library.js"></script>
   <script src="/static/features/frame-list-coordinator.js"></script>
   <script src="/static/features/application-startup.js"></script>

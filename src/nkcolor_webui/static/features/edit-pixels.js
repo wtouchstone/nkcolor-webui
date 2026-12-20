@@ -528,6 +528,7 @@
         setToneProbe: optionalFunction(services.setToneProbe, 'setToneProbe'),
         setDensityProbe: optionalFunction(services.setDensityProbe, 'setDensityProbe'),
         recordTiming: optionalFunction(services.recordTiming, 'recordTiming'),
+        onOpticalDustPending: optionalFunction(services.onOpticalDustPending, 'onOpticalDustPending'),
         // A fast GPU image of the live edit, or null when there is none
         // (user direction, 2026-11-03). The exact image replaces it.
         gpuRender: optionalFunction(services.gpuRender, 'gpuRender', () => null),
@@ -621,6 +622,11 @@
         highlight_recovery: payload.highlight_recovery,
         enhancement: payload.enhancement ?? null,
         infrared_dust: payload.infrared_dust ?? null,
+        ...(payload.optical_dust_detect === true ? {optical_dust_detect: true} : {}),
+        ...(payload.optical_dust_model && payload.optical_dust_model !== 'ml'
+          ? {optical_dust_model: payload.optical_dust_model} : {}),
+        ...(Array.isArray(payload.dust_strokes) && payload.dust_strokes.length
+          ? {dust_strokes: payload.dust_strokes} : {}),
         inversion_balance: payload.inversion_balance ?? null,
         ls5000_black: payload.ls5000_black ?? null,
         edit_preview_pixels: payload.edit_preview_pixels ?? null,
@@ -706,6 +712,7 @@
         }
         const responseCaptureId = response?.headers?.get?.('X-Nkcolor-Capture-Id');
         if (responseCaptureId && captureId && responseCaptureId !== captureId) return false;
+        const opticalDustPending = response?.headers?.get?.('X-Nkcolor-Optical-Dust-Pending') === '1';
         const blob = await response.blob();
         if (this.disposed || generation !== this._baseGeneration || this.services.activeId() !== captureId) return false;
         const url = this._objectUrls.set('editor-base', blob);
@@ -724,7 +731,7 @@
         this._baseShown = {stamp: requestedAt, exact: true};
         this._baseImage = image;
         this._baseUrl = url;
-        this._baseCacheKey = key;
+        this._baseCacheKey = opticalDustPending ? null : key;
         this._baseFull = payload.preview_resolution === 'full';
         this.services.recordTiming(
           'editor base fetch and decode',
@@ -732,6 +739,9 @@
           blob.size,
         );
         this.prepareLiveBase();
+        if (opticalDustPending) {
+          this.services.onOpticalDustPending(captureId);
+        }
         return true;
       })();
       this._basePending = {key, promise};
@@ -785,13 +795,39 @@
 
     prepareLiveBase() {
       if (this.disposed) return false;
-      const image=this.services.baseImage(),width=imageWidth(image),height=imageHeight(image);if(!image||!width||!height)return false;
+      const image = this.services.baseImage(), width = imageWidth(image), height = imageHeight(image);
+      if (!image || !width || !height) return false;
       // Full detail keeps every pixel of the server's base too (user report,
       // 2026-11-21: "full resolution previews are low resolution, but only
       // sometimes": a base from the server was cut to the live limit; a base
       // from the browser never was).
-      const canvas=this.liveCanvas,limit=this._baseFull?Infinity:this.liveLimit,scale=Math.min(1,limit/Math.max(width,height));canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
-      const context=canvas.getContext('2d',{willReadFrequently:true});context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);this.basePixels=new Uint8ClampedArray(context.getImageData(0,0,canvas.width,canvas.height).data);this.baseHighlightScale=null;this._liveHdrKey=null;this._hdrSourceCanvas=null;this._hdrSourceKey=null;this.liveImageData=context.createImageData(canvas.width,canvas.height);this.invalidateCrop();this.queueHistograms();return true;
+      const limit = this._baseFull ? Infinity : this.liveLimit;
+      const scale = Math.min(1, limit / Math.max(width, height));
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      // Read the raw base pixels through an offscreen scratch canvas so the
+      // visible liveCanvas is never overwritten with un-toned base pixels.
+      const scratch = this.services.createCanvas();
+      scratch.width = targetW;
+      scratch.height = targetH;
+      const scratchCtx = scratch.getContext('2d', {willReadFrequently: true});
+      scratchCtx.clearRect(0, 0, targetW, targetH);
+      scratchCtx.drawImage(image, 0, 0, targetW, targetH);
+      this.basePixels = new Uint8ClampedArray(scratchCtx.getImageData(0, 0, targetW, targetH).data);
+      this.baseHighlightScale = null;
+      this._liveHdrKey = null;
+      this._hdrSourceCanvas = null;
+      this._hdrSourceKey = null;
+      const canvas = this.liveCanvas;
+      const wasLive = Boolean(this.liveContainer?.classList.contains('live'));
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const context = canvas.getContext('2d', {willReadFrequently: true});
+      this.liveImageData = context.createImageData(targetW, targetH);
+      this.invalidateCrop();
+      if (wasLive) this.renderLive();
+      else this.queueHistograms();
+      return true;
     }
 
     // A strictly rising request time in milliseconds.
@@ -1030,6 +1066,19 @@
       const luts = this.math.outputLuts(output), offsets = this.math.gradingOffsets(output);
       const pending = this.services.gpuRender(base, luts, offsets, output);
       if (!pending) {
+        if (typeof this.math.editPixelsFast === 'function'
+          && typeof this.math.hasColorControls === 'function'
+          && this.math.hasColorControls(output)) {
+          this._lastLiveRequest = stamp;
+          this.math.editPixelsFast(base, imageData.data, luts, offsets, output);
+          this.liveCanvas.getContext('2d').putImageData(imageData, 0, 0);
+          this.liveContainer?.classList.add('live');
+          this._liveShown = {stamp, exact: false};
+          this.queueHistograms();
+          this._scheduleExact(stamp);
+          this.services.recordTiming('live color frame fast', this.services.now() - started, imageData.data.length);
+          return true;
+        }
         this._clearExactTimer();
         return this._renderExact(started, stamp);
       }
@@ -1194,10 +1243,11 @@
           return false;
         }
         const liveHistograms = this.math.countRgbHistograms(liveCropped.data);
+        const lchOpen = typeof document === 'undefined' || document.getElementById('lchSection')?.open !== false;
         this.services.setHistograms({
           sourceHistograms: identity ? liveHistograms : this.math.countRgbHistograms(sourcePixels),
           liveHistograms,
-          lchHistograms: this.math.countLchHistograms(liveCropped.data),
+          lchHistograms: lchOpen ? this.math.countLchHistograms(liveCropped.data) : null,
           clipping: this.math.measureClipping(liveCropped.data),
         });
         this.services.recordTiming(

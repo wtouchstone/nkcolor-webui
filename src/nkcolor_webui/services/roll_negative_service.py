@@ -19,6 +19,7 @@ roll measurement.
 
 from __future__ import annotations
 
+from io import BytesIO
 import json
 from pathlib import Path
 import threading
@@ -43,31 +44,56 @@ BASE_STEP = 2
 #: Each frame's film base reading, by scan file, size and time: a new frame on
 #: the roll measures the base again without reading the others (2026-11-21).
 _FRAME_READINGS: dict = {}
+_FRAME_DMAX_READINGS: dict = {}
 #: Shown before the film base is measured (copy waits for approval, 2026-11-04).
-IDLE_MESSAGE = "The film base is measured when you analyze or neutralize the roll."
-DEFAULT_FILM = {"type": "c41", "ecn2_development": False, "balance": "daylight"}
+IDLE_MESSAGE = ""
+DEFAULT_FILM = {
+    "align_base": False,
+    "anchor_black": False,
+    "slopes": "nikon_c41",
+    "light_balance": "off",
+}
 
 
 def normalize_film(value) -> dict:
-    """Check a film settings mapping and fill in the defaults."""
+    """Check a film settings mapping and fill in defaults.
+
+    Accepts both the current outcome-based settings (``align_base``,
+    ``anchor_black``, ``slopes``, ``light_balance``) and legacy situation
+    settings (``type``, ``ecn2_development``, ``balance``).
+    """
     if value is None:
         return dict(DEFAULT_FILM)
     if not isinstance(value, dict):
         raise ValueError("the film settings must be an object")
-    film = {
-        "type": str(value.get("type", DEFAULT_FILM["type"])),
-        "ecn2_development": bool(value.get("ecn2_development", False)),
-        "balance": str(value.get("balance", DEFAULT_FILM["balance"])),
-    }
-    if film["type"] not in process_correction.FILM_TYPES:
+    if any(k in value for k in ("align_base", "anchor_black", "slopes", "light_balance")):
+        align_base = bool(value.get("align_base", DEFAULT_FILM["align_base"]))
+        anchor_black = bool(value.get("anchor_black", DEFAULT_FILM["anchor_black"]))
+        slopes = str(value.get("slopes", DEFAULT_FILM["slopes"]))
+        light_balance = str(value.get("light_balance", DEFAULT_FILM["light_balance"]))
+        if slopes not in process_correction.SLOPE_MODES:
+            raise ValueError("channel slopes must be nikon_c41, ecn2 or measured")
+        if light_balance not in process_correction.LIGHT_BALANCES:
+            raise ValueError("film light balance must be off, daylight or tungsten")
+        return {
+            "align_base": align_base,
+            "anchor_black": anchor_black,
+            "slopes": slopes,
+            "light_balance": light_balance,
+        }
+    film_type = str(value.get("type", "c41"))
+    if film_type not in process_correction.FILM_TYPES:
         raise ValueError("the film type must be c41 or ecn2")
-    if film["balance"] not in process_correction.LIGHTS:
+    ecn2_dev = bool(value.get("ecn2_development", False)) if film_type == "c41" else False
+    balance = str(value.get("balance", "daylight"))
+    if balance not in process_correction.LIGHTS:
         raise ValueError("the film balance must be daylight or tungsten")
-    # A roll saved with "Test charts shot in" drops it: each chart frame's
-    # own light replaced it (user direction, 2026-11-18)
-    if film["type"] == "ecn2":
-        film["ecn2_development"] = False
-    return film
+    return {
+        "align_base": film_type == "ecn2" or ecn2_dev,
+        "anchor_black": False,
+        "slopes": "ecn2" if film_type == "ecn2" else "nikon_c41",
+        "light_balance": balance if (film_type == "ecn2" or ecn2_dev or balance != "daylight") else "off",
+    }
 
 
 class RollNegativeService:
@@ -151,6 +177,30 @@ class RollNegativeService:
             text += f" No usable film base in {', '.join(missing)}: each frame uses its own reading."
         return text
 
+    def clear_measurement(self) -> bool:
+        """Clear the saved roll film base while keeping the roll's film settings."""
+        with self._lock:
+            if self._path is None:
+                raise RuntimeError("open a roll before clearing its film base")
+            if self._calibration is None and self._state == "idle":
+                return False
+            previous = self._calibration
+            previous_state = self._state
+            previous_message = self._message
+            self._calibration = None
+            self._state = "idle"
+            self._message = IDLE_MESSAGE
+            self._task_token += 1
+            try:
+                self._write_locked()
+            except Exception:
+                self._calibration = previous
+                self._state = previous_state
+                self._message = previous_message
+                raise
+            self._revision += 1
+            return True
+
     def _write_locked(self) -> None:
         if self._path is None:
             raise RuntimeError("open a roll before changing the roll measurement")
@@ -182,6 +232,11 @@ class RollNegativeService:
         with self._lock:
             return None if self._calibration is None else self._calibration.base_array()
 
+    def dmax(self) -> Optional[np.ndarray]:
+        """The roll Dmax, exposure-normalized, or None before a measurement."""
+        with self._lock:
+            return None if self._calibration is None else self._calibration.dmax_array()
+
     def film(self) -> dict:
         with self._lock:
             return dict(self._film)
@@ -203,11 +258,14 @@ class RollNegativeService:
             return True
 
     def process_for(self, frame_light, slope_factors=None) -> process_correction.ProcessCorrection:
-        """One frame's film process correction; ``frame_light`` and the
-        roll's measured ``slope_factors`` may be None."""
+        """One frame's film process correction from the roll's outcome settings."""
         film = self.film()
-        return process_correction.for_frame(
-            film["type"], film["ecn2_development"], film["balance"], frame_light, slope_factors
+        return process_correction.for_settings(
+            film["align_base"],
+            film["anchor_black"],
+            film["slopes"],
+            film["light_balance"],
+            frame_light,
         )
 
     def conversion(self, frame_light=None, slope_factors=None) -> Optional[roll_negative.RollConversion]:
@@ -227,6 +285,7 @@ class RollNegativeService:
         return roll_negative.RollConversion(
             base=np.full(3, np.nan) if calibration is None else calibration.base_array(),
             process=process if process.active else None,
+            dmax=None if calibration is None else calibration.dmax_array(),
         )
 
     def revision(self) -> int:
@@ -240,22 +299,20 @@ class RollNegativeService:
         with self._lock:
             self._revision += 1
 
-    def needs_base(self, paths: Optional[Iterable[Path]] = None) -> bool:
-        """The film settings ask for the film base and the saved one is
-        missing, or (with ``paths``) was measured on other frames than the
-        roll has now.
-
-        User direction, 2026-11-21: "base should remeasure as more info
-        comes in ... whenever fresh data that we would source it from comes
-        in, check again." The Windows roll kept a base from its first frame
-        after 14 more were scanned.
+    def needs_base(
+        self, paths: Optional[Iterable[Path]] = None, *, for_analysis: bool = False
+    ) -> bool:
+        """The roll settings (or an active analysis/neutralize run) need a
+        film base because none is saved, or (with ``paths``) it was measured
+        on other frames than the roll has now.
         """
         with self._lock:
             if self._path is None or self._state in ("queued", "measuring"):
                 return False
             film = dict(self._film)
             calibration = self._calibration
-        if not (film["type"] == "ecn2" or film["ecn2_development"]):
+        needs_for_film = film["align_base"] or film["anchor_black"] or film["slopes"] == "ecn2"
+        if not for_analysis and not needs_for_film:
             return False
         if calibration is None:
             return True
@@ -284,34 +341,173 @@ class RollNegativeService:
             return cached
         bundle = CaptureBundle.load(path, verify=False)
         manifest = bundle.manifest
+        profile = scanner_pipeline(manifest.get("scanner", {}).get("model"))
+        if profile is None:
+            raise ValueError(f"{path.name} comes from an unsupported scanner")
+
+        # Measure from Nikon's low-exposure initial meter pass first when
+        # available: it is tiny (0.1-0.8 MP, reads in a few milliseconds) and
+        # its fixed low exposure keeps the film base off the sensor rail even
+        # on dense frames whose main scan clips the unexposed border.
+        meter_candidate = None
+        meter_passes = (manifest.get("meter") or {}).get("passes") or []
+        if meter_passes:
+            first_pass = meter_passes[0]
+            try:
+                meter_raw = np.asarray(
+                    tifffile.imread(BytesIO(bundle.read_bytes(first_pass["file"])))
+                )
+                if (
+                    meter_raw.ndim == 3
+                    and meter_raw.shape[2] >= 3
+                    and meter_raw.dtype == np.uint16
+                ):
+                    meter_bits = int(first_pass.get("native_bits", 16))
+                    meter_max = float((1 << meter_bits) - 1)
+                    meter_codes = np.ascontiguousarray(
+                        np.rint(
+                            meter_raw[..., :3].astype(np.float64)
+                            * roll_negative.FS16
+                            / meter_max
+                        ).astype(np.uint16)
+                    )
+                    meter_exposures = np.asarray(
+                        [float(first_pass["exposures"][name]) for name in ("red", "green", "blue")]
+                    )
+                    read_done = time.perf_counter()
+                    meter_reading = roll_negative.find_film_base_codes(meter_codes)
+                    if meter_reading.ok:
+                        if timings is not None:
+                            timings["read_ms"] = round((read_done - started) * 1000.0, 1)
+                            timings["base_ms"] = round((time.perf_counter() - read_done) * 1000.0, 1)
+                            timings["pixels"] = list(meter_raw.shape[:2])
+                            timings["source"] = "meter"
+                        if cache_key is not None:
+                            _FRAME_READINGS[cache_key] = (meter_reading, meter_exposures, profile)
+                        return meter_reading, meter_exposures, profile
+                    meter_candidate = (meter_reading, meter_exposures, list(meter_raw.shape[:2]))
+            except (KeyError, OSError, ValueError):
+                meter_candidate = None
+
         scan = manifest["scan"]
-        try:
-            source = np.asarray(tifffile.memmap(bundle.path(scan["file"]), mode="r"))
-        except (OSError, ValueError):
-            source = np.asarray(tifffile.imread(bundle.path(scan["file"])))
+        from nkcolor.nikon.edit import DISK_READS
+
+        with DISK_READS:
+            try:
+                source = np.asarray(tifffile.memmap(bundle.path(scan["file"]), mode="r"))
+            except (OSError, ValueError):
+                source = np.asarray(tifffile.imread(bundle.path(scan["file"])))
         if source.ndim != 3 or source.shape[2] < 3 or source.dtype != np.uint16:
             raise ValueError(f"{path.name} must contain 16-bit RGB pixels")
         exposures = np.asarray(
             [float(scan["exposures"][name]) for name in ("red", "green", "blue")]
         )
-        profile = scanner_pipeline(manifest.get("scanner", {}).get("model"))
-        if profile is None:
-            raise ValueError(f"{path.name} comes from an unsupported scanner")
         # The scan as Nikon Scan's exposures (`scan.exposures`) would give it.
-        # The rescale is per pixel, so it runs after subsampling. The native
-        # film base finder reads the codes as `code / 65535`.
-        codes = to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest)
+        # Copy the strided view into contiguous RAM in one sequential pass so
+        # the native finder never thrashes random NTFS memmap pages.
+        codes = np.ascontiguousarray(
+            to_nikon_exposures(source[::BASE_STEP, ::BASE_STEP, :3], manifest)
+        )
         read = time.perf_counter()
         reading = roll_negative.find_film_base_codes(codes)
+        source_name = "scan"
+        pixels_shape = list(source.shape[:2])
+        if meter_candidate is not None:
+            m_reading, m_exposures, m_shape = meter_candidate
+            if not reading.ok and int(m_reading.counts().sum()) >= int(reading.counts().sum()):
+                reading, exposures, pixels_shape = m_reading, m_exposures, m_shape
+                source_name = "meter"
         if timings is not None:
             timings["read_ms"] = round((read - started) * 1000.0, 1)
             timings["base_ms"] = round((time.perf_counter() - read) * 1000.0, 1)
-            timings["pixels"] = list(source.shape[:2])
+            timings["pixels"] = pixels_shape
+            timings["source"] = source_name
         if cache_key is not None:
             # A new frame on the roll measures the base again; the frames
             # read before are not read again.
             _FRAME_READINGS[cache_key] = (reading, exposures, profile)
         return reading, exposures, profile
+
+    @staticmethod
+    def _read_frame_dmax(path: Path) -> Optional[tuple[roll_negative.FilmDmaxReading, np.ndarray]]:
+        """Measure one frame's macroscopic Dmax from its meter pass (or strided scan)."""
+        try:
+            stat = path.stat()
+            cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            cache_key = None
+        if cache_key is not None and cache_key in _FRAME_DMAX_READINGS:
+            return _FRAME_DMAX_READINGS[cache_key]
+        try:
+            bundle = CaptureBundle.load(path, verify=False)
+            manifest = bundle.manifest
+            meter_passes = (manifest.get("meter") or {}).get("passes") or []
+            if meter_passes:
+                last_pass = meter_passes[-1]
+                meter_raw = np.asarray(
+                    tifffile.imread(BytesIO(bundle.read_bytes(last_pass["file"])))
+                )
+                if (
+                    meter_raw.ndim == 3
+                    and meter_raw.shape[2] >= 3
+                    and meter_raw.dtype == np.uint16
+                ):
+                    meter_bits = int(last_pass.get("native_bits", 16))
+                    meter_max = float((1 << meter_bits) - 1)
+                    meter_codes = np.ascontiguousarray(
+                        np.rint(
+                            meter_raw[..., :3].astype(np.float64)
+                            * roll_negative.FS16
+                            / meter_max
+                        ).astype(np.uint16)
+                    )
+                    meter_exposures = np.asarray(
+                        [float(last_pass["exposures"][name]) for name in ("red", "green", "blue")]
+                    )
+                    reading = roll_negative.find_film_dmax_codes(meter_codes)
+                    result = (reading, meter_exposures)
+                    if cache_key is not None:
+                        _FRAME_DMAX_READINGS[cache_key] = result
+                    return result
+            scan = manifest["scan"]
+            from nkcolor.nikon.edit import DISK_READS
+
+            with DISK_READS:
+                try:
+                    source = np.asarray(tifffile.memmap(bundle.path(scan["file"]), mode="r"))
+                except (OSError, ValueError):
+                    source = np.asarray(tifffile.imread(bundle.path(scan["file"])))
+            if source.ndim != 3 or source.shape[2] < 3 or source.dtype != np.uint16:
+                return None
+            step = max(BASE_STEP, int(max(source.shape[:2]) // 1000))
+            codes = np.ascontiguousarray(
+                to_nikon_exposures(source[::step, ::step, :3], manifest)
+            )
+            exposures = np.asarray(
+                [float(scan["exposures"][name]) for name in ("red", "green", "blue")]
+            )
+            reading = roll_negative.find_film_dmax_codes(codes)
+            result = (reading, exposures)
+            if cache_key is not None:
+                _FRAME_DMAX_READINGS[cache_key] = result
+            return result
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+
+    def measure_roll_dmax(self, paths: Iterable[Path]) -> Optional[np.ndarray]:
+        """Lazily measure and cache the roll's exposure-normalized Dmax across ``paths``."""
+        saved = self.dmax()
+        if saved is not None:
+            return saved
+        readings = []
+        for path in paths:
+            pair = self._read_frame_dmax(Path(path))
+            if pair is not None:
+                readings.append(pair)
+        if not readings:
+            return None
+        dm, _used = roll_negative.roll_dmax(readings)
+        return dm if np.all(np.isfinite(dm)) else None
 
     def measure(
         self, paths: Iterable[Path], on_frame: Optional[Callable[[int, str, dict], None]] = None,
@@ -324,15 +520,20 @@ class RollNegativeService:
         the reading and the scanner.
         """
         names, readings, exposures, profiles = [], [], [], set()
+        dmax_readings = []
         for path in paths:
+            p = Path(path)
             timings = {}
-            reading, scan_exposures, profile = self._read_frame(Path(path), timings)
-            names.append(Path(path).name)
+            reading, scan_exposures, profile = self._read_frame(p, timings)
+            dm_pair = self._read_frame_dmax(p)
+            if dm_pair is not None:
+                dmax_readings.append(dm_pair)
+            names.append(p.name)
             readings.append(reading)
             exposures.append(scan_exposures)
             profiles.add(profile.name)
             if on_frame is not None:
-                on_frame(len(names), Path(path).name, {
+                on_frame(len(names), p.name, {
                     **timings,
                     "scanner": profile.name,
                     "base": [round(float(v), 5) for v in reading.value],
@@ -345,7 +546,9 @@ class RollNegativeService:
             raise ValueError("the roll has no Nikon captures to measure")
         if len(profiles) != 1:
             raise ValueError("the roll mixes scanners; measure one scanner's frames at a time")
-        return roll_negative.measure_roll(names, readings, exposures)
+        return roll_negative.measure_roll(
+            names, readings, exposures, dmax_readings=dmax_readings or None
+        )
 
     def begin_measurement(self, image_count: int) -> int:
         with self._lock:

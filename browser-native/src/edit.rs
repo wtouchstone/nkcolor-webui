@@ -1077,6 +1077,155 @@ pub fn edit_pixels(
     }
 }
 
+struct FastLutCache {
+    key: Vec<u64>,
+    lut: Vec<[u8; 3]>, // 17 * 17 * 17 = 4,913 entries
+}
+
+static mut FAST_LUT_CACHE: Option<FastLutCache> = None;
+
+/// Fast 17×17×17 tetrahedral 3D-LUT interactive preview for colour controls
+/// (LCH / HSL / Vibrance). Builds the 4,913-node table once per control change
+/// and applies pure integer/fixed-point tetrahedral interpolation to every
+/// pixel — no per-pixel trig, Lab conversion, or hash-table thrashing.
+///
+/// Exact `edit_pixels` still runs on settle (`_scheduleExact`) and in
+/// `checkPixelMath`, so final pixels remain bit-for-bit identical.
+pub fn edit_pixels_fast(
+    source: &[u8],
+    target: &mut [u8],
+    luts: &[u8],
+    offsets: &[f32],
+    controls: &[f64],
+) {
+    let tables = tables();
+    let active = controls.first().copied().unwrap_or(0.0) != 0.0;
+    if !active {
+        // Pure 1D LUT + grading fast path (identical to edit_pixels without colour controls).
+        for index in (0..source.len()).step_by(4) {
+            if source[index + 3] == 0 {
+                target[index..index + 4].fill(0);
+                continue;
+            }
+            let red = luts[source[index] as usize] as f64;
+            let green = luts[256 + source[index + 1] as usize] as f64;
+            let blue = luts[512 + source[index + 2] as usize] as f64;
+            let luma = luma_byte(red, green, blue);
+            target[index] = clamp_byte(red + offsets[luma] as f64) as u8;
+            target[index + 1] = clamp_byte(green + offsets[256 + luma] as f64) as u8;
+            target[index + 2] = clamp_byte(blue + offsets[512 + luma] as f64) as u8;
+            target[index + 3] = 255;
+        }
+        return;
+    }
+
+    const N: usize = 17;
+    let key: Vec<u64> = controls.iter().map(|v| v.to_bits()).collect();
+    #[allow(static_mut_refs)]
+    let lut: &[[u8; 3]] = unsafe {
+        let needs_build = match FAST_LUT_CACHE.as_ref() {
+            Some(c) => c.key != key,
+            None => true,
+        };
+        if needs_build {
+            let stage = prepare(controls);
+            let mut table = vec![[0u8; 3]; N * N * N];
+            if let Some(ctrl) = stage.controls.as_ref() {
+                for ri in 0..N {
+                    let r = ((ri * 255 + 8) / 16) as u32;
+                    for gi in 0..N {
+                        let g = ((gi * 255 + 8) / 16) as u32;
+                        for bi in 0..N {
+                            let b = ((bi * 255 + 8) / 16) as u32;
+                            let rgb = control_base(ctrl, r, g, b, tables);
+                            let packed = if stage.hue_on {
+                                let (fy, ch, code) = hue_input(rgb[0], rgb[1], rgb[2], tables);
+                                hue_output_packed(
+                                    fy,
+                                    ch,
+                                    stage.cosine[code],
+                                    stage.sine[code],
+                                    tables,
+                                )
+                            } else {
+                                pack(rgb)
+                            };
+                            table[(ri * N + gi) * N + bi] = [
+                                (packed >> 16) as u8,
+                                ((packed >> 8) & 255) as u8,
+                                (packed & 255) as u8,
+                            ];
+                        }
+                    }
+                }
+            }
+            FAST_LUT_CACHE = Some(FastLutCache { key, lut: table });
+        }
+        &FAST_LUT_CACHE.as_ref().unwrap().lut
+    };
+
+    // Integer-indexed tetrahedral interpolation across the 17×17×17 cube:
+    // Each byte v in 0..=255 maps to scaled = v * 16; cell = scaled / 255 (0..=15),
+    // frac = (scaled - cell * 255) / 255. Using fixed-point /255 avoids all f64 trig!
+    let mut cell_lut = [0usize; 256];
+    let mut frac_lut = [0i32; 256];
+    for v in 0..256 {
+        let scaled = v * 16;
+        let c = (scaled / 255).min(15);
+        cell_lut[v] = c;
+        frac_lut[v] = (scaled - c * 255) as i32; // 0..=255
+    }
+
+    let grading_on = offsets.iter().any(|&v| v != 0.0);
+    for index in (0..source.len()).step_by(4) {
+        if source[index + 3] == 0 {
+            target[index..index + 4].fill(0);
+            continue;
+        }
+        let (r, g, b) = if grading_on {
+            let red = luts[source[index] as usize] as f64;
+            let green = luts[256 + source[index + 1] as usize] as f64;
+            let blue = luts[512 + source[index + 2] as usize] as f64;
+            let luma = luma_byte(red, green, blue);
+            (
+                clamp_byte(red + offsets[luma] as f64) as usize,
+                clamp_byte(green + offsets[256 + luma] as f64) as usize,
+                clamp_byte(blue + offsets[512 + luma] as f64) as usize,
+            )
+        } else {
+            (
+                luts[source[index] as usize] as usize,
+                luts[256 + source[index + 1] as usize] as usize,
+                luts[512 + source[index + 2] as usize] as usize,
+            )
+        };
+        let (ri, gi, bi) = (cell_lut[r], cell_lut[g], cell_lut[b]);
+        let (fr, fg, fb) = (frac_lut[r], frac_lut[g], frac_lut[b]);
+        let base = (ri * N + gi) * N + bi;
+        let c000 = lut[base];
+        let c111 = lut[base + N * N + N + 1];
+        let (ca, cb, w0, w1, w2, w3) = if fr >= fg {
+            if fg >= fb {
+                (lut[base + N * N], lut[base + N * N + N], 255 - fr, fr - fg, fg - fb, fb)
+            } else if fr >= fb {
+                (lut[base + N * N], lut[base + N * N + 1], 255 - fr, fr - fb, fb - fg, fg)
+            } else {
+                (lut[base + 1], lut[base + N * N + 1], 255 - fb, fb - fr, fr - fg, fg)
+            }
+        } else if fb > fg {
+            (lut[base + 1], lut[base + N + 1], 255 - fb, fb - fg, fg - fr, fr)
+        } else if fb > fr {
+            (lut[base + N], lut[base + N + 1], 255 - fg, fg - fb, fb - fr, fr)
+        } else {
+            (lut[base + N], lut[base + N * N + N], 255 - fg, fg - fr, fr - fb, fb)
+        };
+        target[index] = ((w0 * c000[0] as i32 + w1 * ca[0] as i32 + w2 * cb[0] as i32 + w3 * c111[0] as i32 + 127) / 255) as u8;
+        target[index + 1] = ((w0 * c000[1] as i32 + w1 * ca[1] as i32 + w2 * cb[1] as i32 + w3 * c111[1] as i32 + 127) / 255) as u8;
+        target[index + 2] = ((w0 * c000[2] as i32 + w1 * ca[2] as i32 + w2 * cb[2] as i32 + w3 * c111[2] as i32 + 127) / 255) as u8;
+        target[index + 3] = 255;
+    }
+}
+
 /// `countRgbHistograms`: red, green, blue and luma counts (4 by 256).
 pub fn rgb_histograms(pixels: &[u8], counts: &mut [u32]) {
     counts.fill(0);

@@ -1119,7 +1119,8 @@ class ScanService:
         if getattr(self, "_last_status_error", None) is not None:
             LOGGER.info("scanner lifecycle: media check works again location=%r", selected)
             self._last_status_error = None
-        if loaded != self.media_loaded:
+        previous_loaded = self.media_loaded
+        if loaded != previous_loaded:
             LOGGER.info(
                 "scanner lifecycle: film holder %s location=%r",
                 "loaded" if loaded else "not loaded", selected,
@@ -1134,7 +1135,9 @@ class ScanService:
             "job": job,
         }
         # The media check above is a command, so nkscan has read the holder
-        # again if it changed. Report its formats with each poll.
+        # again if it changed. Report its formats with each poll, and report
+        # full updated capabilities whenever a holder is inserted or changed.
+        formats = None
         read_formats = getattr(self._direct, "holder_formats", None)
         if read_formats is not None:
             try:
@@ -1144,6 +1147,23 @@ class ScanService:
                 formats = None
             if formats is not None:
                 result["holder_formats"] = formats
+        last_formats = getattr(self, "_last_holder_formats", None)
+        holder_changed = (
+            (loaded and previous_loaded is not True)
+            or (formats is not None and formats != last_formats)
+        )
+        if formats is not None:
+            self._last_holder_formats = formats
+        if holder_changed:
+            read_caps = getattr(self._direct, "cached_capabilities", None)
+            if read_caps is not None:
+                try:
+                    caps = read_caps(selected)
+                except Exception as error:
+                    LOGGER.debug("scanner lifecycle: capabilities refresh failed location=%r: %s", selected, error)
+                    caps = None
+                if caps is not None:
+                    result["capabilities"] = caps
         return result
 
     def register_preview_root(self, root: Path) -> Path:

@@ -16,7 +16,12 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-11-23: +1 for the Pre-calibration card point (hover readout), +2
     # for picked greys (add one, clear all).
     # 2026-12-11: +1 for deleting a saved pre-calibration preset.
-    assert len(route_keys()) == len(ROUTES) == 73
+    # 2026-12-15: +2 for explicit roll film base re-measure and clear.
+    # 2026-12-16: +1 for explicit scan folder command (/api/scanner/scan-folder).
+    # 2026-12-16: +1 for optical dust mask overlay (/api/library/dust-mask.jpg).
+    # 2026-12-18: +1 for dust training/tuning feedback log (/api/library/dust-feedback).
+    # 2026-12-18: +1 for remote server restart (/api/server/restart).
+    assert len(route_keys()) == len(ROUTES) == 81
 
 
 def test_dispatch_table_assigns_each_path_once():

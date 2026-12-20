@@ -223,6 +223,21 @@
       return this._startSave();
     }
 
+    /**
+     * Send the page's state and wait for the server to hold it.
+     * Answers true when the server has everything; false when the save
+     * failed or could not start. Export uses this: it sends image ids only,
+     * so the server must hold the final edits first.
+     */
+    async flush() {
+      if (this.disposed) return false;
+      this._saveFailed = false;
+      await this.saveNow();
+      // A save asked for during an earlier one shares one follow-up; wait for it.
+      if (this._followUp) await this._followUp;
+      return !this._saveFailed && !this._saveDeferred && !this.disposed;
+    }
+
     _startSave() {
       const saving = this._saveOnce().finally(() => {
         if (this._saving === saving) this._saving = null;
@@ -263,6 +278,7 @@
         await this.apply(envelope);
         return true;
       } catch (error) {
+        this._saveFailed = true;
         this.reportError(error, 'save');
         return false;
       }

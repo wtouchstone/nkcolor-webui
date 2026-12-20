@@ -1283,7 +1283,7 @@ def test_export_tab_supports_full_depth_batch_output():
     assert 'id="exportBitDepth"' in html
     # Nikon Scan's Grayscale (2026-11-13)
     assert '<option value="gray">Grayscale</option>' in html
-    assert "targetState:{saveCurrent:()=>savedEditState.saveCurrent()" in javascript
+    assert "targetState:{saveCurrent:()=>savedEditState.saveCurrent()},flushState:()=>sessionFeature.flush()" in javascript
     assert "prepareTargets(items)" in export_feature
     assert "'/api/export'" in export_feature
     assert 'request.path != "/api/export"' in application

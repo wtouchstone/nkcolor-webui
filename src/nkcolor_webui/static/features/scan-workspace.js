@@ -77,7 +77,10 @@
     applyDiscovery(result) {
       if (!result || !Array.isArray(result.frames)) return false;
       const resultId = String(result.id || '');
-      if (resultId && resultId === this._appliedDiscoveryId) return false;
+      const existingFrames = (this.runtime.read() || {}).scanFrames;
+      if (resultId && resultId === this._appliedDiscoveryId && Array.isArray(existingFrames) && existingFrames.length > 0) {
+        return false;
+      }
       if (resultId) this._appliedDiscoveryId = resultId;
       const version = this.services.now();
       const frameEdits = this.edits.serializeFrameEdits();
@@ -91,7 +94,16 @@
       this.services.setMediaLoaded(true);
       if (result.thumbnail) this.services.loadFramingStrip(version);
       this.services.renderFrames(true);
-      this.services.scheduleState();
+      // applyDiscovery can run inside session.observe() while session.applying
+      // is true, which causes scheduleState() to return false; defer so
+      // discovered frames are always persisted after session.apply() finishes.
+      if (this.services.scheduleState() === false) {
+        this.services.scheduleMicrotask(() => {
+          if (this.services.scheduleState() === false && typeof root.setTimeout === 'function') {
+            root.setTimeout(() => this.services.scheduleState(), 0);
+          }
+        });
+      }
       const message = `Found ${scanFrames.length} frame${scanFrames.length === 1 ? '' : 's'}.`;
       this.elements.scannerStatus.textContent = message;
       this.elements.scanWorkspaceStatus.textContent = message;
@@ -159,6 +171,7 @@
     }
 
     clearFrames() {
+      this._appliedDiscoveryId = '';
       this.runtime.write({scanFrames: []});
       this.services.renderFrames(true);
       return true;

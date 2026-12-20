@@ -38,28 +38,54 @@ NEUTRALIZE_INPUTS = ("daylight", "tungsten", "flash", "overcast", "charts", "gre
 
 @dataclass(frozen=True)
 class RollFilmRequest:
-    """The roll's film settings (user direction, 2026-11-05)."""
+    """The roll's outcome-based pre-calibration settings."""
 
-    type: str
-    ecn2_development: bool
-    balance: str
+    align_base: bool
+    anchor_black: bool
+    slopes: str
+    light_balance: str
 
     @classmethod
     def from_mapping(cls, value: object) -> "RollFilmRequest":
         data = require_mapping(value, "roll film request")
+        if any(k in data for k in ("align_base", "anchor_black", "slopes", "light_balance")):
+            align_base = boolean(data.get("align_base", False), "align film base")
+            anchor_black = boolean(data.get("anchor_black", False), "anchor black point")
+            slopes = text(data.get("slopes", "nikon_c41"), "channel slopes")
+            if slopes not in ("nikon_c41", "ecn2", "measured"):
+                raise ValueError("channel slopes must be nikon_c41, ecn2 or measured")
+            light_balance = text(data.get("light_balance", "off"), "film light balance")
+            if light_balance not in ("off", "daylight", "tungsten"):
+                raise ValueError("film light balance must be off, daylight or tungsten")
+            return cls(
+                align_base=align_base,
+                anchor_black=anchor_black,
+                slopes=slopes,
+                light_balance=light_balance,
+            )
         if any(name not in data for name in ("type", "ecn2_development", "balance")):
-            raise ValueError("roll film request needs type, ecn2_development and balance")
+            raise ValueError("roll film request needs align_base, anchor_black, slopes and light_balance")
         film_type = text(data["type"], "film type")
         if film_type not in ("c41", "ecn2"):
             raise ValueError("film type must be c41 or ecn2")
         balance = text(data["balance"], "film balance")
         if balance not in ("daylight", "tungsten"):
             raise ValueError("film balance must be daylight or tungsten")
-        return cls(type=film_type, ecn2_development=boolean(data["ecn2_development"], "developed in ECN-2"),
-                   balance=balance)
+        ecn2_dev = boolean(data["ecn2_development"], "developed in ECN-2") if film_type == "c41" else False
+        return cls(
+            align_base=film_type == "ecn2" or ecn2_dev,
+            anchor_black=False,
+            slopes="ecn2" if film_type == "ecn2" else "nikon_c41",
+            light_balance=balance if (film_type == "ecn2" or ecn2_dev or balance != "daylight") else "off",
+        )
 
     def to_mapping(self) -> dict:
-        return {"type": self.type, "ecn2_development": self.ecn2_development, "balance": self.balance}
+        return {
+            "align_base": self.align_base,
+            "anchor_black": self.anchor_black,
+            "slopes": self.slopes,
+            "light_balance": self.light_balance,
+        }
 
 
 @dataclass(frozen=True)
@@ -846,6 +872,24 @@ class TraceSwitchRequest:
         if self.minutes is not None:
             result["minutes"] = self.minutes
         return result
+
+
+@dataclass(frozen=True)
+class ServerRestartRequest:
+    """Request a clean server restart so a staged build can take over."""
+
+    force: bool = False
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "ServerRestartRequest":
+        data = require_mapping(value, "server restart request")
+        unknown = sorted(set(data) - {"force"})
+        if unknown:
+            raise ValueError(f"server restart request does not accept {', '.join(unknown)}")
+        return cls(force=boolean(data.get("force", False), "server restart force"))
+
+    def to_mapping(self) -> dict:
+        return {"force": self.force}
 
 
 @dataclass(frozen=True)
