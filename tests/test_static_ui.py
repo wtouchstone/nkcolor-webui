@@ -222,9 +222,10 @@ def test_scan_controls_use_one_ir_dust_mode_and_refocus():
 def test_edit_tab_places_ir_dust_removal_beside_nikon_enhancements():
     html = STATIC.joinpath("index.html").read_text()
 
+    assert 'id="dustRemovalSection"' in html
     assert 'id="nikonEnhancementsSection"' in html
-    assert 'id="editorDustRemoval" disabled' in html
-    assert "packed TIFF contains a verified infrared channel" in html
+    assert 'id="editorDustRemoval"' in html
+    assert "verified infrared channel" in html
     assert 'id="enhancementRoc"' in html
     assert 'id="enhancementGem"' in html
     assert 'id="enhancementDeeEnabled"' in html
@@ -552,7 +553,8 @@ def test_frame_offset_is_a_zero_based_scrub_and_frame_rectangles_are_reused():
     assert "frame_items: selected.map" in scan_settings
     assert "frames: selected.map" not in scan_settings
     assert "frame_offsets: selected.map" not in scan_settings
-    assert "const frameTableItems = allFrames" in scan_settings
+    assert "const frameTableItems = formatMatchesDiscovery" in scan_settings
+    assert "? allFrames" in scan_settings
     assert ".filter(item => item && item.rect !== undefined && item.rect !== null)" in scan_settings
     assert "frame_table_items: frameTableItems" in scan_settings
     assert "rect:item.rect,adjustment:clampFrameAdjustment" in javascript

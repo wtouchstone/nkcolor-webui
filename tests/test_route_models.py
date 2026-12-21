@@ -82,6 +82,7 @@ def test_scan_settings_defaults_match_current_scan_request_defaults():
         "superfine": False,
         "ir_dust_removal": "during_scan",
         "dust_quality": "normal",
+        "optical_dust_detect": False,
         "white_balance": "default",
         "lock_ae": False,
         "meter": True,

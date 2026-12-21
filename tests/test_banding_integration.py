@@ -221,8 +221,11 @@ def test_super_fine_only_when_the_scan_command_says_so(tmp_path):
     def bundle(files):
         for name, text in files.items():
             (tmp_path / name.replace("/", "_")).write_text(text)
-        return SimpleNamespace(manifest={"sha256": {name: "x" for name in files}},
-                               path=lambda name: tmp_path / name.replace("/", "_"))
+        return SimpleNamespace(
+            manifest={"sha256": {name: "x" for name in files}},
+            path=lambda name: tmp_path / name.replace("/", "_"),
+            read_bytes=lambda name: (tmp_path / name.replace("/", "_")).read_bytes(),
+        )
 
     assert scanned_super_fine(bundle({"evidence/command.json": json.dumps(["nkscan", "scan", "--superfine"])}))
     assert not scanned_super_fine(bundle({"evidence/command.json": json.dumps(["nkscan", "scan"])}))

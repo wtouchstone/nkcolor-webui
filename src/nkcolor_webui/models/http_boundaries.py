@@ -462,6 +462,13 @@ class TextResponseMetadata(_ResponseMetadata):
 
 
 @dataclass(frozen=True)
+class JsonResponseMetadata(_ResponseMetadata):
+    @classmethod
+    def from_mapping(cls, value: object) -> "JsonResponseMetadata":
+        return cls(_standard_headers(value, "JSON response", ("application/json",)))
+
+
+@dataclass(frozen=True)
 class TiffResponseMetadata(_ResponseMetadata):
     @classmethod
     def from_mapping(cls, value: object) -> "TiffResponseMetadata":

@@ -28,6 +28,7 @@ SCAN_SETTING_KEYS = (
     "superfine",
     "irDustRemoval",
     "dustQuality",
+    "scanOpticalDust",
     "whiteBalance",
     "lockAe",
     "meter",

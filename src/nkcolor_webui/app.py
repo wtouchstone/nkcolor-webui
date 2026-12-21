@@ -2283,7 +2283,10 @@ class State:
 
     @property
     def restart_requested(self) -> bool:
-        with self._restart_lock:
+        lock = getattr(self, "_restart_lock", None)
+        if lock is None:
+            return bool(getattr(self, "_restart_requested", False))
+        with lock:
             return bool(self._restart_requested)
 
     def request_server_restart(self, *, force: bool = False) -> Dict[str, object]:

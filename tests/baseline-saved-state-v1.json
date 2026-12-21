@@ -35,7 +35,7 @@
       "previewDpi": "500",
       "samples": "1",
       "saveThumbnail": false,
-      "scanFolder": "<scan-folder>",
+      "scanFolder": "",
       "superfine": false,
       "whiteBalance": "default"
     },

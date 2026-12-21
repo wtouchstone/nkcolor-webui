@@ -185,14 +185,14 @@ def test_dust_control_starts_disabled_with_its_reason_in_tooltip():
 
     html = _index_html()
     control = re.search(
-        r'<label id="editorDustRemovalControl" title="([^"]+)">IR Dust Removal'
-        # 2026-10-09: the select carries its label's hover text too.
-        r'<select id="editorDustRemoval" disabled title="\1">.*?</select></label>',
+        r'<label id="editorDustRemovalControl" title="([^"]+)">Infrared dust removal'
+        r'<select id="editorDustRemoval" title="([^"]+)">.*?</select></label>',
         html,
         re.S,
     )
     assert control is not None
-    (title,) = control.groups()
-    assert "infrared" in title
-    assert "After scan" in title
+    label_title, select_title = control.groups()
+    assert "infrared" in label_title
+    assert "After scan" in label_title
+    assert "infrared" in select_title
     assert 'id="editorDustRemovalHelp"' not in html

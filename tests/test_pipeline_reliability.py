@@ -287,7 +287,7 @@ def test_capture_thumbnail_does_not_hold_capture_lock_during_disk_read(tmp_path,
         }
         lock_acquired_during_read = []
 
-        def fake_imread(_path):
+        def fake_imread(_path, **_kwargs):
             # Another thread must be able to acquire capture_lock while imread runs!
             other_acquired = threading.Event()
 
@@ -302,7 +302,9 @@ def test_capture_thumbnail_does_not_hold_capture_lock_during_disk_read(tmp_path,
             lock_acquired_during_read.append(other_acquired.is_set())
             return np.full((16, 16, 3), 128, dtype=np.uint8)
 
-        monkeypatch.setattr(webui_app.tifffile, "imread", fake_imread)
+        import nkcolor.nikon.tile_reader as tile_reader_mod
+
+        monkeypatch.setattr(tile_reader_mod, "read_tiff_thumbnail_source", fake_imread)
         jpeg = state.capture_thumbnail(cid)
         assert jpeg[:2] == b"\xff\xd8"
         assert lock_acquired_during_read == [True]
