@@ -1491,3 +1491,93 @@ def test_export_uses_roll_dmax_and_matches_full_preview(tmp_path):
     assert html.count('<option value="ml" selected>ML v6</option>') == 2
 
 
+def test_closing_dust_dropdown_disables_brush():
+    script = (
+        "const fs = require('fs');"
+        "function makeEl() {"
+        "  const attrs = {};"
+        "  const classes = new Set();"
+        "  const handlers = {};"
+        "  return {"
+        "    style: {}, dataset: {}, children: [], hidden: false,"
+        "    clientWidth: 200, clientHeight: 150, width: 0, height: 0,"
+        "    classList: {"
+        "      toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },"
+        "      contains(name) { return classes.has(name); },"
+        "    },"
+        "    setAttribute(k, v) { attrs[k] = String(v); },"
+        "    getAttribute(k) { return attrs[k] ?? null; },"
+        "    removeAttribute(k) { delete attrs[k]; },"
+        "    append(...nodes) { this.children.push(...nodes); },"
+        "    addEventListener(name, fn) { (handlers[name] = handlers[name] || []).push(fn); },"
+        "    dispatch(name, event = {}) { for (const fn of (handlers[name] || [])) fn(event); },"
+        "    getBoundingClientRect() { return { left: 0, top: 0, width: 200, height: 150 }; },"
+        "    getContext() { return { clearRect() {}, save() {}, restore() {}, beginPath() {}, arc() {}, stroke() {}, fill() {}, moveTo() {}, lineTo() {} }; },"
+        "  };"
+        "}"
+        "const dustSection = makeEl();"
+        "dustSection.open = true;"
+        "const brush = makeEl();"
+        "const hint = makeEl();"
+        "const imageFrame = makeEl();"
+        "global.addEventListener = () => {};"
+        "global.removeEventListener = () => {};"
+        "global.document = {"
+        "  getElementById(id) { return id === 'dustRemovalSection' ? dustSection : null; },"
+        "  createElement() { return makeEl(); },"
+        "  addEventListener() {},"
+        "};"
+        "global.globalThis = global;"
+        f"eval(fs.readFileSync({json.dumps(str(STATIC / 'features' / 'edit-heal.js'))}, 'utf8'));"
+        "const state = { optical_dust_detect: false, optical_dust_model: 'ml', dust_strokes: [] };"
+        "const feat = new global.NkcolorEditHealFeature.EditHealFeature({"
+        "  state,"
+        "  elements: { imageFrame, brush, hint },"
+        "  services: { displayedGeometry: () => ({}), cropGeometry: () => ({}), activeCapture: () => 'frame-a', commit: async () => {} },"
+        "});"
+        "feat.bind();"
+        "feat.toggleBrush(true);"
+        "const before = {"
+        "  brushActive: feat.brushActive,"
+        "  pressed: brush.getAttribute('aria-pressed'),"
+        "  activeClass: brush.classList.contains('active'),"
+        "  display: feat._canvas.style.display,"
+        "  pointerEvents: feat._canvas.style.pointerEvents,"
+        "  hintHidden: hint.hidden,"
+        "};"
+        "dustSection.open = false;"
+        "dustSection.dispatch('toggle');"
+        "feat._canvas.dispatch('pointerdown', { button: 0, clientX: 50, clientY: 50, preventDefault() {}, stopPropagation() {} });"
+        "const after = {"
+        "  brushActive: feat.brushActive,"
+        "  pressed: brush.getAttribute('aria-pressed'),"
+        "  activeClass: brush.classList.contains('active'),"
+        "  display: feat._canvas.style.display,"
+        "  pointerEvents: feat._canvas.style.pointerEvents,"
+        "  hintHidden: hint.hidden,"
+        "  strokeStarted: feat._stroke !== null,"
+        "};"
+        "process.stdout.write(JSON.stringify({ before, after }));"
+    )
+    res = subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True)
+    out = json.loads(res.stdout)
+    assert out["before"] == {
+        "brushActive": True,
+        "pressed": "true",
+        "activeClass": True,
+        "display": "block",
+        "pointerEvents": "auto",
+        "hintHidden": False,
+    }
+    assert out["after"] == {
+        "brushActive": False,
+        "pressed": "false",
+        "activeClass": False,
+        "display": "none",
+        "pointerEvents": "none",
+        "hintHidden": True,
+        "strokeStarted": False,
+    }
+
+
+

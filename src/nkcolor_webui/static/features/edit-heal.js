@@ -100,7 +100,12 @@
       if (dustSection) {
         if (dustSection.open) this._eyeOn = true;
         dustSection.addEventListener('toggle', () => {
-          this.toggleEye(Boolean(dustSection.open));
+          const isOpen = Boolean(dustSection.open);
+          if (!isOpen && this._brushActive) {
+            this._brushActive = false;
+            this._strokeCancel();
+          }
+          this.toggleEye(isOpen);
         });
       }
       document.addEventListener('nkcolor:selection-begin', () => {
