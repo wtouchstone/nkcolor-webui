@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nkcolor-webui"
-version = "0.1.0"
+version = "0.2.1"
 description = "Remote scanning and editing control center for nkscan and nkcolor"
 readme = "README.md"
 license = {text = "GPL-3.0-only"}
