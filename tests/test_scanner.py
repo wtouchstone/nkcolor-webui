@@ -116,6 +116,18 @@ def test_scan_command_covers_nkscan_controls():
     assert command[command.index("--overscan") + 1] == "315"
 
 
+def test_focus_position_uses_upstream_focus_flag():
+    command = build_scan_command(
+        "nkscan",
+        Path("/tmp/session/scan"),
+        {"film": "negative", "frames": [1], "focus_mode": "position", "focus_position": 120},
+    )
+
+    assert "--focus-position" not in command
+    idx = command.index("--focus")
+    assert command[idx : idx + 2] == ["--focus", "120"]
+
+
 def test_after_scan_mode_captures_infrared_without_cleaning():
     command = build_scan_command(
         "nkscan",
@@ -808,7 +820,7 @@ def test_thumbnail_discovery_uses_one_fresh_session_without_calibration_or_eject
         def close(self):
             self.close_calls += 1
 
-        def calibrate_shading(self):
+        def calibrate(self):
             raise RuntimeError("session is closed")
 
     class LiveSession:
@@ -817,7 +829,7 @@ def test_thumbnail_discovery_uses_one_fresh_session_without_calibration_or_eject
         def __init__(self):
             self.close_calls = 0
 
-        def calibrate_shading(self):
+        def calibrate(self):
             raise AssertionError("thumbnail discovery must not calibrate shading")
 
         def eject(self):

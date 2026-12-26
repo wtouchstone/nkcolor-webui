@@ -313,7 +313,7 @@ def build_scan_command(
         command.extend(("--focus", str(focus[0]), str(focus[1])))
     elif focus_mode == "position":
         command.extend(
-            ("--focus-position", str(_number(options.get("focus_position", 0), 0, 65535, "focus position")))
+            ("--focus", str(_number(options.get("focus_position", 0), 0, 65535, "focus position")))
         )
     elif focus_mode != "default":
         raise ValueError("unknown focus mode")
