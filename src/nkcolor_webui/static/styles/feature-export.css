@@ -9,4 +9,7 @@
 .upload-settings label:first-child{margin-top:0}
 .upload-settings label:last-child{margin-bottom:0}
 .upload-settings input{min-width:0;width:100%}
+.export-actions{display:flex;gap:8px;align-items:center}
+.export-actions .full-action{flex:1}
+
 

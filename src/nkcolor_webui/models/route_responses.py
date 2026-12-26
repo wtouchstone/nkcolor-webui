@@ -898,6 +898,28 @@ class ExportResponse:
 
 
 @dataclass(frozen=True)
+class ExportCancelResponse:
+    state: str = "cancelling"
+    extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
+
+    @classmethod
+    def from_mapping(cls, value: object) -> "ExportCancelResponse":
+        data = require_mapping(value, "export-cancel response")
+        if "state" not in data:
+            raise ValueError("export-cancel response needs state")
+        state = text(data["state"], "export-cancel state")
+        if state not in ("cancelling", "idle"):
+            raise ValueError("export-cancel state must be cancelling or idle")
+        return cls(state=state, extra_fields=extras_from(data, ("state",)))
+
+    def to_mapping(self) -> dict:
+        result = thaw_json(self.extra_fields)
+        assert isinstance(result, dict)
+        result["state"] = self.state
+        return result
+
+
+@dataclass(frozen=True)
 class ScannerEjectResponse:
     shared_state: SharedStateEnvelope
     message: str

@@ -33,6 +33,10 @@ except ImportError:  # pragma: no cover - exercised by builds without imagecodec
 EXPORT_EXTENSIONS = {name: value.extension for name, value in EXPORT_FORMATS.items()}
 
 
+class ExportCancelledError(RuntimeError):
+    """Raised when an export in progress is cancelled by the user."""
+
+
 class _ExportProfile:
     """Collect named elapsed times for one exported image."""
 
@@ -262,7 +266,17 @@ class ExportService:
         self._clock = clock
         self._progress_lock = threading.Lock()
         self._name_lock = threading.Lock()
+        self._cancel_lock = threading.Lock()
+        self._active_cancel_events: Set[threading.Event] = set()
         self._reserved_paths: Set[Path] = set()
+
+    def cancel_active(self) -> bool:
+        """Signal all active exports to cancel. Returns True if any were active."""
+        with self._cancel_lock:
+            events = list(self._active_cancel_events)
+        for event in events:
+            event.set()
+        return bool(events)
 
     def _profile(self, stage: str, **details: object) -> None:
         if self._profile_callback is not None:
@@ -353,8 +367,16 @@ class ExportService:
         active_capture_id = None
         active_index = None
         failed_stage = "setup"
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._active_cancel_events.add(cancel_event)
+
+        def check_cancelled() -> None:
+            if cancel_event.is_set() or getattr(work_context, "cancelled", False):
+                raise ExportCancelledError("Export cancelled.")
 
         try:
+            check_cancelled()
             immich = None
             immich_connect_ms = 0.0
             if request.upload.destination == "immich":
@@ -365,6 +387,7 @@ class ExportService:
                 )
                 immich_connect_ms = (self._clock() - stage_started) * 1000.0
             for item_index, requested_model in enumerate(request.items):
+                check_cancelled()
                 requested_item = requested_model.to_mapping()
                 profile = _ExportProfile(self._clock)
                 active_profile = profile
@@ -375,6 +398,7 @@ class ExportService:
                 failed_stage = "render"
 
                 def progress(phase, amount, *, _index=item_index):
+                    check_cancelled()
                     fraction = None
                     if amount is not None:
                         fraction = (
@@ -424,6 +448,7 @@ class ExportService:
                     frame=frame,
                 )
                 profile.add("naming", (self._clock() - stage_started) * 1000.0)
+                check_cancelled()
                 progress("writing file", 0.98)
                 failed_stage = "write"
                 with profile.measure("write_total"):
@@ -450,6 +475,7 @@ class ExportService:
                 )
 
                 if immich is not None:
+                    check_cancelled()
                     failed_stage = "upload-edited"
                     captured_at = datetime.fromtimestamp(
                         source_path.stat().st_mtime,
@@ -473,6 +499,7 @@ class ExportService:
                         }
                     )
                     if request.upload.raw_scans:
+                        check_cancelled()
                         failed_stage = "upload-raw"
                         progress("uploading raw scan", 0.995)
                         with profile.measure("upload_raw"):
@@ -517,6 +544,7 @@ class ExportService:
 
             album = None
             if immich is not None and request.upload.create_album:
+                check_cancelled()
                 self._activity("Creating Immich album", 0.999)
                 if work_context is not None:
                     work_context.progress(0.999, "Creating Immich album")
@@ -546,6 +574,43 @@ class ExportService:
                 "uploads": uploads,
                 "album": album,
             }
+        except ExportCancelledError:
+            self._activity("cancelled", None)
+            if active_profile is not None and active_item_started is not None:
+                active_profile.add("total", (self._clock() - active_item_started) * 1000.0)
+                self._profile(
+                    "item-cancelled",
+                    export_id=export_id,
+                    capture_id=active_capture_id,
+                    index=active_index,
+                    images=total,
+                    failed_stage=failed_stage,
+                    timings_ms=active_profile.snapshot(),
+                )
+            self._profile(
+                "batch-cancelled",
+                export_id=export_id,
+                images=total,
+                format=request.format,
+                bit_depth=request.bit_depth,
+                elapsed_ms=round((self._clock() - batch_started) * 1000.0, 1),
+            )
+            for path in reversed(created_files):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            for path in reservations - set(created_files):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            if remove_empty_destination:
+                try:
+                    destination.rmdir()
+                except OSError:
+                    pass
+            raise
         except Exception as error:
             self._activity("failed", None)
             if active_profile is not None and active_item_started is not None:
@@ -586,8 +651,15 @@ class ExportService:
                     pass
             raise
         finally:
+            with self._cancel_lock:
+                self._active_cancel_events.discard(cancel_event)
             with self._name_lock:
                 self._reserved_paths.difference_update(reservations)
 
 
-__all__ = ("EXPORT_EXTENSIONS", "ExportService", "write_export_image")
+__all__ = (
+    "EXPORT_EXTENSIONS",
+    "ExportCancelledError",
+    "ExportService",
+    "write_export_image",
+)

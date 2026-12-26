@@ -1419,3 +1419,10 @@ def test_preview_settings_have_honest_names_and_a_speed_readout():
     preferences = (STATIC / "features" / "preferences.js").read_text()
     assert "function renderPerformanceReadout(table, rows)" in preferences
     assert "renderPerformanceReadout($('clientProcessingReadout'),rows)" in (STATIC / "app.js").read_text()
+
+
+def test_disabled_selects_have_distinct_global_styling():
+    css = (STATIC / "styles" / "components-overrides.css").read_text()
+    assert "select:disabled{" in css
+    assert "opacity:" in css.split("select:disabled{", 1)[1].split("}", 1)[0]
+    assert "label:has(>select:disabled){" in css

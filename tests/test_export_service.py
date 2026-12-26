@@ -762,3 +762,48 @@ def test_grayscale_exports_are_one_channel_with_the_gray_profile(tmp_path, forma
             assert int(tif.pages[0].asarray()[0, 0]) == gray
     if format_name == "png":
         assert data[25] == 0  # colour type 0, gray
+
+
+def test_cancel_active_stops_export_in_progress_and_cleans_partial_files(tmp_path):
+    from nkcolor_webui.services.export_service import ExportCancelledError
+
+    source = _source(tmp_path)
+    destination = tmp_path / "cancelled-output"
+    activity = []
+    profiles = []
+    calls = 0
+
+    service = ExportService(
+        image_writer=_writer([]),
+        activity_callback=lambda phase, amount: activity.append((phase, amount)),
+        profile_callback=lambda stage, details: profiles.append((stage, details)),
+    )
+
+    assert service.cancel_active() is False
+
+    def render(requested_item, bit_depth, progress):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert service.cancel_active() is True
+            progress("mid-render", 0.5)
+        return np.zeros((2, 2, 3), dtype=np.uint16), {
+            "name": f"frame-{calls}.tiff",
+            "frame": None,
+        }, source
+
+    with pytest.raises(ExportCancelledError, match="Export cancelled"):
+        service.export(
+            {
+                "items": [{"id": "first"}, {"id": "second"}, {"id": "third"}],
+                "folder": str(destination),
+            },
+            project_root=None,
+            render_item=render,
+        )
+
+    assert calls == 2
+    assert destination.exists() is False
+    assert activity[-1] == ("cancelled", None)
+    assert any(stage == "batch-cancelled" for stage, _ in profiles)
+    assert service.cancel_active() is False

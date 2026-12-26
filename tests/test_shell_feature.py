@@ -558,3 +558,29 @@ def test_a_long_header_task_name_keeps_its_start_and_end():
     assert result["text"].endswith("(006).tiff")
     assert "…" in result["text"]
     assert result["list"] == name
+
+
+def test_activate_edit_keeps_rail_scroll_set_by_workspace_set_active(browser):
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ShellFeature} = NkcolorShellFeature;
+          const made = makeShell();
+          made.workspaces.edit.setActive = active => {
+            if (active) made.elements.editRail.scrollTop = 120;
+          };
+          const feature = new ShellFeature({
+            elements: made.elements,
+            workspaces: made.workspaces,
+            localStorage: made.storage,
+          }).bind();
+          made.elements.editRail.scrollTop = 0;
+          await feature.activate('edit');
+          const railScroll = made.elements.editRail.scrollTop;
+          feature.dispose();
+          return {railScroll};
+        })()
+        """
+    )
+
+    assert result == {"railScroll": 120}

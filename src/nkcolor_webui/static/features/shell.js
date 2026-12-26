@@ -206,10 +206,12 @@
         const active = tabName === name;
         this._elements.panels[tabName].classList.toggle('active', active);
         this._elements.mainLayout.classList.toggle(`${tabName}-mode`, active);
-        const workspace = this._workspaces[tabName];
-        if (workspace) workspace.setActive(active);
       }
       this._restoreViewState(snapshot, selected);
+      for (const tabName of TAB_ORDER) {
+        const workspace = this._workspaces[tabName];
+        if (workspace) workspace.setActive(tabName === name);
+      }
       return selected;
     }
 

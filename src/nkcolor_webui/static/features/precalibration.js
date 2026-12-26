@@ -1323,12 +1323,37 @@
       return true;
     }
 
+    _recreateDensityChannelSelect(targetDocument) {
+      const current = this._densityElements.channel;
+      if (!current || !current.parentNode || !targetDocument?.createElement) return;
+      const replacement = targetDocument.createElement('select');
+      for (const attr of Array.from(current.attributes || [])) {
+        replacement.setAttribute(attr.name, attr.value);
+      }
+      replacement.disabled = Boolean(current.disabled);
+      for (const option of Array.from(current.options || [])) {
+        const nextOption = targetDocument.createElement('option');
+        nextOption.value = option.value;
+        nextOption.textContent = option.textContent;
+        nextOption.disabled = Boolean(option.disabled);
+        replacement.append(nextOption);
+      }
+      replacement.value = current.value;
+      replacement.onchange = () => this.drawDensity();
+      current.onchange = null;
+      current.replaceWith(replacement);
+      this._densityElements.channel = replacement;
+    }
+
     _restoreDensityEditor(redraw = true) {
       if (!this._densityEnabled) return;
       if (this.densityPopupWatch) root.clearInterval(this.densityPopupWatch);
       this.densityPopupWatch = 0;
       const {editor, home, popout} = this._densityElements;
-      if (editor.parentElement !== home) home.append(editor);
+      if (editor.parentElement !== home) {
+        home.append(editor);
+        this._recreateDensityChannelSelect(home.ownerDocument);
+      }
       this.densityPopup = null;
       popout.textContent = 'Pop out';
       popout.title = 'Open a large density editor';
@@ -1366,6 +1391,7 @@
       host.className = 'density-curve-popup-body';
       popup.document.body.replaceChildren(host);
       host.append(this._densityElements.editor);
+      this._recreateDensityChannelSelect(popup.document);
       const button = this._densityElements.popout;
       button.textContent = 'Return';
       button.title = 'Return the density editor to the main window';

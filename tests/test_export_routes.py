@@ -138,3 +138,42 @@ def test_export_post_returns_none_for_an_unmatched_path():
     assert state.work_queue.calls == []
     assert state.export_calls == []
     assert state.activity == []
+
+
+def test_export_cancel_route_calls_state_cancel_export():
+    class CancelState(FakeExportState):
+        def __init__(self):
+            super().__init__(result=_result())
+            self.cancel_calls = 0
+
+        def cancel_export(self):
+            self.cancel_calls += 1
+            return {"state": "cancelling"}
+
+    state = CancelState()
+    response = export_routes.post(
+        HttpRequest.from_target("POST", "/api/export/cancel", {}), state
+    )
+
+    assert response.status == 200
+    assert json.loads(response.body) == {"state": "cancelling"}
+    assert state.cancel_calls == 1
+
+
+def test_export_post_returns_conflict_when_export_is_cancelled():
+    from nkcolor_webui.services.export_service import ExportCancelledError
+
+    class CancelledState(FakeExportState):
+        def export_images(self, payload, context):
+            self.export_calls.append((payload, context))
+            raise ExportCancelledError("Export cancelled.")
+
+    state = CancelledState()
+    response = export_routes.post(_request(), state)
+
+    assert response.status == 409
+    assert json.loads(response.body) == {
+        "error": "Export cancelled.",
+        "cancelled": True,
+    }
+    assert state.activity == [("cancelled", None)]

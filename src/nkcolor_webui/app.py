@@ -163,7 +163,7 @@ from .services.chart_mark_service import ChartMarkService
 from .services.grey_pick_service import GreyPickService
 from .services.roll_analysis_service import RollAnalysisService
 from .services.roll_negative_service import RollNegativeService
-from .services.export_service import ExportService, write_export_image
+from .services.export_service import ExportCancelledError, ExportService, write_export_image
 from .models.scan import DEFAULT_SCAN_QUARTER_TURNS
 from .nikon_evidence import nikon_monochrome, nikon_note, slide_note
 from nkcolor.nikon.slides import capture_slide
@@ -4779,6 +4779,17 @@ class State:
             "items": items_snapshot,
         }
 
+    def cancel_export(self) -> Dict[str, object]:
+        """Request cancellation of any export currently in progress."""
+        cancelled = self.export_service.cancel_active()
+        log_status(
+            LOGGER,
+            "NKCOLOR_EXPORT",
+            "cancel-requested",
+            active=cancelled,
+        )
+        return {"state": "cancelling" if cancelled else "idle"}
+
     def export_images(
         self,
         data: Dict[str, object],
@@ -4914,6 +4925,15 @@ class State:
                 work_context=work_context,
                 export_id=export_id,
             )
+        except ExportCancelledError:
+            log_status(
+                LOGGER,
+                "NKCOLOR_EXPORT",
+                "cancelled",
+                export_id=export_id,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+            )
+            raise
         except Exception as error:
             log_status(
                 LOGGER,

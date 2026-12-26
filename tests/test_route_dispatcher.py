@@ -21,7 +21,8 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-12-16: +1 for optical dust mask overlay (/api/library/dust-mask.jpg).
     # 2026-12-18: +1 for dust training/tuning feedback log (/api/library/dust-feedback).
     # 2026-12-18: +1 for remote server restart (/api/server/restart).
-    assert len(route_keys()) == len(ROUTES) == 81
+    # 2026-12-25: +1 for cancelling an active export (/api/export/cancel).
+    assert len(route_keys()) == len(ROUTES) == 82
 
 
 def test_dispatch_table_assigns_each_path_once():

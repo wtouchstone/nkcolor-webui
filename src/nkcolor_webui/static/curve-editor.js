@@ -378,6 +378,8 @@
           added = true;
         }
       }
+      const endpoint = !this.ring(selection) && (index === 0 || index === points.length - 1);
+      const anchor = endpoint ? pointer.map(clamp01) : pointer;
       this.drag = {
         pointerId: event.pointerId,
         selection,
@@ -387,8 +389,8 @@
         offset: added
           ? [0, 0]
           : [
-            points[index][0] - pointer[0],
-            (this.ring(selection) ? this.ringY(points[index][1]) : this.shownY(selection, points, index)) - pointer[1],
+            points[index][0] - anchor[0],
+            (this.ring(selection) ? this.ringY(points[index][1]) : this.shownY(selection, points, index)) - anchor[1],
           ],
         before,
         removed: false,
@@ -432,6 +434,11 @@
         return;
       }
       let [x, y] = raw.map(clamp01);
+      if (!interior && drag.axis !== 'x') {
+        const snap = 4 / this.options.contentHeight;
+        if (y >= 1 - snap) y = 1;
+        else if (y <= snap) y = 0;
+      }
       // The endGap option keeps the two end points of a two-point curve at
       // least that far apart, as Nikon Scan's black and white input points.
       const margin = points.length === 2 && this.options.endGap > 0.005 ? this.options.endGap : 0.005;

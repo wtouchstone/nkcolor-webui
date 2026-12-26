@@ -138,11 +138,14 @@
         if (!element) throw new Error(`export feature cannot find ${id}`);
         this._elements[id] = element;
       }
+      this._elements.exportCancelButton = this._lookup('exportCancelButton') || null;
       this._bound = false;
       this._active = false;
+      this._cancelRequested = false;
       this._destinationChanged = () => this.syncDestination();
       this._albumChanged = () => this.syncDestination();
       this._exportClicked = () => this.export();
+      this._cancelClicked = () => this.cancel();
       this._formatChanged = () => this.syncFormat();
       this._bitDepthChanged = () => {
         this._bitDepths[this._elements.exportFormat.value] = Number(this._elements.exportBitDepth.value);
@@ -163,6 +166,9 @@
       this._elements.uploadDestination.addEventListener('change', this._destinationChanged);
       this._elements.immichCreateAlbum.addEventListener('change', this._albumChanged);
       this._elements.exportButton.addEventListener('click', this._exportClicked);
+      if (this._elements.exportCancelButton) {
+        this._elements.exportCancelButton.addEventListener('click', this._cancelClicked);
+      }
       this._elements.exportFormat.addEventListener('change', this._formatChanged);
       this._elements.exportBitDepth.addEventListener('change', this._bitDepthChanged);
       this.syncDestination();
@@ -176,6 +182,9 @@
       this._elements.uploadDestination.removeEventListener('change', this._destinationChanged);
       this._elements.immichCreateAlbum.removeEventListener('change', this._albumChanged);
       this._elements.exportButton.removeEventListener('click', this._exportClicked);
+      if (this._elements.exportCancelButton) {
+        this._elements.exportCancelButton.removeEventListener('click', this._cancelClicked);
+      }
       this._elements.exportFormat.removeEventListener('change', this._formatChanged);
       this._elements.exportBitDepth.removeEventListener('change', this._bitDepthChanged);
       this._clearEncodingControls();
@@ -369,6 +378,20 @@
       return items.map(item => ({id: item.id}));
     }
 
+    async cancel() {
+      if (!this._active || this._cancelRequested) return;
+      this._cancelRequested = true;
+      if (this._elements.exportCancelButton) {
+        this._elements.exportCancelButton.disabled = true;
+      }
+      this._elements.exportStatus.textContent = 'Cancelling export…';
+      try {
+        await this._request('/api/export/cancel', {});
+      } catch (error) {
+        this._elements.exportStatus.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+
     async export() {
       if (this._active) return;
       const selection = selectedItems(this._getSelection());
@@ -379,13 +402,22 @@
       const items = this.prepareTargets(selection);
       const uploading = this._elements.uploadDestination.value === 'immich';
       this._active = true;
+      this._cancelRequested = false;
       this._elements.exportButton.disabled = true;
+      if (this._elements.exportCancelButton) {
+        this._elements.exportCancelButton.classList.remove('hidden');
+        this._elements.exportCancelButton.disabled = false;
+      }
       this._elements.exportStatus.textContent = `Exporting ${items.length} image${items.length === 1 ? '' : 's'} at full resolution…`;
       this._elements.exportResults.replaceChildren();
       try {
         if (this._flushState && !(await this._flushState())) {
           this._elements.exportStatus.textContent =
             'Could not save your edits to the server. Nothing was exported.';
+          return;
+        }
+        if (this._cancelRequested) {
+          this._elements.exportStatus.textContent = 'Export cancelled.';
           return;
         }
         const payload = this._serializeRequest({
@@ -412,7 +444,12 @@
         this._elements.exportStatus.textContent = error instanceof Error ? error.message : String(error);
       } finally {
         this._active = false;
+        this._cancelRequested = false;
         this._elements.exportButton.disabled = false;
+        if (this._elements.exportCancelButton) {
+          this._elements.exportCancelButton.classList.add('hidden');
+          this._elements.exportCancelButton.disabled = false;
+        }
       }
     }
 

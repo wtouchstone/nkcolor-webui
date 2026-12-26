@@ -390,6 +390,13 @@ ROUTES = (
     RouteBoundary("POST", "/api/export", "ExportRequest", "ExportResponse", "json"),
     RouteBoundary(
         "POST",
+        "/api/export/cancel",
+        "EmptyJsonRequest",
+        "ExportCancelResponse",
+        "json",
+    ),
+    RouteBoundary(
+        "POST",
         "/api/scanner/cancel",
         "EmptyJsonRequest",
         "ScannerCancelResponse",

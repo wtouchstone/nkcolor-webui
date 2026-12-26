@@ -76,8 +76,8 @@
     // became a new point in the curve editor after the release (user report,
     // 2026-11-25: a white point dragged left along the top). The same rule
     // as nkcolor/density_curves.py.
-    if (curve.length > 2 && x[x.length - 1] < 1 - EDGE && curve[curve.length - 1][1] === curve[curve.length - 2][1]) curve.pop();
-    if (curve.length > 2 && x[0] > EDGE && curve[0][1] === curve[1][1]) curve.shift();
+    if (curve.length > 2 && x[x.length - 1] < 1 - EDGE && Math.abs(curve[curve.length - 1][1] - curve[curve.length - 2][1]) <= EDGE) curve.pop();
+    if (curve.length > 2 && x[0] > EDGE && Math.abs(curve[0][1] - curve[1][1]) <= EDGE) curve.shift();
     return curve;
   }
 

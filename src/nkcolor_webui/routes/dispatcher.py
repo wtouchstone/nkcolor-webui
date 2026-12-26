@@ -95,6 +95,7 @@ POST_HANDLERS: Mapping[str, Callable] = MappingProxyType({
     "/api/library/dust-tiles/tile": project.post,
     "/api/library/dust-feedback": project.post,
     "/api/export": export.post,
+    "/api/export/cancel": export.post,
     "/api/scanner/cancel": scanner.post,
     "/api/scanner/eject": scanner.post,
     "/api/scanner/calibrate": scanner.post,
