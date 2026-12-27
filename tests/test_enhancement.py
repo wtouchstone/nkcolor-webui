@@ -59,7 +59,7 @@ def test_cms_change_reuses_cached_inversion_and_enhancement():
         def __init__(self):
             self.calls = {"inversion": 0, "enhancement": 0, "cms": 0}
 
-        def render_preview_inversion(self, settings, quality, recovery_bounds):
+        def render_preview_inversion(self, settings, quality, recovery_bounds, max_pixels=None):
             self.calls["inversion"] += 1
             return self.sources[quality], {"render_ms": 1.0, "final_exposures": [1, 1, 1]}
 
