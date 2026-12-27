@@ -36,10 +36,10 @@ def phase11_server_characterization():
     )
     precalibration = benchmark.SavedEdit(benchmark.PRECAL_EDIT)
     session = benchmark.NikonEditSession(PHASE0_CAPTURE)
-    first_display, _metadata = benchmark.render_edit(session, identity, "display")
-    edited, _metadata = benchmark.render_edit(session, output_edit, "display")
+    first_display, _metadata = benchmark.render_edit(session, identity, "thumbnail")
+    edited, _metadata = benchmark.render_edit(session, output_edit, "thumbnail")
     _parameters, _preoutput, tables = session._build(precalibration.settings)
-    precalibration_display, _metadata = benchmark.render_edit(session, precalibration, "display")
+    precalibration_display, _metadata = benchmark.render_edit(session, precalibration, "thumbnail")
 
     bounds = session.absolute_density_bounds()
     sessions = [session]
@@ -69,7 +69,7 @@ def phase11_server_characterization():
                 background_ready.set()
         if not release_background.wait(timeout=30):
             raise TimeoutError("background render gate did not open")
-        return benchmark.render_thumbnail(item, precalibration, quality="display")
+        return benchmark.render_thumbnail(item, precalibration, quality="thumbnail")
 
     futures = [
         queue.submit(
@@ -87,7 +87,7 @@ def phase11_server_characterization():
         foreground = queue.submit(
             "current image",
             benchmark.WorkPriority.IMMEDIATE,
-            lambda _context: benchmark.render_edit(session, identity, "display")[0],
+            lambda _context: benchmark.render_edit(session, identity, "thumbnail")[0],
             category="image",
         )
         foreground_pixels = foreground.result(timeout=30)

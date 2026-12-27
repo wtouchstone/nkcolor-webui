@@ -36,14 +36,14 @@ def test_tab_switch_during_active_render_keeps_the_selected_workspace(browser):
             editWorkspace.hydrate({available:true,activeId:item.id,libraryItems},{render:false});
             document.querySelector('.tab[data-tab="edit"]').click();
             await new Promise(resolve=>setTimeout(resolve,0));
-            const queued=queueRender('display');
+            const queued=queueRender('editor');
             await new Promise(resolve=>setTimeout(resolve,0));
             const during={active:editRenderFeature.active,busy:document.body.classList.contains('busy'),
               tab:shellFeature.activeTab};
             document.querySelector('.tab[data-tab="precalibration"]').click();
             await new Promise(resolve=>setTimeout(resolve,0));
             resolveRender(new Response(new Blob(['rendered'],{type:'image/jpeg'}),{headers:{
-              'X-Nkcolor-Quality':'display','X-Nkcolor-Render-Ms':'12',
+              'X-Nkcolor-Quality':'editor','X-Nkcolor-Render-Ms':'12',
               'X-Nkcolor-Exposures':'1/1/1','X-Nkcolor-Crop':'null'}}));
             await editRenderFeature.whenIdle();
             return{queued,during,after:{tab:shellFeature.activeTab,

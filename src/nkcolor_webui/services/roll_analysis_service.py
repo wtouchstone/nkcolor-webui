@@ -50,9 +50,9 @@ IDENTITY = {name: [[0.0, 0.0], [1.0, 1.0]] for name in ("red", "green", "blue")}
 #: A frame's light (user direction, 2026-11-18): the four lights, or
 #: "exclude", which keeps the frame out of Neutralize.
 LIGHTS = process_correction.FRAME_LIGHTS + (process_correction.EXCLUDE,)
-#: Keep every this-many-th picture pixel. The analyses use histograms and
-#: medians, so a quarter of the display pixels gives the same result.
-STRIDE = 4
+#: Keep every picture pixel from the 480 px thumbnail source, matching the
+#: sample density previously taken from every fourth pixel of the 1000 px tier.
+STRIDE = 1
 TASKS = ("collect", "neutralize")
 #: The frame lights, saved apart from the analysis (user direction,
 #: 2026-11-27: "auto-populate daylight into all the films without the need
@@ -88,7 +88,7 @@ def frame_signature(path: Path) -> Dict[str, object]:
 
 
 def picture_sample(image: np.ndarray, analysis_rect=None) -> np.ndarray:
-    """The fixed sample of a display-size image's picture pixels, one row each."""
+    """The fixed sample of a thumbnail-size image's picture pixels, one row each."""
     rows = roll_negative.picture(
         np.asarray(image)[..., :3], analysis_rect=analysis_rect
     ).reshape(-1, 3)
@@ -471,9 +471,9 @@ class RollAnalysisService:
         for path in [Path(path) for path in paths]:
             editor = open_editor(path)
             context = NikonFrameContext.from_capture(editor.bundle)
-            display = editor.sources["display"]
+            thumbnail = editor.sources["thumbnail"]
             rows = picture_sample(
-                display, analysis_rect=context.default_analysis_rectangle()
+                thumbnail, analysis_rect=context.default_analysis_rectangle()
             ).astype(np.uint16)
             reference = np.asarray(context.scan_density_reference(), dtype=np.float64)
             samples.append(rows)

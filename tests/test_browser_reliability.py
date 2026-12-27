@@ -325,7 +325,7 @@ def test_crop_mode_guards_render_overwrite_and_debug_crop_base_key(browser):
               createImage: () => new Image(),
             },
           });
-          render.queue('display', false);
+          render.queue('editor', false);
           // User opens Crop & Rotate while /api/render is still in flight.
           cropActive = true;
           resolveFetch({
@@ -503,7 +503,7 @@ def test_precal_client_aborts_waiting_area_check_and_deduplicates_benchmark(brow
           const waiting = renderer._renderRgbaOnce(
             {id: 'cap-1', scan_hash: 'h1', nikon_available: true},
             {cms: true},
-            {area: 'editor', quality: 'display', applyGeometry: false, signal: controller.signal},
+            {area: 'editor', quality: 'editor', applyGeometry: false, signal: controller.signal},
           );
           await new Promise(r => setTimeout(r, 10));
           const waitersBeforeAbort = renderer._areaWaiters.editorCms.length;

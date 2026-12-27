@@ -69,7 +69,7 @@ _RENDER_FIELDS = (
 @dataclass(frozen=True)
 class RenderRequest:
     edit: EditInput
-    quality: str = "draft"
+    quality: str = "editor"
     preview_resolution: str = "fast"
     edit_preview_pixels: int = 1800
     client_geometry: bool = False
@@ -78,9 +78,9 @@ class RenderRequest:
     @classmethod
     def from_mapping(cls, value: object) -> "RenderRequest":
         data = require_mapping(value, "render request")
-        quality = text(data.get("quality", "draft"), "render quality")
-        if quality not in ("draft", "display", "editor"):
-            raise ValueError("render quality must be draft, display, or editor")
+        quality = text(data.get("quality", "editor"), "render quality")
+        if quality not in ("thumbnail", "editor"):
+            raise ValueError("render quality must be thumbnail or editor")
         preview_resolution = text(
             data.get("preview_resolution", "fast"), "preview resolution"
         )
@@ -89,8 +89,8 @@ class RenderRequest:
         preview_pixels = integer(
             data.get("edit_preview_pixels", 1800), "edit preview pixels"
         )
-        if preview_pixels < 280 or preview_pixels > 2400:
-            raise ValueError("edit preview pixels must be from 280 through 2400")
+        if preview_pixels < 600 or preview_pixels > 2400:
+            raise ValueError("edit preview pixels must be from 600 through 2400")
         edit_data = {key: item for key, item in data.items() if key not in _RENDER_FIELDS}
         return cls(
             edit=EditInput.from_mapping(edit_data),

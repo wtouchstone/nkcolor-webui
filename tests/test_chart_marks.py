@@ -830,7 +830,7 @@ def test_the_analysis_opens_a_frame_from_its_saved_previews(tmp_path, monkeypatc
     app_module.State._roll_analysis_editor(state, frame)
     assert opened[-1]["preview_qualities"] == () and "preview_sources" not in opened[-1]
     previews = {name: np.full((4 * size, 6 * size, 3), size, np.uint16)
-                for name, size in (("draft", 1), ("display", 2), ("editor", 3))}
+                for name, size in (("thumbnail", 2), ("editor", 3))}
     PreparedImageStore(tmp_path / "meta" / "nkcolor").save(
         "cache", frame, previews, np.zeros((3, 2), np.float32), (40, 60, 3), None,
     )

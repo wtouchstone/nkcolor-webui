@@ -203,7 +203,7 @@ def test_render_keys_change_only_when_a_measurement_is_applied():
 
 def test_the_preview_cache_adds_the_fringe_stage_only_with_a_measurement():
     editor = SimpleNamespace(
-        sources={"display": np.zeros((4, 4, 3), np.uint16)},
+        sources={"thumbnail": np.zeros((4, 4, 3), np.uint16)},
         full_source_shape=(4, 4, 3),
         _source_path="frame.tiff",
     )
@@ -344,11 +344,11 @@ class PictureEditor:
         self.calls.append("full-base")
         return self.picture.copy(), {"render_ms": 1.0, "final_exposures": [1, 1, 1], "timings_ms": {}}
 
-    def render_preview_inversion(self, settings, quality="editor", recovery_bounds=None):
+    def render_preview_inversion(self, settings, quality="editor", recovery_bounds=None, max_pixels=None):
         small = cv2.resize(self.picture, (450, 300), interpolation=cv2.INTER_AREA)
         return small, {"render_ms": 1.0, "final_exposures": [1, 1, 1]}
 
-    def render_post_cms(self, settings, quality="display", recovery_bounds=None):
+    def render_post_cms(self, settings, quality="thumbnail", recovery_bounds=None, max_pixels=None):
         return self.render_preview_inversion(settings, quality, recovery_bounds)
 
     @staticmethod
@@ -399,8 +399,8 @@ def test_every_render_path_applies_the_measurement_after_cms(monkeypatch):
     assert np.array_equal(exported, expected)
     assert np.array_equal(app.render_export_pixels(editor, plain, (0, 0, 1, 1), 16), picture)
 
-    assert app.render_edited_thumbnail(editor, plain, (0, 0, 1, 1), "display") != \
-        app.render_edited_thumbnail(editor, corrected, (0, 0, 1, 1), "display")
+    assert app.render_edited_thumbnail(editor, plain, (0, 0, 1, 1), "thumbnail") != \
+        app.render_edited_thumbnail(editor, corrected, (0, 0, 1, 1), "thumbnail")
 
 
 def test_an_open_packed_scan_is_measured_in_the_background_and_then_rendered_with_it(tmp_path):

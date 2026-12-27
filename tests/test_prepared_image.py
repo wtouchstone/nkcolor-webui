@@ -14,12 +14,12 @@ def test_prepared_image_round_trip_and_source_invalidation(tmp_path):
     store = PreparedImageStore(tmp_path / "prepared")
     sources = {
         "draft": np.zeros((2, 3, 3), dtype=np.uint16),
-        "display": np.ones((3, 4, 3), dtype=np.uint16),
+        "thumbnail": np.ones((3, 4, 3), dtype=np.uint16),
         "editor": np.full((4, 5, 3), 2, dtype=np.uint16),
     }
     infrared_sources = {
         "draft": np.full((2, 3), 3, dtype=np.uint16),
-        "display": np.full((3, 4), 4, dtype=np.uint16),
+        "thumbnail": np.full((3, 4), 4, dtype=np.uint16),
         "editor": np.full((4, 5), 5, dtype=np.uint16),
     }
     bounds = np.asarray(((0, 1), (1, 2), (2, 3)), dtype=np.float32)
@@ -55,7 +55,7 @@ def test_old_prepared_image_keeps_pixels_and_replaces_density_bounds(tmp_path):
     store = PreparedImageStore(tmp_path / "prepared")
     sources = {
         quality: np.full((2, 3, 3), 1000, dtype=np.uint16)
-        for quality in ("draft", "display", "editor")
+        for quality in ("thumbnail", "editor")
     }
     bounds = np.asarray(((0, 1), (1, 2), (2, 3)), dtype=np.float32)
     store.save("item", source, sources, bounds, (2, 3, 3))
@@ -82,7 +82,7 @@ def test_prepared_render_round_trip(tmp_path):
     store = PreparedImageStore(tmp_path / "prepared")
     sources = {
         quality: np.zeros((2, 3, 3), dtype=np.uint16)
-        for quality in ("draft", "display", "editor")
+        for quality in ("thumbnail", "editor")
     }
     store.save("item", source, sources, np.zeros((3, 2)), (2, 3, 3))
     payload = {"cms": False, "curves": {"red": [[0, 0], [1, 1]]}}
@@ -137,7 +137,7 @@ def test_stored_renders_are_keyed_by_the_build(monkeypatch):
 
 
 def _three(shape=(2, 3, 3), value=7):
-    return {quality: np.full(shape, value, dtype=np.uint16) for quality in ("draft", "display", "editor")}
+    return {quality: np.full(shape, value, dtype=np.uint16) for quality in ("thumbnail", "editor")}
 
 
 def test_prepared_previews_load_on_first_use_and_keep_the_bounds_key(tmp_path):
@@ -147,7 +147,7 @@ def test_prepared_previews_load_on_first_use_and_keep_the_bounds_key(tmp_path):
     source = tmp_path / "scan.tiff"
     source.write_bytes(b"pixels")
     store = PreparedImageStore(tmp_path / "prepared")
-    infrared = {quality: np.full((2, 3), 9, dtype=np.uint16) for quality in ("draft", "display", "editor")}
+    infrared = {quality: np.full((2, 3), 9, dtype=np.uint16) for quality in ("thumbnail", "editor")}
     bounds = np.asarray(((0, 1), (1, 2), (2, 3)), dtype=np.float32)
     store.save("item", source, _three(), bounds, (2, 3, 3), infrared_sources=infrared,
                density_bounds_key="key-1")
@@ -159,7 +159,7 @@ def test_prepared_previews_load_on_first_use_and_keep_the_bounds_key(tmp_path):
     assert loaded.sources.shape("editor") == (2, 3, 3)
     assert not loaded.sources.loaded("editor")
     assert int(loaded.sources["editor"][0, 0, 0]) == 7
-    assert int(loaded.infrared_sources["display"][0, 0]) == 9
+    assert int(loaded.infrared_sources["thumbnail"][0, 0]) == 9
 
     store.update_density_bounds("item", source, bounds + 1, "key-2")
     again = store.load("item", source)
@@ -174,13 +174,13 @@ def test_a_damaged_preview_fails_when_it_is_read(tmp_path):
     store.save("item", source, _three(), np.zeros((3, 2)), (2, 3, 3))
     import json
     folder = tmp_path / "prepared" / "item"
-    listed = json.loads((folder / "prepared.json").read_text())["files"]["display"]
+    listed = json.loads((folder / "prepared.json").read_text())["files"]["thumbnail"]
     np.save(folder / listed, np.zeros((5, 5, 3), dtype=np.uint16))
 
     loaded = store.load("item", source)
-    assert int(loaded.sources["draft"][0, 0, 0]) == 7
-    with pytest.raises(ValueError, match="display"):
-        loaded.sources["display"]
+    assert int(loaded.sources["editor"][0, 0, 0]) == 7
+    with pytest.raises(ValueError, match="thumbnail"):
+        loaded.sources["thumbnail"]
 
 
 def test_old_metadata_gets_array_records_and_the_cache_follows_the_file(tmp_path):
@@ -213,7 +213,7 @@ def test_the_headroom_grid_is_kept_with_the_prepared_previews(tmp_path):
     source = tmp_path / "scan.tiff"
     source.write_bytes(b"scan")
     store = PreparedImageStore(tmp_path / "prepared")
-    sources = {name: np.full((2, 3, 3), 100, np.uint16) for name in ("draft", "display", "editor")}
+    sources = {name: np.full((2, 3, 3), 100, np.uint16) for name in ("thumbnail", "editor")}
     store.save("item", source, sources, np.zeros((3, 2)), (2, 3, 3))
     assert store.load("item", source).headroom is None
     grid = np.arange(4 * 5 * 3, dtype=np.uint16).reshape(4, 5, 3)
@@ -241,7 +241,7 @@ def test_a_rescan_never_writes_over_a_mapped_preview(tmp_path, monkeypatch):
     folder = tmp_path / "prepared" / "item"
     first = json.loads((folder / "prepared.json").read_text())["files"]
     opened = store.load("item", source)
-    assert int(opened.sources["display"][0, 0, 0]) == 7
+    assert int(opened.sources["thumbnail"][0, 0, 0]) == 7
 
     # Windows: a mapped file can be neither replaced nor removed
     mapped = {folder / name for name in first.values()}
@@ -261,13 +261,13 @@ def test_a_rescan_never_writes_over_a_mapped_preview(tmp_path, monkeypatch):
     monkeypatch.setattr(prepared_image.Path, "unlink", unlink)
 
     source.write_bytes(b"new pixels")  # the rescan
-    rescanned = {quality: np.full((2, 3, 3), 9, dtype=np.uint16) for quality in ("draft", "display", "editor")}
+    rescanned = {quality: np.full((2, 3, 3), 9, dtype=np.uint16) for quality in ("thumbnail", "editor")}
     store.save("item", source, rescanned, np.zeros((3, 2)), (2, 3, 3))
     second = json.loads((folder / "prepared.json").read_text())["files"]
 
     assert set(first.values()).isdisjoint(second.values())
-    assert int(store.load("item", source).sources["display"][0, 0, 0]) == 9
-    assert int(opened.sources["display"][0, 0, 0]) == 7
+    assert int(store.load("item", source).sources["thumbnail"][0, 0, 0]) == 9
+    assert int(opened.sources["thumbnail"][0, 0, 0]) == 7
     # The mapped files stay until a later save can remove them
     assert all((folder / name).exists() for name in first.values())
     mapped.clear()

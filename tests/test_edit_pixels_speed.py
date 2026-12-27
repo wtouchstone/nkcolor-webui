@@ -168,7 +168,7 @@ def test_an_output_edit_reuses_the_base_and_a_base_setting_fetches_a_new_one(pag
           const id=()=>[[0,0],[1,1]];
           const edit=()=>({curves:{red:id(),green:id(),blue:id()},matrix:[[1,0,0],[0,1,0],[0,0,1]],light:'tungsten',
             analysis_rect:null,density_bounds:null,output:{curves:{master:id()}},cms:true,highlight_recovery:false,
-            enhancement:{gem:0,roc:0,dee:{enabled:false}},infrared_dust:'off',edit_preview_pixels:1800,quality:'display'});
+            enhancement:{gem:0,roc:0,dee:{enabled:false}},infrared_dust:'off',edit_preview_pixels:1800,quality:'editor'});
           const feature=new NkcolorEditPixelsFeature.EditPixelsFeature({
             elements:{liveCanvas:canvas},objectUrls:{set:()=>'',delete:()=>true},
             curves:{evaluate:NkcolorCurveEditor.evaluateCurve,curveIsIdentity:()=>true,hueCurveIsIdentity:NkcolorHueCurve.hueCurveIsIdentity},

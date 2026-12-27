@@ -125,7 +125,7 @@ process.stdout.write(JSON.stringify(Array.from(new Uint8ClampedArray(answer.rgba
 def test_client_worker_builds_exact_tables_and_cml4_pixels_from_meter_data(tmp_path, capture):
     if not capture.exists():
         pytest.skip("the complete Nikon capture is not available")
-    editor = NikonEditSession(capture, draft_size=96, display_size=128, editor_size=160)
+    editor = NikonEditSession(capture, thumbnail_size=128, editor_size=160)
     bounds = editor.absolute_density_bounds()
     raw = {
         "cms": True,
@@ -139,8 +139,8 @@ def test_client_worker_builds_exact_tables_and_cml4_pixels_from_meter_data(tmp_p
     }
     settings = EditSettings.from_mapping(raw)
     model = editor.precalibration_builder.build(settings)
-    expected_codes = editor.nikon_renderer.corrected_codes(editor.sources["draft"], model)
-    base, _metadata = editor.render_preview_base(settings, quality="draft")
+    expected_codes = editor.nikon_renderer.corrected_codes(editor.sources["thumbnail"], model)
+    base, _metadata = editor.render_preview_base(settings, quality="thumbnail")
     expected = ((base.astype(np.uint32) + 128) // 257).astype(np.uint8)
     assets = editor.precalibration_builder.assets
     asset_bytes = b"".join((
@@ -168,7 +168,7 @@ def test_client_worker_builds_exact_tables_and_cml4_pixels_from_meter_data(tmp_p
     )
     cml4_path.write_bytes(b"".join(cml4_parts))
     meter_path.write_bytes(np.ascontiguousarray(editor.meter_pixels, dtype="<u2").tobytes())
-    source_path.write_bytes(np.ascontiguousarray(editor.sources["draft"], dtype="<u2").tobytes())
+    source_path.write_bytes(np.ascontiguousarray(editor.sources["thumbnail"], dtype="<u2").tobytes())
     context = editor.frame_context
     metadata = {
         "profile": context.profile.name,
@@ -183,7 +183,7 @@ def test_client_worker_builds_exact_tables_and_cml4_pixels_from_meter_data(tmp_p
         "reference": context.reference.tolist(),
         "span": context.span.tolist(),
     }
-    source = editor.sources["draft"]
+    source = editor.sources["thumbnail"]
     script = """
 const fs=require('fs'),vm=require('vm'),{performance}=require('perf_hooks'),crypto=require('crypto');
 let pending=new Map();const self={postMessage:value=>{const done=pending.get(value.job);if(done){pending.delete(value.job);done(value)}}};
@@ -239,7 +239,7 @@ const ab=path=>{const value=fs.readFileSync(path);return value.buffer.slice(valu
     assert actual["again"] == actual["rgba"]
     assert actual["codesReused"] is True
     off_settings = EditSettings.from_mapping({**raw, "cms": False})
-    off_base, _metadata = editor.render_preview_base(off_settings, quality="draft")
+    off_base, _metadata = editor.render_preview_base(off_settings, quality="thumbnail")
     off_rgba = np.empty((*off_base.shape[:2], 4), dtype=np.uint8)
     off_rgba[..., :3] = ((off_base.astype(np.uint32) + 128) // 257).astype(np.uint8)
     off_rgba[..., 3] = 255

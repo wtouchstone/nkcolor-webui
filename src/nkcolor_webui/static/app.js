@@ -285,13 +285,7 @@ projectFeature=new ProjectFeature({
   notify:handleProjectFeature,
 }).bind();
 const preferencesFeature=new PreferencesFeature({
-  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),showHistogram:$('preferenceShowHistogram'),defaultHighlightRecovery:$('preferenceDefaultHighlightRecovery'),defaultBandingCorrection:$('preferenceDefaultBandingCorrection'),defaultLs5000BlackClip:$('preferenceDefaultLs5000BlackClip'),defaultLs5000ChannelMix:$('preferenceDefaultLs5000ChannelMix'),experimentalPrecalibration:$('preferenceExperimentalPrecalibration'),precalPresetsSection:$('preferencePrecalPresetsSection'),presetStock:$('preferencePresetStock'),presetDevelopment:$('preferencePresetDevelopment'),presetSaveButton:$('preferenceSavePreset'),presetList:$('preferencePresetList'),presetStatus:$('preferencePresetStatus'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),histogram:$('editHistogram'),colorSection:$('colorSection'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[$('geometrySection'),$('colorSection'),document.querySelector('[data-control-module="output"]')]},
-  precalibrationPresets:{
-    list:()=>precalibrationFeature.loadPresets(),
-    save:(stock,development)=>precalibrationFeature.saveNamedPreset(stock,development),
-    apply:id=>precalibrationFeature.applyPreset(id),
-    remove:id=>precalibrationFeature.deletePreset(id),
-  },
+  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),showHistogram:$('preferenceShowHistogram'),defaultHighlightRecovery:$('preferenceDefaultHighlightRecovery'),defaultBandingCorrection:$('preferenceDefaultBandingCorrection'),defaultLs5000BlackClip:$('preferenceDefaultLs5000BlackClip'),defaultLs5000ChannelMix:$('preferenceDefaultLs5000ChannelMix'),experimentalPrecalibration:$('preferenceExperimentalPrecalibration'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),histogram:$('editHistogram'),colorSection:$('colorSection'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[$('geometrySection'),$('colorSection'),document.querySelector('[data-control-module="output"]')]},
   defaults:preferenceDefaults,
   modules:moduleCatalog,
   quickActionSpecs:[
@@ -388,13 +382,13 @@ const {hueCurveIsIdentity}=globalThis.NkcolorHueCurve;
 let precalNoNikonBalance=(()=>{try{return localStorage.getItem('nkcolor-precal-no-nikon-balance')==='1'}catch{return false}})();
 function precalBalance(edit){return{...edit,inversion_balance:precalNoNikonBalance?{nikon:false,red:0,blue:0}:{nikon:true}}}
 function precalThumbnailUrl(item){return frameLibraryFeature?.thumbnailSource(item,{nikonBalance:!precalNoNikonBalance})||''}
-function editPayload(quality='display',original=false){return editWorkspace?.payload(quality,original)}
-function queueRender(quality='draft',original=false){return editWorkspace?.queueRender(quality,original)||false}
+function editPayload(quality='editor',original=false){return editWorkspace?.payload(quality,original)}
+function queueRender(quality='editor',original=false){return editWorkspace?.queueRender(quality,original)||false}
 function loadFullPreview(original=false,preserveView=true){return editWorkspace?.loadFullPreview(original,preserveView)}
 function settled(){return editWorkspace?.settle()}
 async function refreshClientEditorBase(original=false){
   const item=libraryItems.find(entry=>entry.id===activeCapture());
-  const edit=editPayload('display',original);
+  const edit=editPayload('editor',original);
   if(!precalibrationClientRenderer.editorEligible(item,edit))return false;
   try{
     const key=editPixelsFeature.baseKeyFor(edit,original),requestedAt=editPixelsFeature.requestStamp();
@@ -413,7 +407,7 @@ async function refreshClientEditorBase(original=false){
 }
 async function loadSettledEditorPreview(){
   const item=libraryItems.find(entry=>entry.id===activeCapture());
-  const edit=editPayload('display',false);
+  const edit=editPayload('editor',false);
   if(precalibrationClientRenderer.editorEligible(item,edit)){
     try{
       if(await editPixelsFeature.ensureBase(false)){
@@ -454,7 +448,7 @@ editPreviewFeature=new EditPreviewFeature({
     isAvailable:editorIsAvailable,
     activeId:activeCapture,
     loadPreview:async({original,resolution,signal})=>{
-      const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId),edit=editPayload('display',original);
+      const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId),edit=editPayload('editor',original);
       edit.operation_id=imageOpenOperationId;
       const requestGeometry=()=>api('/api/geometry',withActiveCapture(apiModels.serializeGeometry(state.geometry),captureId),{signal});
       let geometryRequest=null;
@@ -552,7 +546,7 @@ editPixelsFeature=new EditPixelsFeature({
   elements:{liveCanvas:$('livePreview'),liveContainer:$('imageFrame')},
   objectUrls,
   curves:{evaluate,curveIsIdentity,hueCurveIsIdentity},
-  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('display',original),requestBase:async(payload,options={})=>{const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId);const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview,signal:options.signal});return local?{clientPixels:local}:api('/api/edit-base.jpg',withActiveCapture(apiModels.serializeRenderRequest(payload),captureId),{signal:options.signal})},output:()=>originalShown?editDefaults().output:state.output,highlightRecovery:()=>Boolean(state.highlight_recovery&&!originalShown),highlightRecoveryKnee:()=>Number.isFinite(Number(state.highlight_recovery_knee))?Number(state.highlight_recovery_knee):0.90,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,pixelsKey:activeScanPixels,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',withActiveCapture(apiModels.serializePixelProbeRequest(payload))),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,onOpticalDustPending:captureId=>editHealFeature?.schedulePendingOpticalRefresh(captureId),gpuRender:editGpuRender},
+  services:{createBaseImage:()=>new Image(),basePayload:original=>editPayload('editor',original),requestBase:async(payload,options={})=>{const captureId=activeCapture(),item=libraryItems.find(entry=>entry.id===captureId);const local=await precalibrationClientRenderer.renderEditor(item,payload,{onPreview:options.onPreview,signal:options.signal});return local?{clientPixels:local}:api('/api/edit-base.jpg',withActiveCapture(apiModels.serializeRenderRequest(payload),captureId),{signal:options.signal})},output:()=>originalShown?editDefaults().output:state.output,highlightRecovery:()=>Boolean(state.highlight_recovery&&!originalShown),highlightRecoveryKnee:()=>Number.isFinite(Number(state.highlight_recovery_knee))?Number(state.highlight_recovery_knee):0.90,geometry:()=>state.geometry,cropGeometry:currentCropGeometry,outputSize:transformedSize,createCanvas:()=>document.createElement('canvas'),activeId:activeCapture,pixelsKey:activeScanPixels,densityBounds:()=>precalibrationFeature?.densityBounds||null,requestProbe:payload=>api('/api/pixel-probe',withActiveCapture(apiModels.serializePixelProbeRequest(payload))),setHistograms:value=>editColorFeature?.setHistograms(value),clearHistograms:()=>editColorFeature?.clearHistograms(),setToneProbe:value=>editColorFeature?.setToneProbe(value),setDensityProbe:value=>precalibrationFeature?.setDensityProbe(value),recordTiming:recordPerformance,onOpticalDustPending:captureId=>editHealFeature?.schedulePendingOpticalRefresh(captureId),gpuRender:editGpuRender},
 });
 editPixelsFeature.bindViewer($('viewer'),event=>editViewportFeature.hoveredPoint(event));
 // The Edit pixel math in WebAssembly (user direction, 2026-11-03). It loads
@@ -585,7 +579,7 @@ editColorFeature=new EditColorFeature({
   readCropPixels:()=>editPixelsFeature.cropPixels(),
   lifecycle:{commitBatch:()=>savedEditState.commitBatch(),scheduleState:scheduleSharedState,queueLive:()=>editPixelsFeature.queueLive(),loadSettledPreview:loadSettledEditorPreview,queueHistograms:()=>editPixelsFeature.queueHistograms(),markNikonRebuild:()=>editWorkspace?.markNikonRebuild(),reload:()=>location.reload()},
   exact:{available:()=>editWorkspace?.exactNikonAvailable||false,note:()=>String(libraryItems.find(entry=>entry.id===activeCapture())?.nikon_note||'')},
-  inversion:{requestNikonBalance:async()=>(await api('/api/builder',withActiveCapture(apiModels.serializeBuilderViewRequest({...editWorkspace.payload('display'),inversion_balance:null,channel:0})))).nikon_balance,setBanding:async enabled=>{const id=activeCapture();if(!id)return false;await api('/api/edit/banding',{capture_id:id,enabled:Boolean(enabled)});precalibrationClientRenderer?.clearSources('banding correction changed');editPixelsFeature?.invalidateBase();return true}},
+  inversion:{requestNikonBalance:async()=>(await api('/api/builder',withActiveCapture(apiModels.serializeBuilderViewRequest({...editWorkspace.payload('editor'),inversion_balance:null,channel:0})))).nikon_balance,setBanding:async enabled=>{const id=activeCapture();if(!id)return false;await api('/api/edit/banding',{capture_id:id,enabled:Boolean(enabled)});precalibrationClientRenderer?.clearSources('banding correction changed');editPixelsFeature?.invalidateBase();return true}},
   callbacks:{synced:()=>{hslFeature.sync();lensCorrectionFeature?.sync()}},
 }).bind();
 applyHistogramScale();
@@ -755,7 +749,7 @@ function selectLibraryItem(item,showEditor=true,options={}){const out=editWorksp
 // while it is on screen. The image element can hold the raw negative or the
 // original Nikon output, so it is used only when it holds the edited render.
 function editedRenderSource(){if(originalShown)return null;if($('imageFrame').classList.contains('live')){const canvas=$('livePreview');return canvas.width&&canvas.height?{element:canvas,width:canvas.width,height:canvas.height}:null}const image=$('preview');return editPreviewFeature?.imageShowsEdit()&&image.naturalWidth?{element:image,width:image.naturalWidth,height:image.naturalHeight}:null}
-function updateActiveThumbnail(){const activeCaptureId=activeCapture(),cropGeometry=currentCropGeometry(),source=editedRenderSource();if(!activeCaptureId||!source||!cropGeometry)return;const image=source.element,geometry=displayedGeometry(),[outputWidth,outputHeight]=transformedSize(source.width,source.height,geometry),crop=cropGeometry.real_crop||[0,0,1,1],cropWidth=Math.max(1,(crop[2]-crop[0])*outputWidth),cropHeight=Math.max(1,(crop[3]-crop[1])*outputHeight),scale=Math.min(1,280/Math.max(cropWidth,cropHeight)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(cropWidth*scale));canvas.height=Math.max(1,Math.round(cropHeight*scale));const context=canvas.getContext('2d');context.translate(-crop[0]*outputWidth*scale,-crop[1]*outputHeight*scale);context.translate(outputWidth*scale/2,outputHeight*scale/2);context.rotate(geometry.rotation*Math.PI/180);context.scale(geometry.flip_horizontal?-1:1,geometry.flip_vertical?-1:1);context.rotate(-geometry.quarter_turns*Math.PI/2);context.drawImage(image,-source.width*scale/2,-source.height*scale/2,source.width*scale,source.height*scale);const thumbnailUrl=canvas.toDataURL('image/jpeg',.82);if(!editGeometrySnapshot().hasCurrentDraft)frameLibraryFeature?.setCaptureThumbnail(activeCaptureId,thumbnailUrl);document.querySelectorAll('.edit-frame-card').forEach(card=>{if(card.dataset.captureId===activeCaptureId){const thumbnail=card.querySelector('img');if(thumbnail)loadThumbnail(thumbnail,thumbnailUrl)}})}
+function updateActiveThumbnail(){const activeCaptureId=activeCapture(),cropGeometry=currentCropGeometry(),source=editedRenderSource();if(!activeCaptureId||!source||!cropGeometry)return;const image=source.element,geometry=displayedGeometry(),[outputWidth,outputHeight]=transformedSize(source.width,source.height,geometry),crop=cropGeometry.real_crop||[0,0,1,1],cropWidth=Math.max(1,(crop[2]-crop[0])*outputWidth),cropHeight=Math.max(1,(crop[3]-crop[1])*outputHeight),scale=Math.min(1,480/Math.max(cropWidth,cropHeight)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(cropWidth*scale));canvas.height=Math.max(1,Math.round(cropHeight*scale));const context=canvas.getContext('2d');context.translate(-crop[0]*outputWidth*scale,-crop[1]*outputHeight*scale);context.translate(outputWidth*scale/2,outputHeight*scale/2);context.rotate(geometry.rotation*Math.PI/180);context.scale(geometry.flip_horizontal?-1:1,geometry.flip_vertical?-1:1);context.rotate(-geometry.quarter_turns*Math.PI/2);context.drawImage(image,-source.width*scale/2,-source.height*scale/2,source.width*scale,source.height*scale);const thumbnailUrl=canvas.toDataURL('image/jpeg',.82);if(!editGeometrySnapshot().hasCurrentDraft)frameLibraryFeature?.setCaptureThumbnail(activeCaptureId,thumbnailUrl);document.querySelectorAll('.edit-frame-card').forEach(card=>{if(card.dataset.captureId===activeCaptureId){const thumbnail=card.querySelector('img');if(thumbnail)loadThumbnail(thumbnail,thumbnailUrl)}})}
 function openFrameMenu(event,item){return frameLibraryFeature?.openContextMenu(event,item)}
 function selectableCaptures(){return frameLibraryFeature?.selectableCaptures()||[]}
 function selectedCaptures(){return frameLibraryFeature?.selectedCaptures()||[]}

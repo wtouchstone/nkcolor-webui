@@ -59,7 +59,11 @@ def browser():
                 writable: path !== '/readonly',
                 places: [{name: 'Pictures', path: '/pictures'}, {name: 'Current', path}],
                 breadcrumbs: [{name: 'Root', path: '/'}, {name: path.split('/').at(-1), path}],
-                folders: folders.map(name => ({name, path: `${path}/${name}`})),
+                folders: folders.map(entry => (
+                  typeof entry === 'string'
+                    ? {name: entry, path: `${path}/${entry}`}
+                    : {name: entry.name, path: `${path}/${entry.name}`, created_at: entry.created_at}
+                )),
               });
               globalThis.flushProjectEvents = async () => {
                 await Promise.resolve();
@@ -103,7 +107,14 @@ def test_dialog_lists_places_breadcrumbs_folders_and_empty_state(browser):
               item.textContent, item.title, item.classList.contains('active'),
             ]),
             crumbs: [...elements.breadcrumbs.children].map(item => [item.textContent, item.title]),
-            folders: [...elements.list.children].map(item => [item.textContent, item.title, item.className]),
+            headers: [...elements.list.querySelectorAll('.folder-sort-button')].map(item => [
+              item.textContent, item.dataset.sortKey, item.getAttribute('aria-sort'),
+            ]),
+            folders: [...elements.list.querySelectorAll('button.folder-entry')].map(item => [
+              item.querySelector('.folder-entry-label').textContent,
+              item.title,
+              item.className,
+            ]),
           };
           await feature.browse('/empty');
           const empty = {
@@ -130,6 +141,10 @@ def test_dialog_lists_places_breadcrumbs_folders_and_empty_state(browser):
                 ["Current", "/start path", True],
             ],
             "crumbs": [["Root", "/"], ["start path", "/start path"]],
+            "headers": [
+                ["Name", "name", "ascending"],
+                ["Date created", "created_at", "none"],
+            ],
             "folders": [
                 ["one", "/start path/one", "folder-entry"],
                 ["two", "/start path/two", "folder-entry"],
@@ -602,7 +617,7 @@ def test_choose_waits_for_the_folder_the_user_just_clicked(browser):
           });
           feature.bind();
           await feature.open('project');
-          elements.list.querySelector('button').click();
+          elements.list.querySelector('button[data-folder-path]').click();
           elements.chooseFolder.click();
           await flushProjectEvents();
           const beforeAnswer = opened.slice();
@@ -717,7 +732,7 @@ def test_open_folder_keeps_the_dialog_and_shows_why_when_the_server_does_not_ans
           await feature.browse('/roll');
           const recovered = {
             dialog: elements.dialogState(),
-            folders: [...elements.list.children].map(item => item.textContent),
+            folders: [...elements.list.querySelectorAll('.folder-entry-label')].map(item => item.textContent),
           };
           feature.dispose();
           return {failed, recovered};
@@ -736,6 +751,120 @@ def test_open_folder_keeps_the_dialog_and_shows_why_when_the_server_does_not_ans
         },
         "recovered": {"dialog": {"open": True, "closeCount": 0}, "folders": ["one"]},
     }
+
+
+def test_folder_list_sorts_by_name_and_date_created(browser):
+    result = browser.evaluate(
+        """
+        (async () => {
+          const {ProjectFeature} = globalThis.NkcolorProjectFeature;
+          const elements = makeProjectElements();
+          const feature = new ProjectFeature({
+            elements,
+            request: async path => {
+              if (path.includes('%2Fsecond')) {
+                return folderReply('/second', [
+                  {name: 'Alpha', created_at: 1700000100},
+                  {name: 'Beta', created_at: 1700000300},
+                ]);
+              }
+              return folderReply('/rolls', [
+                {name: 'Roll 10', created_at: 1700000200},
+                {name: 'Roll 2', created_at: 1700000500},
+                {name: 'No date'},
+                {name: 'Roll 1', created_at: 1700000100},
+              ]);
+            },
+            serializers: {openFolder: value => value, createFolder: value => value},
+            readStartPath: () => '/rolls',
+          });
+          feature.bind();
+          await feature.open('project');
+          const snapshot = () => ({
+            headers: [...elements.list.querySelectorAll('.folder-sort-button')].map(item => [
+              item.dataset.sortKey,
+              item.dataset.sortDirection || null,
+              item.getAttribute('aria-sort'),
+            ]),
+            rows: [...elements.list.querySelectorAll('button.folder-entry')].map(item => [
+              item.querySelector('.folder-entry-label').textContent,
+              item.querySelector('.folder-entry-date').textContent,
+            ]),
+          });
+          const initial = snapshot();
+          elements.list.querySelector('[data-sort-key="name"]').click();
+          const nameDesc = snapshot();
+          elements.list.querySelector('[data-sort-key="created_at"]').click();
+          const dateDesc = snapshot();
+          elements.list.querySelector('[data-sort-key="created_at"]').click();
+          const dateAsc = snapshot();
+          await feature.browse('/second');
+          const persisted = snapshot();
+          elements.list.querySelector('[data-sort-key="name"]').click();
+          const nameAsc = snapshot();
+          feature.dispose();
+          return {initial, nameDesc, dateDesc, dateAsc, persisted, nameAsc};
+        })()
+        """
+    )
+
+    assert result["initial"]["headers"] == [
+        ["name", "asc", "ascending"],
+        ["created_at", None, "none"],
+    ]
+    assert [row[0] for row in result["initial"]["rows"]] == [
+        "No date",
+        "Roll 1",
+        "Roll 2",
+        "Roll 10",
+    ]
+    assert result["initial"]["rows"][0][1] == ""
+    assert result["initial"]["rows"][1][1] != ""
+
+    assert result["nameDesc"]["headers"] == [
+        ["name", "desc", "descending"],
+        ["created_at", None, "none"],
+    ]
+    assert [row[0] for row in result["nameDesc"]["rows"]] == [
+        "Roll 10",
+        "Roll 2",
+        "Roll 1",
+        "No date",
+    ]
+
+    assert result["dateDesc"]["headers"] == [
+        ["name", None, "none"],
+        ["created_at", "desc", "descending"],
+    ]
+    assert [row[0] for row in result["dateDesc"]["rows"]] == [
+        "Roll 2",
+        "Roll 10",
+        "Roll 1",
+        "No date",
+    ]
+
+    assert result["dateAsc"]["headers"] == [
+        ["name", None, "none"],
+        ["created_at", "asc", "ascending"],
+    ]
+    assert [row[0] for row in result["dateAsc"]["rows"]] == [
+        "Roll 1",
+        "Roll 10",
+        "Roll 2",
+        "No date",
+    ]
+
+    assert result["persisted"]["headers"] == [
+        ["name", None, "none"],
+        ["created_at", "asc", "ascending"],
+    ]
+    assert [row[0] for row in result["persisted"]["rows"]] == ["Alpha", "Beta"]
+
+    assert result["nameAsc"]["headers"] == [
+        ["name", "asc", "ascending"],
+        ["created_at", None, "none"],
+    ]
+    assert [row[0] for row in result["nameAsc"]["rows"]] == ["Alpha", "Beta"]
 
 
 def test_export_folder_follows_the_open_project_folder(browser):

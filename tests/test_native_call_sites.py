@@ -81,7 +81,7 @@ def _three_ways(run, monkeypatch, pixels):
 
 
 @pytest.mark.parametrize("path", FRAMES)
-@pytest.mark.parametrize("preview_pixels", [280, 1800])
+@pytest.mark.parametrize("preview_pixels", [600, 1800])
 def test_editor_preview_without_output_edits_matches(native, path, preview_pixels, monkeypatch,
                                                      recorded_jpeg_pixels):
     from nkcolor.nikon.edit import NikonEditSession

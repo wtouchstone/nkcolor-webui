@@ -381,8 +381,9 @@ class FrameOrientationRequest:
 class ClientPrecalSourceRequest:
     id: str
     geometry: GeometryState = field(default_factory=lambda: GeometryState.from_mapping({}))
-    quality: str = "display"
+    quality: str = "thumbnail"
     apply_geometry: bool = True
+    max_pixels: Optional[int] = None
     extra_fields: Mapping[str, object] = field(default_factory=lambda: EMPTY_MAPPING)
 
     @classmethod
@@ -392,19 +393,29 @@ class ClientPrecalSourceRequest:
             raise ValueError("client Pre-cal source request needs an id")
         item_id = text(data["id"], "client Pre-cal source id", empty=False)
         geometry = GeometryState.from_mapping(data.get("geometry", {}))
-        quality = text(data.get("quality", "display"), "client source quality", empty=False)
+        quality = text(data.get("quality", "thumbnail"), "client source quality", empty=False)
         # "full" is the whole scan, for the Full detail preview in the browser.
-        if quality not in ("draft", "display", "editor", "full"):
+        if quality not in ("thumbnail", "editor", "full"):
             raise ValueError("client source quality is invalid")
         apply_geometry = boolean(data.get("apply_geometry", True), "client source geometry")
         if apply_geometry and quality == "full":
             raise ValueError("the full client source has no geometry")
+        max_pixels = None
+        if data.get("max_pixels") is not None:
+            max_pixels = integer(data["max_pixels"], "client source max pixels")
+            if quality == "full":
+                raise ValueError("the full client source cannot set max pixels")
+            if max_pixels < 1 or max_pixels > 2400:
+                raise ValueError("client source max pixels must be from 1 through 2400")
         return cls(
             id=item_id,
             geometry=geometry,
             quality=quality,
             apply_geometry=apply_geometry,
-            extra_fields=extras_from(data, ("id", "geometry", "quality", "apply_geometry")),
+            max_pixels=max_pixels,
+            extra_fields=extras_from(
+                data, ("id", "geometry", "quality", "apply_geometry", "max_pixels")
+            ),
         )
 
     def to_mapping(self) -> dict:
@@ -416,6 +427,8 @@ class ClientPrecalSourceRequest:
             "quality": self.quality,
             "apply_geometry": self.apply_geometry,
         })
+        if self.max_pixels is not None:
+            result["max_pixels"] = self.max_pixels
         return result
 
 
@@ -454,31 +467,43 @@ class ClientPrecalModelRequest:
 class ClientPrecalReferenceRequest:
     id: str
     edit: EditInput
-    quality: str = "display"
+    quality: str = "thumbnail"
     apply_geometry: bool = True
+    max_pixels: Optional[int] = None
 
     @classmethod
     def from_mapping(cls, value: object) -> "ClientPrecalReferenceRequest":
         data = require_mapping(value, "client Pre-cal reference request")
         if "id" not in data:
             raise ValueError("client Pre-cal reference request needs an id")
-        quality = text(data.get("quality", "display"), "client reference quality", empty=False)
-        if quality not in ("draft", "display", "editor", "full"):
+        quality = text(data.get("quality", "thumbnail"), "client reference quality", empty=False)
+        if quality not in ("thumbnail", "editor", "full"):
             raise ValueError("client reference quality is invalid")
+        max_pixels = None
+        if data.get("max_pixels") is not None:
+            max_pixels = integer(data["max_pixels"], "client reference max pixels")
+            if quality == "full":
+                raise ValueError("the full client reference cannot set max pixels")
+            if max_pixels < 1 or max_pixels > 2400:
+                raise ValueError("client reference max pixels must be from 1 through 2400")
         return cls(
             id=text(data["id"], "client Pre-cal reference id", empty=False),
             edit=EditInput.from_mapping(data.get("edit", {})),
             quality=quality,
             apply_geometry=boolean(data.get("apply_geometry", True), "client reference geometry"),
+            max_pixels=max_pixels,
         )
 
     def to_mapping(self) -> dict:
-        return {
+        result = {
             "id": self.id,
             "edit": self.edit.to_mapping(),
             "quality": self.quality,
             "apply_geometry": self.apply_geometry,
         }
+        if self.max_pixels is not None:
+            result["max_pixels"] = self.max_pixels
+        return result
 
 
 @dataclass(frozen=True)

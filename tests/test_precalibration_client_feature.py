@@ -237,7 +237,7 @@ def test_one_browser_test_runs_while_many_renders_wait(browser):
           renderer._prepareFrame=async()=>({sourceKey:'s'});
           renderer._needsServerModel=()=>false;
           renderer._runLocal=async()=>{locals+=1;return{tables:new Uint8Array([1]).buffer,rgba:new Uint8Array([2]).buffer,width:1,height:1}};
-          const options={area:'precal',geometry:fixture.edit.geometry,quality:'display',applyGeometry:true};
+          const options={area:'precal',geometry:fixture.edit.geometry,quality:'thumbnail',applyGeometry:true};
           await Promise.all([1,2,3,4,5].map(()=>renderer._renderRgbaOnce(fixture.item,fixture.edit,options)));
           const answer={references,locals,decision:renderer.decisionFor('precal'),checking:renderer._checking.precal};
           renderer.dispose();return answer;
@@ -684,3 +684,42 @@ def test_one_failed_browser_render_does_not_send_the_tab_to_the_server(browser):
         """
     )
     assert result == {"editor": None, "precal": "client"}
+
+
+def test_render_editor_requests_editor_quality_with_exact_max_pixels_and_thumbnails_do_not_downscale(browser):
+    result = browser.evaluate(
+        """
+        (async()=>{
+          const fixture=makePrecalibrationClientFixture(),{renderer,item,edit}=fixture;
+          const seen=[];
+          renderer._areaDecisions.editor='client';
+          renderer._renderRgba=async(_item,_edit,options)=>{
+            seen.push({area:options.area,quality:options.quality,maxPixels:options.maxPixels ?? null});
+            return{rgba:new Uint8Array(4).buffer,width:1,height:1};
+          };
+          for(const pixels of [600,1800,2400]){
+            await renderer.renderEditor(item,{...edit,edit_preview_pixels:pixels,preview_resolution:'fast'});
+          }
+          let canvases=0,draws=0;
+          renderer._createCanvas=()=>{
+            canvases+=1;
+            return{width:0,height:0,getContext:()=>({putImageData:()=>{},drawImage:()=>{draws+=1}}),toBlob:cb=>cb(new Blob(['ok']))};
+          };
+          renderer._createImageData=(data,w,h)=>({data,width:w,height:h});
+          renderer._serializeCapture=value=>value;
+          await renderer.render(item,edit,1,{});
+          renderer.dispose();
+          return{seen,canvases,draws};
+        })()
+        """
+    )
+    assert result == {
+        "seen": [
+            {"area": "editor", "quality": "editor", "maxPixels": 600},
+            {"area": "editor", "quality": "editor", "maxPixels": 1800},
+            {"area": "editor", "quality": "editor", "maxPixels": 2400},
+            {"area": "precal", "quality": "thumbnail", "maxPixels": None},
+        ],
+        "canvases": 1,
+        "draws": 0,
+    }

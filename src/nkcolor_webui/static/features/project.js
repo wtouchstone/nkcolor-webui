@@ -2,6 +2,50 @@
   'use strict';
 
   const MODES = Object.freeze(['project', 'scan', 'export']);
+  const SORT_KEYS = Object.freeze(['name', 'created_at']);
+
+  function folderCreatedTimestamp(folder) {
+    const raw = folder?.created_at;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function formatCreatedDate(value) {
+    if (value === null) return '';
+    const date = new Date(value * 1000);
+    if (!Number.isFinite(date.getTime())) return '';
+    return new Intl.DateTimeFormat(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(date);
+  }
+
+  function compareFolderNames(a, b) {
+    return String(a?.name || '').localeCompare(String(b?.name || ''), undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  }
+
+  function sortFolders(folders, key, direction) {
+    const factor = direction === 'desc' ? -1 : 1;
+    return folders.slice().sort((a, b) => {
+      if (key === 'created_at') {
+        const aTime = folderCreatedTimestamp(a);
+        const bTime = folderCreatedTimestamp(b);
+        if (aTime === null && bTime === null) return compareFolderNames(a, b);
+        if (aTime === null) return 1;
+        if (bTime === null) return -1;
+        if (aTime !== bTime) return (aTime - bTime) * factor;
+        return compareFolderNames(a, b);
+      }
+      return compareFolderNames(a, b) * factor;
+    });
+  }
 
   function identity(value) {
     return value;
@@ -143,6 +187,9 @@
       // dialog, so a slow answer about an earlier click cannot win.
       this._browseSequence = 0;
       this._browsePending = null;
+      this._sortKey = 'name';
+      this._sortDirection = 'asc';
+      this._currentFolders = [];
     }
 
     get browserPath() {
@@ -233,6 +280,93 @@
       return button;
     }
 
+    _folderRow(parent, item) {
+      const doc = parent.ownerDocument;
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'folder-entry';
+      button.title = item.path;
+      button.dataset.folderPath = item.path;
+
+      const nameCell = doc.createElement('span');
+      nameCell.className = 'folder-entry-name';
+      const label = doc.createElement('span');
+      label.className = 'folder-entry-label';
+      label.textContent = item.name;
+      nameCell.append(label);
+
+      const dateCell = doc.createElement('span');
+      dateCell.className = 'folder-entry-date';
+      const timestamp = folderCreatedTimestamp(item);
+      dateCell.textContent = formatCreatedDate(timestamp);
+
+      button.append(nameCell, dateCell);
+      return button;
+    }
+
+    _folderListHeader(parent) {
+      const doc = parent.ownerDocument;
+      const header = doc.createElement('div');
+      header.className = 'folder-list-header';
+      header.setAttribute('role', 'row');
+      const columns = [
+        ['name', 'Name'],
+        ['created_at', 'Date created'],
+      ];
+      for (const [key, label] of columns) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.className = 'folder-sort-button';
+        button.dataset.sortKey = key;
+        const active = this._sortKey === key;
+        if (active) {
+          button.dataset.sortDirection = this._sortDirection;
+          button.setAttribute(
+            'aria-sort',
+            this._sortDirection === 'asc' ? 'ascending' : 'descending',
+          );
+        } else {
+          button.setAttribute('aria-sort', 'none');
+        }
+        const text = doc.createElement('span');
+        text.textContent = label;
+        const glyph = doc.createElement('span');
+        glyph.className = 'folder-sort-glyph';
+        glyph.setAttribute('aria-hidden', 'true');
+        button.append(text, glyph);
+        header.append(button);
+      }
+      return header;
+    }
+
+    _renderFolderList() {
+      const list = this._elements.list;
+      list.replaceChildren();
+      if (!this._currentFolders.length) {
+        const empty = list.ownerDocument.createElement('span');
+        empty.className = 'folder-empty';
+        empty.textContent = 'No folders here';
+        list.append(empty);
+        return;
+      }
+      list.append(this._folderListHeader(list));
+      const sorted = sortFolders(this._currentFolders, this._sortKey, this._sortDirection);
+      for (const folder of sorted) {
+        list.append(this._folderRow(list, folder));
+      }
+    }
+
+    _toggleSort(key) {
+      if (!SORT_KEYS.includes(key)) return;
+      if (this._sortKey === key) {
+        this._sortDirection = this._sortDirection === 'asc' ? 'desc' : 'asc';
+      } else {
+        this._sortKey = key;
+        this._sortDirection = key === 'created_at' ? 'desc' : 'asc';
+      }
+      this._renderFolderList();
+    }
+
     async browse(path = '') {
       if (this._disposed) return null;
       const sequence = ++this._browseSequence;
@@ -291,16 +425,8 @@
       elements.breadcrumbs.scrollLeft = elements.breadcrumbs.scrollWidth;
       elements.path.scrollLeft = elements.path.scrollWidth;
 
-      elements.list.replaceChildren();
-      for (const folder of data.folders || []) {
-        elements.list.append(this._folderButton(elements.list, folder, 'folder-entry'));
-      }
-      if (!elements.list.children.length) {
-        const empty = elements.list.ownerDocument.createElement('span');
-        empty.className = 'folder-empty';
-        empty.textContent = 'No folders here';
-        elements.list.append(empty);
-      }
+      this._currentFolders = Array.isArray(data.folders) ? data.folders.slice() : [];
+      this._renderFolderList();
       return data;
     }
 
@@ -473,9 +599,17 @@
       this._listen(elements.chooseFolder, 'click', () => {
         this._safe(() => this._chooseFolder(), 'open');
       });
-      for (const container of [elements.places, elements.breadcrumbs, elements.list]) {
+      for (const container of [elements.places, elements.breadcrumbs]) {
         this._listen(container, 'click', event => this._browseFromEvent(event));
       }
+      this._listen(elements.list, 'click', event => {
+        const sortButton = event.target.closest('button[data-sort-key]');
+        if (sortButton && elements.list.contains(sortButton)) {
+          this._toggleSort(sortButton.dataset.sortKey);
+          return;
+        }
+        this._browseFromEvent(event);
+      });
       return this;
     }
 

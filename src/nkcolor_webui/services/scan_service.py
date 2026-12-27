@@ -36,7 +36,7 @@ from nkcolor.nikon.pipeline import (
 )
 from nkcolor.packed_tiff import pack_capture_tiff
 
-from nkcolor_webui import perf_trace, thumbnail_source
+from nkcolor_webui import perf_trace
 from nkcolor_webui.dust import nkscan_dust_supported, prepare_scan_options, selected_mode
 from nkcolor_webui.file_editor import FileEditSession
 from nkcolor_webui.image_primitives import encode_jpeg, thumbnail_film_pixels
@@ -952,16 +952,12 @@ class ScanService:
                 "positive" if slide is not None else "negative",
                 slide=slide,
             )
-        try:
-            thumbnail_source.save(capture, editor.sources["display"])
-        except OSError as error:
-            LOGGER.warning("could not save preview thumbnail source: %s", error)
         shown, _metadata = editor.render(
             EditSettings.from_mapping({
                 "cms": bool(options.get("cms", True))
                 and bool(getattr(editor, "cms_supported", exact_nikon)),
             }),
-            quality="display",
+            quality="thumbnail",
         )
         image_shape = editor.full_source_shape
         quarter_turns = scanner_quarter_turns(
@@ -2030,7 +2026,7 @@ class ScanJob:
                         "cms": cms == "nikon-srgb"
                         and bool(getattr(editor, "cms_supported", exact_nikon)),
                     }),
-                    quality="display",
+                    quality="thumbnail",
                 )
                 finish("building thumbnail", phase_started)
                 phase_started = begin("writing thumbnail")
@@ -2040,9 +2036,6 @@ class ScanJob:
                     self.frame_orientation(source_frame, quarter_turns)
                 )
                 image = rotate_scanner_image(image, quarter_turns)
-                scale = min(1.0, 480.0 / max(image.shape[:2]))
-                if scale < 1.0:
-                    image = native_codecs.resize_area(image, fx=scale, fy=scale)
                 thumbnail = app_metadata / "thumbnail.jpg"
                 thumbnail.write_bytes(encode_jpeg(image, quality=86))
                 finish("writing thumbnail", phase_started)

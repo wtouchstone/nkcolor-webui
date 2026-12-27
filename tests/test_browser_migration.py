@@ -35,7 +35,7 @@ GEOMETRY = "{autocrop:true,rotation:0,quarter_turns:0,flip_horizontal:false,flip
 CHECK = """(async()=>{
   const r=precalibrationClientRenderer,item=libraryItems[0];
   const equal=(a,b)=>{const x=new Uint8Array(a),y=new Uint8Array(b);if(x.length!==y.length)return false;for(let i=0;i<x.length;i++)if(x[i]!==y[i])return false;return true};
-  const out={},base=editPayload('display',false);
+  const out={},base=editPayload('editor',false);
   const run=async(name,fn)=>{try{out[name]=await fn()}catch(error){out[name]={error:String(error&&error.message||error)}}};
   r._areaDecisions={precal:null,editor:null,precalCms:null,editorCms:null};
   // The server answers faster than the browser: the browser still renders.
@@ -52,14 +52,14 @@ CHECK = """(async()=>{
   });
   await run('original',async()=>{
     r._areaDecisions.editor=null;r._areaDecisions.editorCms=null;
-    const result=await r._renderRgba(item,editPayload('display',true),{geometry:%(geometry)s,quality:'display',applyGeometry:false,area:'editor'});
+    const result=await r._renderRgba(item,editPayload('editor',true),{geometry:%(geometry)s,quality:'editor',applyGeometry:false,area:'editor'});
     await result.serverResult;return{exact:result.exact};
   });
   await run('rotated card',async()=>{
     const edit={...base,geometry:{...base.geometry,rotation:1.5}};
     r._areaDecisions.precal=null;r._areaDecisions.precalCms=null;
     const eligible=r.eligible(item,edit,true);
-    const result=await r._renderRgba(item,edit,{geometry:edit.geometry,quality:'display',applyGeometry:true,area:'precal'});
+    const result=await r._renderRgba(item,edit,{geometry:edit.geometry,quality:'thumbnail',applyGeometry:true,area:'precal'});
     await result.serverResult;return{eligible,exact:result.exact};
   });
   await run('thumbnail',async()=>{

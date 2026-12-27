@@ -438,7 +438,7 @@ def test_shipped_page_gives_matrix_and_presets_to_precalibration_feature(browser
         "crosstalkMax": "0.5",
         "preset": True,
         "legacyCurveSaverRemoved": True,
-        "preferencesPresetSaver": True,
+        "preferencesPresetSaver": False,
         "owned": True,
     }
 

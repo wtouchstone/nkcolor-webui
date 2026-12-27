@@ -28,8 +28,8 @@ class RecoveryEditor:
     def _value(settings) -> int:
         return 42000 if settings.highlight_recovery else 65535
 
-    def render_preview_inversion(self, settings, quality="editor", recovery_bounds=None):
-        self.calls.append(("responsive", settings.highlight_recovery, recovery_bounds, quality))
+    def render_preview_inversion(self, settings, quality="editor", recovery_bounds=None, max_pixels=None):
+        self.calls.append(("responsive", settings.highlight_recovery, recovery_bounds, quality, max_pixels))
         image = np.full((16, 20, 3), self._value(settings), dtype=np.uint16)
         return image, {"render_ms": 1.0, "final_exposures": [1, 1, 1]}
 
@@ -47,9 +47,9 @@ class RecoveryEditor:
     def apply_cms_stage(image, _settings):
         return image
 
-    def render_preview_base(self, settings, quality="editor", recovery_bounds=None):
+    def render_preview_base(self, settings, quality="editor", recovery_bounds=None, max_pixels=None):
         return self.render_preview_inversion(
-            settings, quality=quality, recovery_bounds=recovery_bounds
+            settings, quality=quality, recovery_bounds=recovery_bounds, max_pixels=max_pixels
         )
 
     def render_full_base(self, settings, recovery_bounds=None, progress=None):
@@ -61,7 +61,7 @@ class RecoveryEditor:
             "timings_ms": {"inversion": 3.5},
         }
 
-    def render_post_cms(self, settings, quality="display", recovery_bounds=None):
+    def render_post_cms(self, settings, quality="thumbnail", recovery_bounds=None, max_pixels=None):
         self.calls.append(("thumbnail", settings.highlight_recovery, recovery_bounds))
         image = np.full((16, 20, 3), self._value(settings), dtype=np.uint16)
         return image, {"render_ms": 1.0}
@@ -129,7 +129,8 @@ def test_edit_preview_resolution_selects_a_smaller_prepared_source():
     responsive.get(request, apply_output=False)
 
     assert editor.calls[-1][0] == "responsive"
-    assert editor.calls[-1][3] == "display"
+    assert editor.calls[-1][3] == "editor"
+    assert editor.calls[-1][4] == 600
 
 
 def test_responsive_stage_cache_invalidates_only_dependent_work():
@@ -158,8 +159,8 @@ def test_responsive_stage_cache_invalidates_only_dependent_work():
 
 def test_recovery_changes_saved_edited_thumbnail():
     editor = RecoveryEditor()
-    exact = render_edited_thumbnail(editor, payload(False), DETECTED_CROP, "display")
-    recovered = render_edited_thumbnail(editor, payload(True), DETECTED_CROP, "display")
+    exact = render_edited_thumbnail(editor, payload(False), DETECTED_CROP, "thumbnail")
+    recovered = render_edited_thumbnail(editor, payload(True), DETECTED_CROP, "thumbnail")
 
     exact_image = cv2.imdecode(np.frombuffer(exact, np.uint8), cv2.IMREAD_COLOR)
     recovered_image = cv2.imdecode(np.frombuffer(recovered, np.uint8), cv2.IMREAD_COLOR)

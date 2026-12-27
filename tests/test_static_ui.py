@@ -180,7 +180,7 @@ def test_exact_mode_and_highlight_recovery_are_visible_and_opt_in():
     assert 'id="highlightRecovery" type="checkbox"' in html
     assert "highlight_recovery:false" in javascript
     assert "recovery_bounds=recovery_raw_bounds(" in application
-    assert "EditorPreviewCache(editor, autocrop.bounds)" in application
+    assert "EditorPreviewCache(" in application and "autocrop.bounds" in application
 
 
 def test_frame_sources_share_one_card_and_offer_context_actions():
@@ -938,7 +938,7 @@ def test_system_and_ui_settings_are_visible_without_a_memory_limit():
     preferences_feature = (STATIC / "features" / "preferences.js").read_text()
 
     assert 'id="settingsButton"' not in html
-    assert "<h2>System settings</h2>" in html
+    assert "<h2>Performance Settings</h2>" in html
     assert "Edit preview resolution" in html
     assert "Memory limit for this device" not in html
     assert "<h2>UI settings</h2>" in html
@@ -1232,7 +1232,7 @@ def test_full_scan_processing_reports_stages_without_writing_a_full_positive():
     scanner_service = (STATIC.parent / "services" / "scan_service.py").read_text()
     finish_frame = scanner_service.split("def _finish_frame(", 1)[1].split("def _run(", 1)[0]
     assert "NKCOLOR_PROCESS" in finish_frame
-    assert 'quality="display"' in finish_frame
+    assert 'quality="thumbnail"' in finish_frame
     assert "render_capture(" not in finish_frame
     assert "progress=packing_progress" in finish_frame
     assert "CaptureBundle.load(target" not in finish_frame
@@ -1269,7 +1269,6 @@ def test_full_resolution_render_is_explicit_and_not_warmed_automatically():
     application = (STATIC.parent / "app.py").read_text()
     assert 'id="fullDetail"' in html
     assert "this.resolution = options.resolution === 'full' ? 'full' : 'fast'" in edit_preview
-    assert "_warm_editor_preview" in application
     assert "target=self._warm_crop_preview" not in application
 
 
@@ -1419,6 +1418,66 @@ def test_preview_settings_have_honest_names_and_a_speed_readout():
     preferences = (STATIC / "features" / "preferences.js").read_text()
     assert "function renderPerformanceReadout(table, rows)" in preferences
     assert "renderPerformanceReadout($('clientProcessingReadout'),rows)" in (STATIC / "app.js").read_text()
+
+
+def test_preferences_sections_order_and_trace_logging():
+    html = (STATIC / "index.html").read_text()
+    start = html.index('<dialog id="preferencesDialog"')
+    dialog = html[start:html.index("</dialog>", start)]
+
+    headings = [
+        "Default Inversion Settings</h2>",
+        "<h2>UI settings</h2>",
+        "Keyboard shortcuts</h2>",
+        "<h2>Performance Settings</h2>",
+        "<h2>Experimental</h2>",
+    ]
+    positions = [dialog.index(heading) for heading in headings]
+    assert positions == sorted(positions)
+    assert "<h2>Defaults</h2>" not in dialog
+    assert "<h2>Diagnostics</h2>" not in dialog
+    assert "<h2>System settings</h2>" not in dialog
+    assert "<h2>Image window</h2>" not in dialog
+    assert "preferencePrecalPresetsSection" not in dialog
+
+    ui_start = dialog.index("<h2>UI settings</h2>")
+    ui_section = dialog[ui_start:dialog.index("</section>", ui_start)]
+    assert 'id="preferenceShowHistogram"' in ui_section
+    assert "<h3>Image view settings</h3>" in ui_section
+    assert 'id="preferencePreviewPixels"' in ui_section
+    assert "Default image zoom" in ui_section
+    assert "Open an image at" not in dialog
+
+    perf_start = dialog.index("<h2>Performance Settings</h2>")
+    perf_section = dialog[perf_start:dialog.index("</section>", perf_start)]
+    assert 'id="clientPrecalibration"' in perf_section
+    assert 'id="forceClientProcessing"' in perf_section
+    assert 'id="hardwareAcceleration"' in perf_section
+    assert '<details class="preferences-perf-details">' in perf_section
+    assert '<details class="preferences-perf-details" open' not in perf_section
+    assert 'id="clientProcessingReadout"' in perf_section
+
+    exp_start = dialog.index("<h2>Experimental</h2>")
+    exp_section = dialog[exp_start:dialog.index("</section>", exp_start)]
+    assert 'id="preferenceExperimentalPrecalibration"' in exp_section
+    assert "<span>Pre-calibration tab</span>" in exp_section
+    assert 'id="traceSwitch"' in exp_section
+    assert "<span>Enable trace logging.</span>" in exp_section
+    assert "except for diagnostics" in exp_section
+
+    css = (STATIC / "styles" / "feature-preferences.css").read_text()
+    assert ".preferences-dialog .preferences-actions{" in css
+    assert "position:sticky;bottom:0;" in css
+    assert "folder-actions" not in dialog
+    assert 'class="preferences-actions"' in dialog
+
+    assert "roll preview" not in html.lower()
+    preferences = (STATIC / "features" / "preferences.js").read_text()
+    assert "roll preview" not in preferences.lower()
+    assert "Frame thumbnails" in preferences
+    assert "Frame thumbnails, Nikon CMS" in preferences
+    assert "<h2>Frame thumbnails</h2>" in html
+    assert "Render frame thumbnails on this device" in dialog
 
 
 def test_disabled_selects_have_distinct_global_styling():

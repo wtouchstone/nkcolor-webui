@@ -548,8 +548,9 @@ def post(
                 geometry,
                 quality=model.quality,
                 apply_source_geometry=model.apply_geometry,
+                max_pixels=model.max_pixels,
             )),
-            key=f"client-precal-source:{capture_id}:{model.quality}:{int(model.apply_geometry)}:"
+            key=f"client-precal-source:{capture_id}:{model.quality}:{model.max_pixels or 'native'}:{int(model.apply_geometry)}:"
             + hashlib.sha256(json.dumps(geometry, sort_keys=True).encode()).hexdigest(),
             **work_options,
         )
@@ -635,6 +636,7 @@ def post(
                 payload,
                 quality=model.quality,
                 apply_source_geometry=model.apply_geometry,
+                max_pixels=model.max_pixels,
             )),
             category="image" if not model.apply_geometry else "thumbnail",
         )

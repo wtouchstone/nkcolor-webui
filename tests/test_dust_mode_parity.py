@@ -183,7 +183,7 @@ def test_pixel_exact_parity_across_all_orientations_and_flips(tmp_path, q, fh, f
     raw[120:128, 92:100, :] = 63_000
     packed = _write_nikon_packed_scan(tmp_path, raw)
 
-    session = NikonEditSession(packed, draft_size=48, display_size=64, editor_size=96)
+    session = NikonEditSession(packed, thumbnail_size=64, editor_size=96)
     session.release_full_source()
 
     strokes = [
@@ -250,7 +250,7 @@ def test_seam_crossing_stroke_and_autodetect_parity_at_coarse_stride(tmp_path):
     raw[80:88, 1195:1205, :] = 63_000
     packed = _write_nikon_packed_scan(tmp_path, raw)
 
-    session = NikonEditSession(packed, draft_size=48, display_size=64, editor_size=96)
+    session = NikonEditSession(packed, thumbnail_size=64, editor_size=96)
     session.release_full_source()
 
     strokes = [
@@ -374,7 +374,7 @@ def test_capture_dust_mask_preserves_full_res_hair_and_no_store_cache(tmp_path):
     data.mkdir()
     roll.mkdir()
     packed = _write_nikon_packed_scan(roll, raw, name="hair-scan.tiff")
-    session = NikonEditSession(packed, draft_size=120, display_size=180, editor_size=240)
+    session = NikonEditSession(packed, thumbnail_size=180, editor_size=240)
     session.release_full_source()
 
     state = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
@@ -575,7 +575,7 @@ def test_autodetect_stride2_parity_under_rotations_and_odd_crop(tmp_path, q, fh,
         raw[110 + k : 112 + k, 1540 + k // 2, :] = 9_500
     packed = _write_nikon_packed_scan(tmp_path, raw, name="rot-auto.tiff")
 
-    session = NikonEditSession(packed, draft_size=48, display_size=64, editor_size=96)
+    session = NikonEditSession(packed, thumbnail_size=64, editor_size=96)
     session.release_full_source()
 
     geometry_data = {
@@ -639,7 +639,7 @@ def test_capture_dust_mask_covers_all_editor_preview_healed_pixels(tmp_path):
     data.mkdir()
     roll.mkdir()
     packed = _write_nikon_packed_scan(roll, raw, name="mask-cover.tiff")
-    session = NikonEditSession(packed, draft_size=50, display_size=80, editor_size=100)
+    session = NikonEditSession(packed, thumbnail_size=80, editor_size=100)
     session.release_full_source()
 
     state = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
@@ -835,7 +835,7 @@ def test_dust_tile_ml_auto_mask_packing_and_js_parity(tmp_path):
     roll = tmp_path / "ml_tile_roll"
     roll.mkdir()
     packed = _write_nikon_packed_scan(roll, raw, name="ml-tile.tiff")
-    session = NikonEditSession(packed, draft_size=60, display_size=90, editor_size=120)
+    session = NikonEditSession(packed, thumbnail_size=90, editor_size=120)
     settings_ml = EditSettings.from_mapping(
         {"optical_dust_detect": True, "optical_dust_model": "ml"}
     )
@@ -1250,7 +1250,7 @@ def test_capture_dust_mask_fast_paths_and_deferred_cold_optical_dust(tmp_path):
     raw = _make_textured_scan(120, 160, seed=404)
     raw[60, 40:100, :] = 10_000
     packed = _write_nikon_packed_scan(roll, raw, name="defer-test.tiff")
-    session = NikonEditSession(packed, draft_size=60, display_size=90, editor_size=120)
+    session = NikonEditSession(packed, thumbnail_size=90, editor_size=120)
     session.release_full_source()
 
     state = State(None, str(tmp_path / "missing-nkscan"), data, open_library_project=False)
@@ -1349,7 +1349,7 @@ def test_dmax_ceiling_header_and_js_rust_autodetect_parity(tmp_path):
     packed = _write_nikon_packed_scan(tmp_path, raw, name="dmax-frame.tiff")
 
     # Use matching exposures so to_nikon_exposures keeps raw codes intact.
-    session = NikonEditSession(packed, draft_size=48, display_size=64, editor_size=96)
+    session = NikonEditSession(packed, thumbnail_size=64, editor_size=96)
     session.release_full_source()
     # Set normalized roll dmax so optical_dmax_ceiling() evaluates to ~0.90.
     scan_exp = np.array(
@@ -1389,7 +1389,7 @@ def test_tiny_1px_speck_js_rust_autodetect_parity(tmp_path):
     raw[80, 80, :] = 3_000
     packed = _write_nikon_packed_scan(tmp_path, raw, name="tiny-1px.tiff")
 
-    session = NikonEditSession(packed, draft_size=48, display_size=64, editor_size=96)
+    session = NikonEditSession(packed, thumbnail_size=64, editor_size=96)
     session.release_full_source()
     geometry_data = {"quarter_turns": 0, "flip_horizontal": False, "flip_vertical": False, "autocrop": False, "crop": [0.0, 0.0, 1.0, 1.0]}
     edit_payload = {"infrared_dust": "off", "optical_dust_detect": True, "optical_dust_model": "heuristic", "dust_strokes": [], "cms": False}
@@ -1437,7 +1437,7 @@ def test_export_uses_roll_dmax_and_matches_full_preview(tmp_path):
         state.open_project(roll, select_first=False, as_scan_folder=False)
         cid = state.library_items()[0]["id"]
 
-        preview_session = NikonEditSession(packed, draft_size=60, display_size=90, editor_size=120)
+        preview_session = NikonEditSession(packed, thumbnail_size=90, editor_size=120)
         scan_exp = np.array(
             [float(preview_session.bundle.manifest["scan"]["exposures"][c]) for c in ("red", "green", "blue")]
         )

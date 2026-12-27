@@ -78,12 +78,9 @@
       this._requestController = null;
     }
 
-    queue(quality = 'draft', original = false) {
+    queue(quality = 'editor', original = false) {
       if (this.disposed || !this.services.isAvailable()) return false;
       this.services.clearRaw();
-      if (this.pending && this.pending.quality === 'display' && quality === 'draft') {
-        return false;
-      }
       this.pending = {quality, original: Boolean(original)};
       if (this.active) {
         this._generation += 1;
@@ -142,11 +139,8 @@
       const started = this.services.now();
       const captureId = this.services.activeId();
       try {
-        this.services.setStatus(
-          next.quality === 'draft' ? 'Rebuilding Nikon inversion…' : 'Rendering image…',
-        );
+        this.services.setStatus('Rendering image…');
         const payload = this.services.payloadFor(next.quality, next.original);
-        if (next.quality === 'draft') payload.client_geometry = true;
         const response = await this.services.requestRender(
           this.services.serializePayload(payload),
           {signal},
@@ -167,24 +161,18 @@
         if (!this._isCurrent(generation, captureId)) return false;
         this.services.setCropGeometry(cropGeometry);
 
-        if (next.quality === 'draft') {
-          if (!await this._publishDraft(blob, generation, captureId)) return false;
-        } else {
-          // Never overwrite an active crop session with a cropped /api/render
-          // image or clear cropEditing out from under Crop & Rotate mode.
-          if (this.services.isCropEditing()) return false;
-          this.services.publishDisplay(blob, {original: next.original});
-          this.services.setCropEditing(false);
-          this.imageFrame.classList.remove('live');
-        }
+        // Never overwrite an active crop session with a cropped /api/render
+        // image or clear cropEditing out from under Crop & Rotate mode.
+        if (this.services.isCropEditing()) return false;
+        this.services.publishDisplay(blob, {original: next.original});
+        this.services.setCropEditing(false);
+        this.imageFrame.classList.remove('live');
         if (!this._isCurrent(generation, captureId)) return false;
 
         this.emptyPreview.style.display = 'none';
         this.viewLabel.textContent = next.original ? 'Original Nikon output' : 'Edited Nikon output';
         this.timing.textContent = `${response.headers.get('X-Nkcolor-Quality')} · ${response.headers.get('X-Nkcolor-Render-Ms')} ms · exposure ${response.headers.get('X-Nkcolor-Exposures')}`;
-        this.services.setStatus(
-          next.quality === 'draft' ? 'Nikon inversion preview is ready.' : 'Ready.',
-        );
+        this.services.setStatus('Ready.');
         return true;
       } catch (error) {
         if (this._isCurrent(generation, captureId)) {
@@ -196,26 +184,6 @@
           `render ${next.quality} total`,
           this.services.now() - started,
         );
-      }
-    }
-
-    async _publishDraft(blob, generation, captureId) {
-      const key = `draft-render:${++this._urlSequence}`;
-      const url = this.objectUrls.set(key, blob);
-      const image = this.services.createImage();
-      try {
-        image.src = url;
-        await image.decode();
-        if (!this._isCurrent(generation, captureId)) return false;
-        const context = this.liveCanvas.getContext('2d');
-        this.liveCanvas.width = image.naturalWidth;
-        this.liveCanvas.height = image.naturalHeight;
-        context.clearRect(0, 0, this.liveCanvas.width, this.liveCanvas.height);
-        context.drawImage(image, 0, 0);
-        this.imageFrame.classList.add('live');
-        return true;
-      } finally {
-        this.objectUrls.delete(key);
       }
     }
 

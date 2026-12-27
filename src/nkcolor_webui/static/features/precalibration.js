@@ -1880,7 +1880,7 @@
       }
       const clientEdit = this.services.clientEdit(item, this.model);
       const serverSource = this.services.thumbnailSource(item, this.model);
-      if (this.services.clientEligible(item, clientEdit, context.clientEnabled, this.model)) {
+      if (!serverSource.startsWith('data:') && this.services.clientEligible(item, clientEdit, context.clientEnabled, this.model)) {
         const captureVersion = this._captureVersions.get(String(item.id)) || 0;
         // The edit is part of the key: a curve, matrix or frame edit change
         // draws the card again. Before, the card kept its first render until

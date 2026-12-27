@@ -120,6 +120,9 @@ def test_locked_finish_frame_source_is_unchanged():
     pack_capture_tiff skips redundant re-verification (verified=True), and
     banding_records.submit runs after thumbnail + edit-cache finish so its
     360 MB read does not contend with building the pyramid on Windows disks.
+    2026-12-27: full-scan thumbnail renders directly from the raw 480 px
+    "thumbnail" pyramid level instead of rendering "display" (1000 px) and
+    downscaling afterward (user direction).
     """
     source = (
         _normalized_source(ScanJob._finish_frame)
@@ -131,7 +134,7 @@ def test_locked_finish_frame_source_is_unchanged():
     # venv runs Python 3.8, the shipped build Python 3.13.
     assert hashlib.sha256(source).hexdigest() in {
         "51f05bd4104932271bf56df77b7fd57c58d7c20e201a63934035742a3c3a45e5",  # 3.8
-        "0039181e05bf07eed04d40006cd1e177fd2d6a80e8076d32b2f68440e3b57fc7",  # 3.13
+        "e63b6e263c9f3f543a1a745044b1d91badd6e1e1b857bd2e8bf96b3974337a31",  # 3.13
     }
 
 
@@ -845,14 +848,14 @@ def test_capture_preview_publishes_through_injected_callback(tmp_path, monkeypat
     class Editor:
         cms_supported = False
         full_source_shape = (6, 8, 3)
-        sources = {"display": np.zeros((3, 4, 3), dtype=np.uint16)}
+        sources = {"thumbnail": np.zeros((3, 4, 3), dtype=np.uint16)}
 
         def __init__(self, _path, _process, slide=None):
             assert slide is None
 
         def render(self, settings, quality):
             assert settings.cms is False
-            assert quality == "display"
+            assert quality == "thumbnail"
             return np.arange(3 * 4 * 3, dtype=np.uint8).reshape(3, 4, 3), {}
 
     def package(staging, capture, **options):
@@ -881,7 +884,6 @@ def test_capture_preview_publishes_through_injected_callback(tmp_path, monkeypat
     monkeypatch.setattr(scan_module, "package_nkscan_frame", package)
     monkeypatch.setattr(scan_module, "has_complete_nikon_evidence", lambda _manifest: False)
     monkeypatch.setattr(scan_module, "FileEditSession", Editor)
-    monkeypatch.setattr(scan_module.thumbnail_source, "save", lambda *_args: None)
 
     capture_id, shape = service.capture_preview(
         {

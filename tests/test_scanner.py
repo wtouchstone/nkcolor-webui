@@ -1206,10 +1206,10 @@ def test_finished_scan_uses_simple_roll_layout_without_a_scan_copy(tmp_path, mon
     class Editor:
         def __init__(self, capture, source=None, verify=True):
             self.bundle = CaptureBundle.load(capture, verify=verify)
-            self.sources = {"display": np.asarray(source, dtype=np.uint16)}
+            self.sources = {"thumbnail": np.asarray(source, dtype=np.uint16)}
 
         def render(self, _settings, quality):
-            assert quality == "display"
+            assert quality == "thumbnail"
             return np.zeros((8, 10, 3), dtype=np.uint8), {}
 
     monkeypatch.setattr(scan_runtime, "NikonEditSession", Editor)
@@ -1301,10 +1301,10 @@ def test_ls8000_finished_scan_uses_its_nikon_editor_and_keeps_evidence(tmp_path,
 
         def __init__(self, capture, source=None, verify=True):
             self.bundle = CaptureBundle.load(capture, verify=verify)
-            self.sources = {"display": np.asarray(source, dtype=np.uint16)}
+            self.sources = {"thumbnail": np.asarray(source, dtype=np.uint16)}
 
         def render(self, settings, quality):
-            assert quality == "display"
+            assert quality == "thumbnail"
             assert settings.cms is False
             return np.zeros((8, 10, 3), dtype=np.uint8), {}
 
@@ -1384,11 +1384,11 @@ def test_render_failure_keeps_prepared_pixels_for_registration_and_releases_them
 
         def __init__(self, _capture, _process, source=None, slide=None):
             self.source = source
-            self.sources = {"display": np.asarray(source, dtype=np.uint16)}
+            self.sources = {"thumbnail": np.asarray(source, dtype=np.uint16)}
             self.released = False
 
         def render(self, _settings, quality):
-            assert quality == "display"
+            assert quality == "thumbnail"
             raise RuntimeError("render failed")
 
         def release_full_source(self):

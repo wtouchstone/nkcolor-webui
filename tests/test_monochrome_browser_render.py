@@ -37,14 +37,14 @@ SOURCE = Path(__file__).resolve().parents[1] / "src"
 RENDER = """(async()=>{
   const r=precalibrationClientRenderer,item=libraryItems.find(entry=>entry.monochrome);
   if(!item)return JSON.stringify({error:'no monochrome item'});
-  const base=editPayload('display',false),out={eligible:r.eligible(item,{...base,cms:false},true),
+  const base=editPayload('editor',false),out={eligible:r.eligible(item,{...base,cms:false},true),
     editorEligible:r.editorEligible(item,{...base,cms:false})};
   for(const [area,cms] of [['editor',false],['editor',true],['precal',false],['precal',true]]){
     const edit={...base,cms};
     r._areaDecisions={precal:null,editor:null,precalCms:null,editorCms:null};
     try{
       const result=await r._renderRgba(item,edit,{geometry:{autocrop:true,rotation:0,quarter_turns:0,flip_horizontal:false,flip_vertical:false},
-        quality:'display',applyGeometry:false,area});
+        quality:'editor',applyGeometry:false,area});
       const rgba=new Uint8Array(result.rgba);let grey=true;
       for(let index=0;index<rgba.length;index+=4)if(rgba[index]!==rgba[index+1]||rgba[index]!==rgba[index+2]){grey=false;break}
       let levels=new Set();for(let index=0;index<rgba.length;index+=4)levels.add(rgba[index]);

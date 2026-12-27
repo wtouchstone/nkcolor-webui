@@ -299,7 +299,7 @@ def test_base_preview_cache_hit_invalidation_and_disposal(browser):
                 src:'',decode:async()=>{image.complete=true;image.decodes=(image.decodes||0)+1}};
                 images.push(image);return image},
               basePayload:original=>({curves:{revision},matrix:[[1]],density_bounds:[[0,1]],
-                cms:true,highlight_recovery:highlightRecovery,original,quality:'display'}),
+                cms:true,highlight_recovery:highlightRecovery,original,quality:'editor'}),
               requestBase:async payload=>{requests.push(payload);return{blob:async()=>new Blob(['base'])}},
               output:()=>({curves:{},grading:{}}),geometry:()=>({}),cropGeometry:()=>null,
               outputSize:(width,height)=>[width,height],createCanvas:()=>document.createElement('canvas'),
@@ -517,7 +517,7 @@ def test_full_detail_keeps_every_pixel_of_a_server_base(browser):
                 Object.defineProperties(image,{naturalWidth:{get:()=>4},naturalHeight:{get:()=>2}});
                 image.decode=async()=>{image.complete=true};return image},
               basePayload:original=>({curves:{},matrix:[[1]],density_bounds:[[0,1]],cms:false,
-                preview_resolution:resolution,original,quality:'display'}),
+                preview_resolution:resolution,original,quality:'editor'}),
               requestBase:async()=>({blob:async()=>new Blob(['base'])}),
               output:()=>({curves:{},grading:{}}),geometry:()=>({}),cropGeometry:()=>null,
               outputSize:(width,height)=>[width,height],createCanvas:()=>document.createElement('canvas'),

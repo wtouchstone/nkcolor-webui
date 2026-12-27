@@ -32,8 +32,8 @@ from .render.dependencies import (
 )
 
 
-FORMAT = "nkcolor-prepared-image-v2"
-QUALITIES = ("draft", "display", "editor")
+FORMAT = "nkcolor-prepared-image-v3"
+QUALITIES = ("thumbnail", "editor")
 #: The optional highlight headroom grid's array name.
 HEADROOM = "headroom"
 

@@ -43,7 +43,7 @@ class CountingEditor:
     full_source_shape = (4, 5, 3)
     sources = {
         quality: np.full((4, 5, 3), 30000, dtype=np.uint16)
-        for quality in ("draft", "display", "editor")
+        for quality in ("thumbnail", "editor")
     }
 
     def __init__(self):
@@ -51,7 +51,7 @@ class CountingEditor:
         self.output_settings = []
         _CURRENT["editor"] = self
 
-    def render_preview_inversion(self, settings, quality, recovery_bounds):
+    def render_preview_inversion(self, settings, quality, recovery_bounds, max_pixels=None):
         self.calls["inversion"] += 1
         return self.sources[quality].copy(), {"render_ms": 1.0, "final_exposures": [1, 1, 1]}
 

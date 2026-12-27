@@ -333,7 +333,7 @@ def test_render_request_defaults_match_the_current_render_paths():
     model = RenderRequest.from_mapping({})
 
     assert model.edit.to_mapping() == {}
-    assert model.quality == "draft"
+    assert model.quality == "editor"
     assert model.preview_resolution == "fast"
     assert model.edit_preview_pixels == 1800
     assert model.client_geometry is False
@@ -343,7 +343,7 @@ def test_render_request_defaults_match_the_current_render_paths():
 def test_render_request_round_trip_preserves_edit_and_future_fields():
     source = {
         "cms": False,
-        "quality": "display",
+        "quality": "thumbnail",
         "preview_resolution": "full",
         "edit_preview_pixels": 1200,
         "client_geometry": True,
@@ -368,10 +368,11 @@ def test_render_request_round_trip_preserves_edit_and_future_fields():
 @pytest.mark.parametrize(
     "value, message",
     [
-        ({"quality": "large"}, "must be draft, display, or editor"),
+        ({"quality": "display"}, "must be thumbnail or editor"),
+        ({"quality": "large"}, "must be thumbnail or editor"),
         ({"preview_resolution": "medium"}, "must be fast or full"),
-        ({"edit_preview_pixels": 279}, "from 280 through 2400"),
-        ({"edit_preview_pixels": 2401}, "from 280 through 2400"),
+        ({"edit_preview_pixels": 599}, "from 600 through 2400"),
+        ({"edit_preview_pixels": 2401}, "from 600 through 2400"),
         ({"client_geometry": 1}, "must be a boolean"),
         ({"geometry": {"crop": [0, 0, 2, 1]}}, "from 0 through 1"),
     ],
@@ -544,7 +545,7 @@ def test_client_precal_source_defaults_and_round_trip():
     assert model.to_mapping() == {
         "id": "frame-a",
         "geometry": GeometryState.from_mapping({}).to_mapping(),
-        "quality": "display",
+        "quality": "thumbnail",
         "apply_geometry": True,
     }
     source = {
@@ -787,3 +788,24 @@ def test_scanner_capabilities_request_preserves_future_fields():
 def test_scanner_capabilities_request_requires_a_string_device():
     with pytest.raises(TypeError, match="must be a string"):
         ScannerCapabilitiesRequest.from_mapping({"device": 1})
+
+
+def test_client_precal_requests_reject_display_and_validate_max_pixels():
+    from nkcolor_webui.models.operations import ClientPrecalReferenceRequest
+
+    for cls in (ClientPrecalSourceRequest, ClientPrecalReferenceRequest):
+        base = {"id": "frame-a"}
+        assert cls.from_mapping(base).quality == "thumbnail"
+        for quality in ("thumbnail", "editor", "full"):
+            assert cls.from_mapping({**base, "quality": quality, "apply_geometry": quality != "full"}).quality == quality
+        with pytest.raises(ValueError, match="invalid"):
+            cls.from_mapping({**base, "quality": "display"})
+        with pytest.raises(ValueError, match="cannot set max pixels"):
+            cls.from_mapping({**base, "quality": "full", "apply_geometry": False, "max_pixels": 1800})
+        with pytest.raises(ValueError, match="from 1 through 2400"):
+            cls.from_mapping({**base, "quality": "editor", "max_pixels": 2401})
+        with pytest.raises(ValueError, match="from 1 through 2400"):
+            cls.from_mapping({**base, "quality": "editor", "max_pixels": 0})
+        model = cls.from_mapping({**base, "quality": "editor", "max_pixels": 1800, "apply_geometry": False})
+        assert model.max_pixels == 1800
+        assert model.to_mapping()["max_pixels"] == 1800

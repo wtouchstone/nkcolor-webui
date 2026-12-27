@@ -60,7 +60,7 @@ def test_editor_preview_cache_preserves_shadow_rolloff_analysis_rect_and_recover
         cms_supported = False
         _source_path = "fake-path"
 
-        def render_preview_inversion(self, settings: EditSettings, quality="editor", recovery_bounds=None):
+        def render_preview_inversion(self, settings: EditSettings, quality="editor", recovery_bounds=None, max_pixels=None):
             seen_settings.append((settings, recovery_bounds))
             image = np.full((20, 20, 3), 32000, dtype=np.uint16)
             return image, {
@@ -400,7 +400,7 @@ def test_block_average_pyramid_matches_python_on_rgb_rgbi_and_ir():
 
     rng = np.random.default_rng(123)
     rgbi = rng.integers(0, 65536, size=(193, 251, 4), dtype=np.uint16)
-    targets = {"draft": 32, "display": 64, "editor": 96}
+    targets = {"thumbnail": 64, "editor": 96}
     for source in (np.ascontiguousarray(rgbi[..., :3]), rgbi[..., :3]):
         pyr = build_pyramid(source, targets)
         for name, target in targets.items():

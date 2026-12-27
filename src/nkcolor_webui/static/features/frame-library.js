@@ -713,6 +713,13 @@
       const version = this.thumbnailVersion(item, view);
       const override = this._thumbnailOverrides.get(item.id);
       if (override && override.version === version) return override.source;
+      if (override && typeof view.nikonBalance === 'boolean') {
+        const edit = this._readEdit(item, this._model);
+        const itemNikonBalance = edit?.inversion_balance?.nikon !== false;
+        if (view.nikonBalance === itemNikonBalance && override.version === this.thumbnailVersion(item)) {
+          return override.source;
+        }
+      }
       const endpoint = item.cache_error ? 'thumb.jpg' : 'edited-thumb.jpg';
       const balance = endpoint === 'edited-thumb.jpg' && typeof view.nikonBalance === 'boolean'
         ? `&nikon_balance=${view.nikonBalance ? 1 : 0}` : '';

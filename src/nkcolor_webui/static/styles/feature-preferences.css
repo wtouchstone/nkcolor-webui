@@ -3,6 +3,9 @@
 .preferences-dialog::backdrop{background:#0009}
 .preferences-dialog form{min-height:0;overflow:auto}
 .preferences-dialog section{padding:14px 18px;margin:0}
+.preferences-dialog .preferences-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px;border-top:1px solid var(--line);position:sticky;bottom:0;z-index:1;background:#1b1b1b}
+.preferences-perf-details{margin-top:8px}
+.preferences-perf-details>summary{cursor:pointer;color:var(--muted);font-size:12px}
 .preference-list{display:grid;gap:5px}
 .preference-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#141414;border:1px solid #363636;border-radius:4px}
 .preference-row label{display:flex;align-items:center;gap:8px;margin:0}

@@ -550,6 +550,11 @@ def test_web_folder_browser_lists_places_and_creates_a_folder(tmp_path):
     assert created["path"] == str((tmp_path / "new scans").resolve())
     assert (tmp_path / "new scans").is_dir()
 
+    parent_listing = state.browse_folders(str(tmp_path))
+    entry = next(item for item in parent_listing["folders"] if item["name"] == "new scans")
+    assert isinstance(entry["created_at"], float)
+    assert entry["created_at"] > 0
+
 
 def test_strip_thumbnail_gamma_darkens_midtones_without_lowering_white():
     ramp = app.np.linspace(0, 65535, 64, dtype=app.np.uint16).reshape(8, 8)

@@ -101,7 +101,7 @@ def test_a_saved_choice_round_trips_through_the_shared_state(tmp_path):
 
 
 def _keys(payload):
-    source = SourceKey("capture", "raw", "display")
+    source = SourceKey("capture", "raw", "thumbnail")
     return PrecalibrationKey.from_payload(source, payload)
 
 
@@ -115,7 +115,7 @@ def test_the_render_key_changes_only_when_the_setting_is_on():
 
 def test_the_preview_cache_passes_the_setting_to_the_render():
     editor = SimpleNamespace(
-        sources={"display": np.zeros((4, 4, 3), np.uint16)},
+        sources={"thumbnail": np.zeros((4, 4, 3), np.uint16)},
         full_source_shape=(4, 4, 3),
         _source_path="frame.tiff",
     )

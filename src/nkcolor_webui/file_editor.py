@@ -26,7 +26,7 @@ from nkcolor.emulation.density import to_density
 from nkcolor.emulation.io import BitLayout, detect_bit_layout
 from nkcolor.emulation.pipeline import DEFAULT_CURVE
 from nkcolor.image import build_pyramid, evaluate_curve, is_identity_curve
-from nkcolor.nikon.edit import EditSettings
+from nkcolor.nikon.edit import EditSettings, cap_long_edge
 from nkcolor.nikon.enhancement import (
     analyze_dee,
     analyze_drag,
@@ -48,9 +48,8 @@ class FileEditSession:
         self,
         path: Path,
         process: str,
-        draft_size: int = 280,
-        display_size: int = 1000,
-        editor_size: int = 1800,
+        thumbnail_size: int = 480,
+        editor_size: int = 2400,
         preview_sources: Optional[Mapping[str, np.ndarray]] = None,
         layout: Optional[BitLayout] = None,
         density_bounds: Optional[np.ndarray] = None,
@@ -87,14 +86,15 @@ class FileEditSession:
                 source = self._source_transform(source)
             self._full_source = self._normalize_source(source)
             self.full_source_shape = tuple(self._full_source.shape)
-            self.sources = build_pyramid(
-                self._full_source,
-                {
-                    "draft": draft_size,
-                    "display": display_size,
-                    "editor": editor_size,
-                },
-            )
+            targets = {
+                "thumbnail": thumbnail_size,
+                "editor": editor_size,
+            }
+            levels = build_pyramid(self._full_source, targets)
+            self.sources = {
+                name: cap_long_edge(image, targets[name])
+                for name, image in levels.items()
+            }
         else:
             if layout is None:
                 raise ValueError("prepared file pixels need their saved bit layout")
@@ -112,7 +112,7 @@ class FileEditSession:
             else:
                 self.sources = {
                     quality: checked(quality, preview_sources[quality])
-                    for quality in ("draft", "display", "editor")
+                    for quality in ("thumbnail", "editor")
                 }
             with tifffile.TiffFile(self._source_path) as source_file:
                 raw_shape = tuple(int(value) for value in source_file.pages[0].shape[:3])
@@ -255,20 +255,31 @@ class FileEditSession:
         anchors = placement(density, self.curve, applied_crop=0.0)
         return apply_curve_u16(density, self.curve, anchors)
 
+    def _raw_source(self, quality: str, max_pixels: Optional[int] = None) -> np.ndarray:
+        if quality not in self.sources:
+            raise ValueError("unknown preview quality")
+        return cap_long_edge(self.sources[quality], max_pixels)
+
     def render_post_cms_with_scale(
         self,
         settings: EditSettings,
-        quality: str = "draft",
+        quality: str = "thumbnail",
+        max_pixels: Optional[int] = None,
     ) -> Tuple[np.ndarray, Optional[np.ndarray], Dict[str, object]]:
-        output, metadata = self.render_post_cms(settings, quality=quality)
+        output, metadata = self.render_post_cms(
+            settings, quality=quality, max_pixels=max_pixels
+        )
         return output, None, metadata
 
     def render_preview_inversion_with_scale(
         self,
         settings: EditSettings,
         quality: str = "editor",
+        max_pixels: Optional[int] = None,
     ) -> Tuple[np.ndarray, Optional[np.ndarray], Dict[str, object]]:
-        output, metadata = self.render_preview_inversion(settings, quality=quality)
+        output, metadata = self.render_preview_inversion(
+            settings, quality=quality, max_pixels=max_pixels
+        )
         return output, None, metadata
 
     def render_full_base_with_scale(
@@ -285,14 +296,14 @@ class FileEditSession:
     def render_post_cms(
         self,
         settings: EditSettings,
-        quality: str = "draft",
+        quality: str = "thumbnail",
         recovery_bounds=None,
+        max_pixels: Optional[int] = None,
     ) -> Tuple[np.ndarray, Dict[str, object]]:
         """Render one 16-bit preview before output edits (this path has no CMS)."""
-        if quality not in self.sources:
-            raise ValueError("unknown preview quality")
+        source = self._raw_source(quality, max_pixels=max_pixels)
         started = perf_counter()
-        output = self._base(self.sources[quality], settings)
+        output = self._base(source, settings)
         output = self.apply_drag_stage(output, settings)
         output = self.apply_dee_stage(output, settings)
         return output, {
@@ -307,12 +318,16 @@ class FileEditSession:
     def render(
         self,
         settings: EditSettings,
-        quality: str = "draft",
+        quality: str = "thumbnail",
         recovery_bounds=None,
+        max_pixels: Optional[int] = None,
     ) -> Tuple[np.ndarray, Dict[str, object]]:
         """Render one 8-bit preview before output edits."""
         output, metadata = self.render_post_cms(
-            settings, quality=quality, recovery_bounds=recovery_bounds
+            settings,
+            quality=quality,
+            recovery_bounds=recovery_bounds,
+            max_pixels=max_pixels,
         )
         return ((output.astype(np.uint32) + 128) // 257).astype(np.uint8), metadata
 
@@ -321,11 +336,11 @@ class FileEditSession:
         settings: EditSettings,
         quality: str = "editor",
         recovery_bounds=None,
+        max_pixels: Optional[int] = None,
     ) -> Tuple[np.ndarray, Dict[str, object]]:
-        if quality not in self.sources:
-            raise ValueError("unknown preview quality")
+        source = self._raw_source(quality, max_pixels=max_pixels)
         started = perf_counter()
-        output = self._base(self.sources[quality], settings)
+        output = self._base(source, settings)
         return output, {
             "quality": quality,
             "render_ms": (perf_counter() - started) * 1000.0,
@@ -353,9 +368,13 @@ class FileEditSession:
         settings: EditSettings,
         quality: str = "editor",
         recovery_bounds=None,
+        max_pixels: Optional[int] = None,
     ) -> Tuple[np.ndarray, Dict[str, object]]:
         output, metadata = self.render_preview_inversion(
-            settings, quality=quality, recovery_bounds=recovery_bounds
+            settings,
+            quality=quality,
+            recovery_bounds=recovery_bounds,
+            max_pixels=max_pixels,
         )
         output = self.apply_drag_stage(output, settings)
         output = self.apply_dee_stage(output, settings)
@@ -435,7 +454,7 @@ class FileEditSession:
         if self._absolute_density_bounds is not None:
             return self._absolute_density_bounds.copy()
         self._absolute_density_bounds, self._density_reference = shared_relative_density_bounds(
-            self.sources["display"], source_max=FS16
+            self.sources["thumbnail"], source_max=FS16
         )
         return self._absolute_density_bounds.copy()
 
@@ -443,20 +462,20 @@ class FileEditSession:
         if self._density_reference is not None:
             return
         self._absolute_density_bounds, self._density_reference = shared_relative_density_bounds(
-            self.sources["display"], source_max=FS16
+            self.sources["thumbnail"], source_max=FS16
         )
 
     def density_bounds_for_crop(self, crop_bounds) -> np.ndarray:
         self._ensure_density_coordinate()
         bounds, _reference = shared_relative_density_bounds(
-            crop_normalized(self.sources["display"], crop_bounds),
+            crop_normalized(self.sources["thumbnail"], crop_bounds),
             source_max=FS16,
             reference=self._density_reference,
         )
         return bounds
 
     def histograms(self, bins: int = 128, density_bounds=None, crop_bounds=None) -> Dict[str, object]:
-        source = self.sources["display"]
+        source = self.sources["thumbnail"]
         if crop_bounds is not None:
             source = crop_normalized(source, crop_bounds)
         source = source.astype(np.float32) / np.float32(FS16)

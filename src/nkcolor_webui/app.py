@@ -40,7 +40,7 @@ from nkcolor.nikon import (
     NikonFrameContext,
 )
 from nkcolor.nikon import ls5000_black
-from nkcolor.nikon.edit import DISK_READS, full_base_metadata
+from nkcolor.nikon.edit import DISK_READS, cap_long_edge, full_base_metadata
 from nkcolor.nikon.pipeline import (
     has_complete_nikon_evidence,
     supports_scanner_model,
@@ -602,7 +602,7 @@ def sanitize_shared_state(value):
     result["scanner"] = {**DEFAULT_SCANNER_STATE, **scanner}
     preferences = result.get("preferences")
     preferences = preferences if isinstance(preferences, dict) else {}
-    preview_pixels = _bounded_int(preferences.get("editPreviewPixels"), 1800, 280, 2400)
+    preview_pixels = _bounded_int(preferences.get("editPreviewPixels"), 1800, 600, 2400)
     modules = preferences.get("modules", DEFAULT_PREFERENCES["modules"])
     modules = list(dict.fromkeys(item for item in modules if item in CONTROL_MODULES)) if isinstance(modules, list) else list(DEFAULT_PREFERENCES["modules"])
     if schema < 12 and "quick-tones" not in modules:
@@ -855,59 +855,55 @@ def banding_prepared_key(key: str) -> str:
     return f"{key}-banding-{banding_frame.FORMAT}"
 
 
+def _resize_scale_map(
+    scale_map: Optional[np.ndarray], target_shape: Tuple[int, int]
+) -> Optional[np.ndarray]:
+    if scale_map is None or scale_map.shape[:2] == target_shape:
+        return scale_map
+    th, tw = target_shape
+    ry = np.linspace(0, scale_map.shape[0] - 1, th).astype(np.intp)
+    rx = np.linspace(0, scale_map.shape[1] - 1, tw).astype(np.intp)
+    return np.ascontiguousarray(scale_map[np.ix_(ry, rx)], dtype=np.float32)
+
+
 def render_edited_thumbnail(
     editor,
     payload: Dict[str, object],
     detected_crop,
-    quality: str,
+    quality: str = "thumbnail",
     *,
     preview_cache: Optional["EditorPreviewCache"] = None,
 ) -> bytes:
-    """Render one saved edit with the same recovery bounds as the editor."""
+    """Render one saved edit at thumbnail resolution, reusing a hot base if available."""
+    rec_bounds = recovery_raw_bounds(
+        payload.get("geometry", {}), detected_crop, editor.full_source_shape
+    )
     image = None
     if preview_cache is not None and isinstance(preview_cache, EditorPreviewCache):
-        try:
-            settings_payload, _inv, _drag, _dee, base_key, _key = preview_cache.cache_keys(
-                payload, apply_output=True
-            )
-            cached = (
-                preview_cache.fringe_results.get(base_key)
-                if isinstance(base_key, FringeKey)
-                else preview_cache.cms_results.get(base_key)
-            )
-            if cached is not None:
-                base, _base_metadata = cached.value
-                if settings_payload.get("highlight_recovery"):
-                    scale_entry = preview_cache.highlight_scales.get(_inv)
-                    scale_map = None if scale_entry is None else scale_entry.value
-                    rec_bounds = recovery_raw_bounds(
-                        payload.get("geometry", {}), detected_crop, editor.full_source_shape
-                    )
-                    image, _metadata = render_output_preview(
-                        base,
-                        settings_payload,
-                        highlight_scale=scale_map,
-                        recovery_bounds=rec_bounds,
-                    )
-                else:
-                    image, _metadata = render_output_preview(base, settings_payload)
-        except Exception:
-            image = None
+        hot = preview_cache.peek_hot_base(payload, min_pixels=480)
+        if hot is not None:
+            hot_base, hot_scale, _hot_meta = hot
+            small_base = cap_long_edge(hot_base, 480)
+            small_scale = _resize_scale_map(hot_scale, small_base.shape[:2])
+            if EditSettings.from_mapping(payload).highlight_recovery:
+                image, _metadata = render_output_preview(
+                    small_base,
+                    payload,
+                    highlight_scale=small_scale,
+                    recovery_bounds=rec_bounds,
+                )
+            else:
+                image, _metadata = render_output_preview(small_base, payload)
     if image is None:
         image, _metadata = render_preview_with_output(
             editor,
             payload,
             quality=quality,
-            recovery_bounds=recovery_raw_bounds(
-                payload.get("geometry", {}), detected_crop, editor.full_source_shape
-            ),
+            recovery_bounds=rec_bounds,
         )
     image, _geometry = apply_geometry(
         image, payload.get("geometry", {}), detected_crop, editor.full_source_shape
     )
-    scale = min(1.0, 480.0 / max(image.shape[:2]))
-    if scale < 1.0:
-        image = native_codecs.resize_area(image, fx=scale, fy=scale)
     return encode_jpeg(image, quality=86)
 
 
@@ -974,7 +970,7 @@ def _density_bounds_key(editor, crop_bounds, process: str) -> str:
     return hashlib.sha256(packed).hexdigest()[:24]
 
 
-def _source_key(editor, quality: str) -> SourceKey:
+def _source_key(editor, quality: str, max_pixels: Optional[int] = None) -> SourceKey:
     frame = getattr(editor, "frame_context", None)
     identity = (
         str(frame.key)
@@ -999,6 +995,8 @@ def _source_key(editor, quality: str) -> SourceKey:
         if source_revision == "raw"
         else f"{identity}:{source_revision}:{shape}"
     )
+    if max_pixels is not None:
+        revision = f"{revision}:max={int(max_pixels)}"
     return SourceKey(identity, revision, quality)
 
 
@@ -1020,7 +1018,7 @@ class RenderCache:
         self.cache = StageCache(128 * 1024 * 1024)
 
     def get(self, payload: Dict[str, object]):
-        quality = str(payload.get("quality", "draft"))
+        quality = str(payload.get("quality", "editor"))
         _source, _precalibration, _base, output = _render_keys(
             self.editor, payload, quality, True
         )
@@ -1029,7 +1027,7 @@ class RenderCache:
             geometry_key,
             format="png",
             options={
-                "compression": 1 if quality == "draft" else 4,
+                "compression": 4,
                 "client_geometry": bool(payload.get("client_geometry")),
             },
         )
@@ -1060,7 +1058,7 @@ class RenderCache:
                     self.editor.full_source_shape,
                 )
             metadata.update(geometry)
-            result = (encode_png(image, 1 if quality == "draft" else 4), metadata)
+            result = (encode_png(image, 4), metadata)
             return _CachedStageValue(result, _stage_value_size(result))
 
         return self.cache.get_or_create(key, build).value
@@ -1069,9 +1067,15 @@ class RenderCache:
 class EditorPreviewCache:
     """Cache a responsive exact-color preview without full-resolution work."""
 
-    def __init__(self, editor: NikonEditSession, detected_crop=(0.0, 0.0, 1.0, 1.0)):
+    def __init__(
+        self,
+        editor: NikonEditSession,
+        detected_crop=(0.0, 0.0, 1.0, 1.0),
+        full_base_cache: Optional["FullBaseCache"] = None,
+    ):
         self.editor = editor
         self.detected_crop = detected_crop
+        self.full_base_cache = full_base_cache
         self.values = StageCache(32 * 1024 * 1024)
         self.inversions = StageCache(80 * 1024 * 1024)
         self.highlight_scales = StageCache(64 * 1024 * 1024)
@@ -1080,10 +1084,41 @@ class EditorPreviewCache:
         self.cms_results = StageCache(80 * 1024 * 1024)
         self.fringe_results = StageCache(80 * 1024 * 1024)
 
+    def peek_hot_base(self, payload: Dict[str, object], *, min_pixels: int = 0):
+        """Return an already-cached post-CMS base of at least ``min_pixels`` without rendering."""
+        requested = _bounded_int(payload.get("edit_preview_pixels"), 1800, 600, 2400)
+        candidates: List[int] = []
+        for size in (requested, 600, 1000, 1800, 2400):
+            if size >= min_pixels and size not in candidates:
+                candidates.append(size)
+        for px in candidates:
+            settings_payload, inv_key, _drag, _dee, base_key, _key = self.cache_keys(
+                {**payload, "edit_preview_pixels": px}, apply_output=False
+            )
+            entry = (
+                self.fringe_results.get(base_key)
+                if isinstance(base_key, FringeKey)
+                else self.cms_results.get(base_key)
+            )
+            if entry is None:
+                continue
+            base, base_metadata = entry.value
+            if settings_payload.get("highlight_recovery"):
+                scale_entry = self.highlight_scales.get(inv_key)
+                if scale_entry is None:
+                    continue
+                scale_map = scale_entry.value
+            else:
+                scale_map = None
+            return base, scale_map, base_metadata
+        if self.full_base_cache is not None:
+            return self.full_base_cache.peek_base(payload)
+        return None
+
     def cache_keys(self, payload: Dict[str, object], apply_output: bool):
         settings = EditSettings.from_mapping(payload)
         output_settings = OutputSettings.from_edit(payload)
-        preview_pixels = _bounded_int(payload.get("edit_preview_pixels"), 1800, 280, 2400)
+        preview_pixels = _bounded_int(payload.get("edit_preview_pixels"), 1800, 600, 2400)
         settings_payload = {
             "curves": {
                 name: [list(point) for point in settings.curves[index]]
@@ -1181,10 +1216,7 @@ class EditorPreviewCache:
             settings_payload["output"]["quick_tones"] = dict(
                 zip(QUICK_TONE_NAMES, output_settings.quick_tones)
             )
-        source_quality = (
-            "draft" if preview_pixels <= 280 else "display" if preview_pixels <= 1000 else "editor"
-        )
-        source = _source_key(self.editor, source_quality)
+        source = _source_key(self.editor, "editor", max_pixels=preview_pixels)
         precalibration = PrecalibrationKey.from_payload(source, settings_payload)
         inversion_key = InversionKey.from_payload(precalibration, settings_payload)
         drag_key = DragKey.from_payload(inversion_key, settings_payload)
@@ -1230,40 +1262,24 @@ class EditorPreviewCache:
 
         def build_inversion():
             preview_pixels = int(settings_payload.get("edit_preview_pixels", 1800))
-            source_quality = "draft" if preview_pixels <= 280 else "display" if preview_pixels <= 1000 else "editor"
             if settings.highlight_recovery and hasattr(
                 self.editor, "render_preview_inversion_with_scale"
             ):
                 base, scale_map, base_metadata = self.editor.render_preview_inversion_with_scale(
-                    settings, quality=source_quality
+                    settings, quality="editor", max_pixels=preview_pixels
                 )
             else:
                 scale_map = None
                 base, base_metadata = self.editor.render_preview_inversion(
                     settings,
-                    quality=source_quality,
+                    quality="editor",
                     recovery_bounds=recovery_raw_bounds(
                         payload.get("geometry", {}),
                         self.detected_crop,
                         self.editor.full_source_shape,
                     ),
+                    max_pixels=preview_pixels,
                 )
-            longest = max(base.shape[:2])
-            if longest > preview_pixels:
-                resize_started = time.perf_counter()
-                scale = preview_pixels / longest
-                base = native_codecs.resize_area(base, fx=scale, fy=scale)
-                if scale_map is not None:
-                    # Match the resized preview shape using nearest-bin area average
-                    th, tw = base.shape[:2]
-                    ry = np.linspace(0, scale_map.shape[0] - 1, th).astype(np.intp)
-                    rx = np.linspace(0, scale_map.shape[1] - 1, tw).astype(np.intp)
-                    scale_map = np.ascontiguousarray(scale_map[np.ix_(ry, rx)], dtype=np.float32)
-                base_metadata = dict(base_metadata)
-                base_metadata["shape"] = list(base.shape)
-                timings = dict(base_metadata.get("timings_ms") or {})
-                timings["preview_resize"] = (time.perf_counter() - resize_started) * 1000.0
-                base_metadata["timings_ms"] = timings
             if scale_map is not None:
                 self.highlight_scales.put(
                     inversion_key,
@@ -1328,6 +1344,29 @@ class EditorPreviewCache:
             return _CachedStageValue(result, _stage_value_size(result))
 
         def build_output():
+            target_cache = (
+                self.fringe_results if isinstance(base_key, FringeKey) else self.cms_results
+            )
+            if target_cache.get(base_key) is None:
+                preview_pixels = int(settings_payload.get("edit_preview_pixels", 1800))
+                hot = self.peek_hot_base(settings_payload, min_pixels=preview_pixels + 1)
+                if hot is not None:
+                    hot_base, hot_scale, hot_meta = hot
+                    reused = cap_long_edge(hot_base, preview_pixels)
+                    reused_scale = _resize_scale_map(hot_scale, reused.shape[:2])
+                    reused_meta = {**hot_meta, "shape": list(reused.shape), "render_ms": 0.0}
+                    target_cache.put(
+                        base_key,
+                        _CachedStageValue(
+                            (reused, reused_meta),
+                            _stage_value_size((reused, reused_meta)),
+                        ),
+                    )
+                    if reused_scale is not None:
+                        self.highlight_scales.put(
+                            inversion_key,
+                            _CachedStageValue(reused_scale, int(reused_scale.nbytes)),
+                        )
             if isinstance(base_key, FringeKey):
                 base, base_metadata = self.fringe_results.get_or_create(base_key, build_fringe).value
             else:
@@ -1548,6 +1587,36 @@ class FullBaseCache:
         self.progress = progress
         self.stages = StageSlotGroup("inversion", "enhancement", "cms", "fringe")
         self._highlight_scales: Dict[object, np.ndarray] = {}
+        self._jpegs: Dict[object, bytes] = {}
+
+    def _encode_jpeg(self, base_key: object, image: np.ndarray) -> bytes:
+        cached = self._jpegs.get(base_key)
+        if cached is not None:
+            return cached
+        encoded = encode_full_detail_jpeg(rgb16_to_rgb8(image))
+        self._jpegs.clear()
+        self._jpegs[base_key] = encoded
+        return encoded
+
+    def peek_base(self, payload: Dict[str, object]):
+        """Return an already-built full-detail post-CMS base without rendering."""
+        inversion_key, _dee_key, cms_key = self._keys(payload)
+        base_key = after_cms(cms_key, payload)
+        if isinstance(base_key, FringeKey):
+            if not self.stages["fringe"].has(base_key):
+                return None
+            image, metadata = self.stages["fringe"].get(base_key)
+        else:
+            if not self.stages["cms"].has(cms_key):
+                return None
+            image, metadata = self.stages["cms"].get(cms_key)
+        if EditSettings.from_mapping(payload).highlight_recovery:
+            scale_map = self._highlight_scales.get(inversion_key)
+            if scale_map is None:
+                return None
+        else:
+            scale_map = None
+        return image, scale_map, metadata
 
     def _keys(self, payload: Dict[str, object]):
         source = _source_key(self.editor, "full")
@@ -1557,25 +1626,28 @@ class FullBaseCache:
         dee = DeeKey.from_payload(drag, payload)
         return inversion, dee, CmsKey.from_payload(dee, payload)
 
-    def get(self, payload: Dict[str, object]):
+    def get(self, payload: Dict[str, object], *, encode_jpeg: bool = True):
         """The full-size picture before the output edits: CMS, then the
         colour fringe correction when the payload carries a measurement."""
         base_key = after_cms(self._keys(payload)[2], payload)
         if not isinstance(base_key, FringeKey):
-            return self._cms(payload)
-        self.stages.activate()
+            image, metadata = self._cms(payload)
+        else:
+            self.stages.activate()
 
-        def build_fringe():
-            image, _jpeg, metadata = self._cms(payload)
-            started = time.perf_counter()
-            image = lens_correction.apply_to(self.editor, image, payload)
-            metadata = dict(metadata)
-            elapsed = (time.perf_counter() - started) * 1000.0
-            metadata["render_ms"] = metadata.get("render_ms", 0.0) + elapsed
-            metadata["timings_ms"] = {**metadata.get("timings_ms", {}), "fringe_correction": elapsed}
-            return image, encode_full_detail_jpeg(rgb16_to_rgb8(image)), metadata
+            def build_fringe():
+                image, metadata = self._cms(payload)
+                started = time.perf_counter()
+                image = lens_correction.apply_to(self.editor, image, payload)
+                metadata = dict(metadata)
+                elapsed = (time.perf_counter() - started) * 1000.0
+                metadata["render_ms"] = metadata.get("render_ms", 0.0) + elapsed
+                metadata["timings_ms"] = {**metadata.get("timings_ms", {}), "fringe_correction": elapsed}
+                return image, metadata
 
-        return self.stages["fringe"].get_or_create(base_key, build_fringe)
+            image, metadata = self.stages["fringe"].get_or_create(base_key, build_fringe)
+        jpeg = self._encode_jpeg(base_key, image) if encode_jpeg else b""
+        return image, jpeg, metadata
 
     def _staged(self) -> bool:
         return all(
@@ -1640,7 +1712,7 @@ class FullBaseCache:
                 cms_workers,
                 render_ms=(time.perf_counter() - started) * 1000.0,
             )
-            return image, encode_full_detail_jpeg(rgb16_to_rgb8(image)), metadata
+            return image, metadata
 
         def build_whole():
             try:
@@ -1655,7 +1727,7 @@ class FullBaseCache:
                 )
             finally:
                 self.editor.release_full_source()
-            return image, encode_full_detail_jpeg(rgb16_to_rgb8(image)), metadata
+            return image, metadata
 
         if self.stages["cms"].has(cms_key):
             return self.stages["cms"].get(cms_key)
@@ -1689,7 +1761,7 @@ class CropPreviewCache:
         )
 
         def build():
-            base, _base_jpeg, base_metadata = self.base_cache.get(payload)
+            base, _base_jpeg, base_metadata = self.base_cache.get(payload, encode_jpeg=False)
             settings = EditSettings.from_mapping(payload)
             if settings.highlight_recovery:
                 inv_key = self.base_cache._keys(payload)[0]
@@ -4296,8 +4368,8 @@ class State:
         image_path = Path(item["image"])
         scan_hash = str(item.get("scan_hash") or "")
         prepared = self._prepared_previews(Path(item["path"])) if item.get("path") else None
-        if prepared is not None and "display" in prepared.sources:
-            pixels = np.asarray(prepared.sources["display"])[..., :3]
+        if prepared is not None and "thumbnail" in prepared.sources:
+            pixels = np.asarray(prepared.sources["thumbnail"])[..., :3]
             dtype_max = float(np.iinfo(pixels.dtype).max)
             source_shape = pixels.shape
             if not scan_hash:
@@ -5013,7 +5085,15 @@ class State:
         for child in sorted(current.iterdir(), key=lambda path: path.name.lower()):
             try:
                 if child.is_dir() and child.name != "metadata":
-                    folders.append({"name": child.name, "path": str(child.resolve())})
+                    info = child.stat()
+                    created = getattr(info, "st_birthtime", None)
+                    if created is None:
+                        created = getattr(info, "st_ctime", None)
+                    folders.append({
+                        "name": child.name,
+                        "path": str(child.resolve()),
+                        "created_at": float(created) if created is not None else None,
+                    })
             except OSError:
                 continue
         parent = current.parent
@@ -5109,7 +5189,7 @@ class State:
         preferences = saved.get("preferences", {})
         if isinstance(preferences, dict):
             payload["edit_preview_pixels"] = _bounded_int(
-                preferences.get("editPreviewPixels"), 1800, 280, 2400
+                preferences.get("editPreviewPixels"), 1800, 600, 2400
             )
         if not item.get("nikon_available"):
             payload["cms"] = False
@@ -5589,12 +5669,12 @@ class State:
             # frame in 2026-12-15 trace).
             editor.sources = {
                 name: np.asarray(editor.sources[name])
-                for name in ("draft", "display", "editor")
+                for name in ("thumbnail", "editor")
                 if name in editor.sources
             }
             editor.infrared_sources = {
                 name: np.asarray(editor.infrared_sources[name])
-                for name in ("draft", "display", "editor")
+                for name in ("thumbnail", "editor")
                 if name in editor.infrared_sources
             }
         self._keep_headroom_grid(editor, prepared, prepared_store, prepared_key, image, transform, capture_id)
@@ -5602,17 +5682,20 @@ class State:
         # scan too; Full detail corrects it again from the saved banding
         # measurement. Each corrected session kept 360 MB before.
         editor.release_full_source(transformed=prepared is not None)
+        full_base_cache = FullBaseCache(
+            editor,
+            autocrop.bounds,
+            progress=self.update_render_activity,
+        )
         context = {
             "banding": transform is not None,
             "editor": editor,
             "autocrop": autocrop,
             "render_cache": RenderCache(editor, autocrop.bounds),
-            "editor_preview_cache": EditorPreviewCache(editor, autocrop.bounds),
-            "full_base_cache": FullBaseCache(
-                editor,
-                autocrop.bounds,
-                progress=self.update_render_activity,
+            "editor_preview_cache": EditorPreviewCache(
+                editor, autocrop.bounds, full_base_cache=full_base_cache
             ),
+            "full_base_cache": full_base_cache,
             "histogram_cache": {"lock": threading.Lock(), "values": {}},
         }
         context["crop_preview_cache"] = CropPreviewCache(
@@ -6011,15 +6094,13 @@ class State:
 
             with DISK_READS:
                 image = read_tiff_thumbnail_source(snapshot["image"], max_dim=480)
+            image = cap_long_edge(image, 480)
             if snapshot.get("process") != "positive":
                 shown = display_negative(image)
             elif image.dtype == np.uint16:
                 shown = ((image.astype(np.uint32) + 128) // 257).astype(np.uint8)
             else:
                 shown = image.astype(np.uint8)
-            scale = min(1.0, 480.0 / max(shown.shape[:2]))
-            if scale < 1.0:
-                shown = native_codecs.resize_area(shown, fx=scale, fy=scale)
             cached = encode_jpeg(shown, quality=86)
             if sidecar_thumb is not None:
                 try:
@@ -6030,22 +6111,16 @@ class State:
                 except OSError:
                     pass
         else:
-            identity = [[0, 0], [1, 1]]
-            jpeg, _metadata = preview_cache.get({
-                "curves": {"red": identity, "green": identity, "blue": identity},
-                "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-                "cms": bool(editor.cms_supported),
-            }, apply_output=False)
-            decoded = native_codecs.decode_jpeg(jpeg)
+            shown, _metadata = editor.render(
+                EditSettings.from_mapping({"cms": bool(editor.cms_supported)}),
+                quality="thumbnail",
+            )
             # The frame's own orientation; the scanner default without one.
             rotation = snapshot.get("frame_rotation")
-            decoded = np.ascontiguousarray(rotate_scanner_image(
-                decoded, DEFAULT_SCAN_QUARTER_TURNS if rotation is None else rotation
+            shown = np.ascontiguousarray(rotate_scanner_image(
+                shown, DEFAULT_SCAN_QUARTER_TURNS if rotation is None else rotation
             ))
-            scale = min(1.0, 480.0 / max(decoded.shape[:2]))
-            if scale < 1.0:
-                decoded = native_codecs.resize_area(decoded, fx=scale, fy=scale)
-            cached = encode_jpeg(decoded, quality=86)
+            cached = encode_jpeg(shown, quality=86)
         with self.capture_lock:
             current = self.captures.get(capture_id)
             if (
@@ -6566,13 +6641,14 @@ class State:
             editor = context["editor"]
             self.ensure_optical_dust_dmax(editor, payload)
             detected = context["autocrop"].bounds
-            quality = "display" if item.get("nikon_available") else "draft"
-            preview_cache = context.get("editor_preview_cache")
-            if preview_cache is not None:
-                return render_edited_thumbnail(
-                    editor, payload, detected, quality, preview_cache=preview_cache
-                )
-            return render_edited_thumbnail(editor, payload, detected, quality)
+            quality = "thumbnail"
+            return render_edited_thumbnail(
+                editor,
+                payload,
+                detected,
+                quality,
+                preview_cache=context.get("editor_preview_cache"),
+            )
 
         encoded = self.thumbnail_service.get_or_render(
             capture_id, cache_key, render_thumbnail
@@ -6595,8 +6671,9 @@ class State:
         capture_id: str,
         geometry: Dict[str, object],
         *,
-        quality: str = "display",
+        quality: str = "thumbnail",
         apply_source_geometry: bool = True,
+        max_pixels: Optional[int] = None,
     ) -> tuple[bytes, Dict[str, object]]:
         """Return one cached 16-bit scan for browser-side work.
 
@@ -6611,11 +6688,13 @@ class State:
                 raise ValueError("this image has no complete Nikon capture")
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
-        if quality not in ("draft", "display", "editor", "full"):
+        if quality not in ("thumbnail", "editor", "full"):
             raise ValueError("client processing source quality is invalid")
         if quality == "full":
             if apply_source_geometry:
                 raise ValueError("the full client source has no geometry")
+            if max_pixels is not None:
+                raise ValueError("the full client source cannot set max pixels")
             try:
                 source = np.ascontiguousarray(editor.full_source, dtype="<u2")
                 body = source.tobytes()
@@ -6630,15 +6709,16 @@ class State:
                 "captured_exposures": [float(value) for value in frame.captured_exposures],
                 "profile": frame.profile.name,
             }
+        raw = cap_long_edge(editor.sources[quality], max_pixels)
         if apply_source_geometry:
             transformed, _metadata = apply_geometry(
-                editor.sources[quality],
+                raw,
                 {**geometry, "debug_crop": False},
                 context["autocrop"].bounds,
                 editor.full_source_shape,
             )
         else:
-            transformed = editor.sources[quality]
+            transformed = raw
         source = np.ascontiguousarray(transformed, dtype="<u2")
         frame = getattr(editor, "frame_context", editor)
         return source.tobytes(), {
@@ -6928,15 +7008,19 @@ class State:
         *,
         quality: str,
         apply_source_geometry: bool,
+        max_pixels: Optional[int] = None,
     ) -> tuple[bytes, Dict[str, object]]:
-        """Return exact server tables and display pixels for the browser test."""
+        """Return exact server tables and rendered pixels for the browser test."""
         context = self._prepare_capture_context(capture_id)
         editor = context["editor"]
         payload = self._client_render_payload(capture_id, editor, payload)
         settings = EditSettings.from_mapping(payload)
         # "full" is the whole scan (the Full detail check)
         try:
-            source = editor.full_source if quality == "full" else editor.sources[quality]
+            if quality == "full":
+                source = editor.full_source
+            else:
+                source = cap_long_edge(editor.sources[quality], max_pixels)
             if apply_source_geometry:
                 source, _metadata = apply_geometry(
                     source,
@@ -6971,20 +7055,6 @@ class State:
         finally:
             if quality == "full" and hasattr(editor, "release_full_source"):
                 editor.release_full_source()
-
-    def _warm_editor_preview(self, editor=None, cache=None) -> None:
-        try:
-            editor = editor or self.editor
-            cache = cache or self.editor_preview_cache
-            identity = [[0, 0], [1, 1]]
-            cache.get({
-                "curves": {"red": identity, "green": identity, "blue": identity},
-                "matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-                "cms": bool(editor.cms_supported),
-            }, apply_output=False)
-        except Exception as error:
-            LOGGER.exception("editor preview warm-up failed: %s", error)
-
 
 RESTART_EXIT_CODE = 75
 

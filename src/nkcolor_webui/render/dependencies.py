@@ -49,7 +49,7 @@ class SourceKey:
             raise ValueError("the source capture ID must not be empty")
         if not str(self.revision):
             raise ValueError("the source revision must not be empty")
-        if self.quality not in ("draft", "display", "editor", "full"):
+        if self.quality not in ("thumbnail", "editor", "full"):
             raise ValueError("unknown source quality")
 
 

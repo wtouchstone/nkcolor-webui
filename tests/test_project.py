@@ -116,7 +116,7 @@ def test_client_precalibration_endpoints_send_reduced_16_bit_pixels_and_exact_ta
     source = np.arange(4 * 6 * 3, dtype=np.uint16).reshape(4, 6, 3) * 257
 
     class FakeEditor:
-        sources = {"display": source}
+        sources = {"thumbnail": source}
         full_source_shape = source.shape
         native_bits = 14
         native_max = 16383
@@ -269,7 +269,7 @@ def test_the_browser_test_reference_fills_the_density_range_as_the_frame_setup_d
     source = np.zeros((4, 6, 3), dtype=np.uint16)
 
     class FakeEditor:
-        sources = {"display": source}
+        sources = {"thumbnail": source}
         full_source_shape = source.shape
 
         def precalibration_model(self, settings):
@@ -293,7 +293,7 @@ def test_the_browser_test_reference_fills_the_density_range_as_the_frame_setup_d
     try:
         state.client_precalibration_reference(
             capture_id, {"cms": False, "highlight_recovery": False},
-            quality="display", apply_source_geometry=False,
+            quality="thumbnail", apply_source_geometry=False,
         )
         assert np.allclose(seen["model"], roll)
         assert np.allclose(seen["render"], roll)
@@ -464,8 +464,8 @@ def test_process_detector_keeps_a_color_positive_positive(tmp_path):
 def test_file_editor_renders_negative_without_sidecar(tmp_path):
     path = tmp_path / "negative.tiff"
     _write(path, (1.0, 0.55, 0.35))
-    editor = FileEditSession(path, "negative", draft_size=32, display_size=48)
-    image, metadata = editor.render(EditSettings.from_mapping({"cms": False}), "draft")
+    editor = FileEditSession(path, "negative", thumbnail_size=48)
+    image, metadata = editor.render(EditSettings.from_mapping({"cms": False}), "thumbnail")
     assert image.dtype == np.uint8
     assert image.shape[2] == 3
     assert metadata["cms"] is False
@@ -856,7 +856,7 @@ def test_the_raw_negative_uses_the_kept_scan_and_reads_no_file(tmp_path, monkeyp
 def test_density_histogram_keeps_the_shared_folder_scale(tmp_path):
     path = tmp_path / "negative.tiff"
     _write(path, (1.0, 0.55, 0.35))
-    editor = FileEditSession(path, "negative", draft_size=32, display_size=48)
+    editor = FileEditSession(path, "negative", thumbnail_size=48)
     own = editor.absolute_density_bounds()
     wider = own.copy()
     wider[:, 0] -= 1.0
@@ -872,7 +872,7 @@ def test_density_histogram_keeps_the_shared_folder_scale(tmp_path):
 def test_density_probe_uses_the_same_shared_axis_as_the_histogram(tmp_path):
     path = tmp_path / "negative.tiff"
     _write(path, (1.0, 0.55, 0.35))
-    editor = FileEditSession(path, "negative", draft_size=32, display_size=48)
+    editor = FileEditSession(path, "negative", thumbnail_size=48)
     bounds = editor.absolute_density_bounds()
     position = editor.density_at(0.5, 0.5, bounds)
 
@@ -928,10 +928,10 @@ def test_project_density_bounds_cover_every_loaded_negative(tmp_path):
 def test_density_histogram_height_preserves_measured_bin_ratios(tmp_path):
     path = tmp_path / "negative.tiff"
     _write(path, (1.0, 0.55, 0.35))
-    editor = FileEditSession(path, "negative", draft_size=32, display_size=48)
+    editor = FileEditSession(path, "negative", thumbnail_size=48)
     bounds = editor.absolute_density_bounds()
     histogram = editor.histograms(bins=64, density_bounds=bounds)
-    source = editor.sources["display"].astype(np.float32) / 65535
+    source = editor.sources["thumbnail"].astype(np.float32) / 65535
     density = -np.log10(np.clip(source, 1 / ((1 << editor.layout.effective_bits) - 1), None))
     density -= editor._density_reference.reshape(1, 1, 3)
     counts, _ = np.histogram(density[..., 0], bins=64, range=tuple(bounds[0]))
@@ -944,7 +944,7 @@ def test_pixel_only_precalibration_axis_removes_scan_channel_balance(tmp_path):
     ramp = np.linspace(3000, 30000, 96 * 64, dtype=np.uint16).reshape(64, 96)
     source = np.stack((ramp, ramp // 2, ramp // 4), axis=-1)
     tifffile.imwrite(path, source, photometric="rgb", metadata=None)
-    editor = FileEditSession(path, "negative", draft_size=64, display_size=96, editor_size=96)
+    editor = FileEditSession(path, "negative", thumbnail_size=96, editor_size=96)
 
     bounds = editor.absolute_density_bounds()
     probes = editor.density_at(0.5, 0.5, bounds)
@@ -962,7 +962,7 @@ def test_density_bounds_and_histogram_exclude_pixels_outside_detected_crop(tmp_p
     image[:, :10] = 1
     image[:, -10:] = 1
     tifffile.imwrite(path, image, photometric="rgb", metadata=None)
-    editor = FileEditSession(path, "negative", draft_size=100, display_size=100, editor_size=100)
+    editor = FileEditSession(path, "negative", thumbnail_size=100, editor_size=100)
     crop = (0.1, 0.1, 0.9, 0.9)
 
     full = editor.absolute_density_bounds()
@@ -981,7 +981,7 @@ def test_pixel_only_density_bounds_recalculate_after_each_crop_change(tmp_path):
     image[:, :50] = 8000
     image[:, 50:] = 40000
     tifffile.imwrite(path, image, photometric="rgb", metadata=None)
-    editor = FileEditSession(path, "negative", draft_size=100, display_size=100)
+    editor = FileEditSession(path, "negative", thumbnail_size=100)
 
     dense = editor.density_bounds_for_crop((0.0, 0.0, 0.5, 1.0))
     thin = editor.density_bounds_for_crop((0.5, 0.0, 1.0, 1.0))

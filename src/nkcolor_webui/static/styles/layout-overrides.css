@@ -8,24 +8,38 @@ aside.panel{padding:10px}
 .export-mode #exportWorkspace{display:block}
 .export-mode #editRail,.export-mode #editRailResize{display:block}
 .edit-mode #exportWorkspace,.scan-mode #exportWorkspace{display:none}
-.folder-dialog{width:min(760px,calc(100vw - 30px))}
-.folder-dialog form{grid-template-rows:auto auto auto minmax(260px,1fr) auto auto}
+.folder-dialog{width:min(1140px,calc(100vw - 30px));max-width:calc(100vw - 30px);height:min(1080px,calc(100vh - 30px));max-height:calc(100vh - 30px)}
+.folder-dialog form{grid-template-rows:auto auto auto minmax(0,1fr) auto auto}
 .folder-path-row{border-bottom:0}
 .folder-path-row input{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 .folder-breadcrumbs{display:flex;gap:3px;padding:0 12px 10px;overflow-x:auto;border-bottom:1px solid var(--line)}
 .folder-breadcrumbs button{padding:3px 7px;border-color:#414141;background:#141414;white-space:nowrap}
 .folder-breadcrumbs button+button:before{content:var(--glyph-breadcrumb);margin-right:8px;color:#6f6f6f}
-.folder-browser-body{display:grid;grid-template-columns:160px minmax(0,1fr);min-height:280px;overflow:hidden}
-.folder-places{display:grid;align-content:start;gap:2px;padding:8px;border-right:1px solid var(--line);overflow:auto;background:#141414}
+.folder-browser-body{display:grid;grid-template-columns:160px minmax(0,1fr);min-height:0;overflow:hidden}
+.folder-places{display:grid;align-content:start;gap:2px;padding:8px;border-right:1px solid var(--line);min-height:0;overflow:auto;background:#141414}
 .folder-places button,.folder-list button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;text-align:left;border-color:transparent;background:transparent}
 .folder-places button:hover,.folder-list button:hover{background:#2a2a2a}
 .folder-places button.active{color:var(--gold);background:#2a251b}
-.folder-list{grid-template-columns:repeat(auto-fill,minmax(170px,1fr));align-content:start;gap:4px;padding:8px}
-.folder-entry:before{content:var(--glyph-folder);font-size:15px}
+.folder-list{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0;min-height:0;overflow:auto}
+.folder-list-header{position:sticky;top:0;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) 170px;background:#1b1b1b;border-bottom:1px solid var(--line)}
+.folder-list-header .folder-sort-button{display:flex;align-items:center;gap:6px;width:100%;padding:7px 10px;border:0;border-radius:0;background:transparent;color:var(--muted);font-size:11px;font-weight:600;text-align:left;cursor:pointer}
+.folder-list-header .folder-sort-button:hover{background:#252525;color:var(--text)}
+.folder-list-header .folder-sort-button[data-sort-key="created_at"]{justify-content:flex-end;text-align:right}
+.folder-list-header .folder-sort-button[data-sort-direction]{color:var(--text)}
+.folder-sort-glyph{display:inline-flex;align-items:center;justify-content:center;min-width:10px;font-size:10px}
+.folder-sort-button[data-sort-direction="asc"] .folder-sort-glyph:after{content:var(--glyph-disclosure-open)}
+.folder-sort-button[data-sort-direction="desc"] .folder-sort-glyph:after{content:var(--glyph-disclosure-closed)}
+.folder-list .folder-entry{display:grid;grid-template-columns:minmax(0,1fr) 170px;align-items:center;gap:10px;width:100%;padding:6px 10px;border:0;border-bottom:1px solid #222;border-radius:0;background:transparent;text-align:left}
+.folder-list .folder-entry:hover{background:#2a2a2a}
+.folder-entry:before{content:none}
+.folder-entry-name{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
+.folder-entry-name:before{content:var(--glyph-folder);font-size:14px;flex:0 0 auto}
+.folder-entry-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.folder-entry-date{color:var(--muted);font-size:11px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .folder-new-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:10px 12px;border-top:1px solid var(--line)}
 .folder-new-row input{min-width:0}
-.folder-actions{justify-content:space-between}
-.folder-actions:before{content:'Folders are on the scanner computer.';color:var(--muted);font-size:10px}
+.folder-actions{justify-content:flex-end}
+.folder-actions:before{content:'Folders are on the scanner computer.';margin-right:auto;color:var(--muted);font-size:10px}
 body.viewer-only{overflow:hidden}
 body.viewer-only>header,body.viewer-only>nav,body.viewer-only #editPanel,body.viewer-only #editRail,body.viewer-only #editRailResize,body.viewer-only #scanWorkspace,body.viewer-only #exportWorkspace{display:none!important}
 body.viewer-only #mainLayout{display:block;height:100vh}

@@ -334,7 +334,7 @@
       return typeof color.ls5000BlackPayload === 'function' ? color.ls5000BlackPayload() : null;
     }
 
-    payload(quality = 'display', original = false) {
+    payload(quality = 'editor', original = false) {
       const defaults = requireObject(this.services.defaultEdit(), 'default edit');
       const preferences = requireObject(this.services.readPreferences(), 'preferences');
       // Pre-calibration is an experimental preference, off by default (user
@@ -378,7 +378,7 @@
       };
     }
 
-    queueRender(quality = 'draft', original = false) {
+    queueRender(quality = 'editor', original = false) {
       return this.features.render.queue(quality, original);
     }
 

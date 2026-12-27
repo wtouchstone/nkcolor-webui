@@ -350,23 +350,23 @@
       const result = await this._renderRgba(item, edit, {
         signal: options?.signal,
         geometry: edit.geometry,
-        quality: 'display',
+        quality: 'thumbnail',
         applyGeometry: true,
         area: 'precal',
         serverSource: options.serverSource,
         onPreview: typeof options.onPreview === 'function' ? preview => {
-          this._thumbnailBlob(this._edited(preview.rgba, edit), preview.width, preview.height, 480).then(blob => {
+          this._thumbnailBlob(this._edited(preview.rgba, edit), preview.width, preview.height).then(blob => {
             if (blob) options.onPreview(blob);
           }, () => {});
         } : null,
       });
       if (result.pendingDecision && this._effectiveDecision(result.decisionArea) !== 'client') {
         const server = await result.serverResult;
-        const serverBlob = await this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height, 480);
+        const serverBlob = await this._thumbnailBlob(this._edited(server.rgba, edit), server.width, server.height);
         if (!serverBlob) throw new Error('The client preview could not be encoded.');
         return serverBlob;
       }
-      const blob = await this._thumbnailBlob(this._edited(result.rgba, edit), result.width, result.height, 480);
+      const blob = await this._thumbnailBlob(this._edited(result.rgba, edit), result.width, result.height);
       if (!blob) throw new Error('The client preview could not be encoded.');
       return blob;
     }
@@ -375,7 +375,8 @@
       if (!this.editorEligible(item, edit)) return null;
       const pixels = Number(edit.edit_preview_pixels) || 1800;
       const full = String(edit.preview_resolution || 'fast') === 'full';
-      const quality = full ? 'full' : pixels <= 280 ? 'draft' : 'display';
+      const quality = full ? 'full' : 'editor';
+      const maxPixels = full ? null : pixels;
       // The browser test compares with a server render of the same size. A
       // whole scan is too large for that, so the test runs on the preview
       // size first.
@@ -390,6 +391,7 @@
           signal: options.signal,
           geometry: identityGeometry(),
           quality,
+          maxPixels,
           applyGeometry: false,
           area: 'editor',
           unclippedHighlight: Boolean(edit.highlight_recovery),
@@ -417,7 +419,7 @@
       }
       const operation = () => this._prepareFrame(item, {
         geometry: edit.geometry,
-        quality: 'display',
+        quality: 'thumbnail',
         applyGeometry: true,
       }, edit).then(() => true);
       const decisionArea = edit.cms ? 'precalCms' : 'precal';
@@ -685,6 +687,7 @@
           edit,
           quality: options.quality,
           apply_geometry: options.applyGeometry,
+          ...(options.maxPixels ? {max_pixels: Number(options.maxPixels)} : {}),
         }),
         {signal: options.signal},
       );
@@ -823,11 +826,12 @@
       // hash keys the cached pixels too (user, 2026-12-02: "every scan is
       // showing me the same image")
       const pixels = String(item.scan_hash || '');
-      const sourceKey = `${item.id}:${pixels}:${options.quality}:${options.applyGeometry ? JSON.stringify(geometry) : 'raw'}`;
+      const maxPixels = options.maxPixels ? Number(options.maxPixels) : null;
+      const sourceKey = `${item.id}:${pixels}:${options.quality}:${maxPixels ?? 'native'}:${options.applyGeometry ? JSON.stringify(geometry) : 'raw'}`;
       const affinity = this._affinity(item.id);
       const [context] = await Promise.all([
         this._context(item.id, affinity, pixels),
-        this._source(item.id, sourceKey, geometry, options.quality, options.applyGeometry, affinity),
+        this._source(item.id, sourceKey, geometry, options.quality, options.applyGeometry, affinity, maxPixels),
       ]);
       await this._assets(item.id, context.profile, affinity);
       // A black and white negative and the LS-4000 have no Nikon CMS; the
@@ -1013,7 +1017,7 @@
       });
     }
 
-    _source(captureKey, sourceKey, geometry, quality, applyGeometry, affinity) {
+    _source(captureKey, sourceKey, geometry, quality, applyGeometry, affinity, maxPixels = null) {
       const cached = this._sourceCache.get(sourceKey);
       if (cached) return cached;
       const generation = this._sourceGeneration;
@@ -1038,6 +1042,7 @@
             geometry,
             quality,
             apply_geometry: applyGeometry,
+            ...(maxPixels ? {max_pixels: maxPixels} : {}),
           }),
         );
         const shape = parseNumbers(response, 'X-Nkcolor-Shape');
@@ -1101,7 +1106,7 @@
         matrix: edit.matrix,
       };
       const rendered = await this._workerPool().run(data, {transfer: [data.tableBuffer], signal});
-      const blob = await this._thumbnailBlob(rendered.rgba, rendered.width, rendered.height, 480);
+      const blob = await this._thumbnailBlob(rendered.rgba, rendered.width, rendered.height);
       if (!blob) throw new Error('The client preview could not be encoded.');
       return blob;
     }
@@ -1139,21 +1144,16 @@
       return this._applyOutput(new Uint8ClampedArray(rgba), edit.output);
     }
 
-    _thumbnailBlob(rgba, width, height, longestSide) {
+    _thumbnailBlob(rgba, width, height) {
       return new Promise(resolve => {
-        const source = this._createCanvas();
-        source.width = width;
-        source.height = height;
-        source.getContext('2d').putImageData(
+        const canvas = this._createCanvas();
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext('2d').putImageData(
           this._createImageData(new Uint8ClampedArray(rgba), width, height),
           0,
           0,
         );
-        const scale = Math.min(1, longestSide / Math.max(width, height));
-        const canvas = this._createCanvas();
-        canvas.width = Math.max(1, Math.round(width * scale));
-        canvas.height = Math.max(1, Math.round(height * scale));
-        canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
         canvas.toBlob(resolve, 'image/jpeg', .86);
       });
     }

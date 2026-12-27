@@ -167,7 +167,7 @@ def test_payload_and_preview_rebuild_flag_preserve_current_order(browser):
         """
         (async()=>{
           const made=makeEditWorkspace();made.workspace.hydrate({available:true,activeId:'a'});
-          const normal=made.workspace.payload('draft',false),original=made.workspace.payload('display',true);
+          const normal=made.workspace.payload('thumbnail',false),original=made.workspace.payload('editor',true);
           made.workspace.markNikonRebuild();
           const first=await made.workspace.loadFullPreview(false,false);
           const second=await made.workspace.loadFullPreview(false,true);
@@ -201,11 +201,11 @@ def test_payload_sends_dust_removal_off_for_a_scan_without_infrared(browser):
           const made=makeEditWorkspace();made.workspace.hydrate({available:true,activeId:'a'});
           made.workspace.state.infrared_dust='normal';
           const color=made.workspace.features.color;
-          const unknown=made.workspace.payload('display',false).infrared_dust;
+          const unknown=made.workspace.payload('editor',false).infrared_dust;
           Object.defineProperty(color,'infraredAvailable',{value:true,configurable:true});
-          const withLayer=made.workspace.payload('display',false).infrared_dust;
+          const withLayer=made.workspace.payload('editor',false).infrared_dust;
           Object.defineProperty(color,'infraredAvailable',{value:false,configurable:true});
-          const without=made.workspace.payload('display',false).infrared_dust;
+          const without=made.workspace.payload('editor',false).infrared_dust;
           made.workspace.dispose();return {unknown,withLayer,without};
         })()
         """

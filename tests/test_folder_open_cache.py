@@ -80,9 +80,9 @@ def test_second_open_reuses_density_bounds_and_reads_no_preview(tmp_path, monkey
         assert second_state.captures[item["id"]]["density_bounds"] == first_bounds
         # Nothing has asked for the preview pixels yet
         assert isinstance(editor.sources, LazySources)
-        assert not any(editor.sources.loaded(quality) for quality in ("draft", "display", "editor"))
+        assert not any(editor.sources.loaded(quality) for quality in ("thumbnail", "editor"))
         # The first use reads the same pixels as the first open made
-        assert np.array_equal(editor.sources["display"], first["editor"].sources["display"])
+        assert np.array_equal(editor.sources["thumbnail"], first["editor"].sources["display"])
         # A new crop measures again
         bounds = second_state.captures[item["id"]]["density_bounds"]
         crop_measured = editor.density_bounds_for_crop((0.1, 0.1, 0.6, 0.6))
@@ -142,7 +142,7 @@ def test_a_banding_corrected_frame_opens_from_its_saved_previews(tmp_path, monke
         assert second["banding"] is True
         assert len(reads) == count
         assert isinstance(editor.sources, LazySources)
-        assert np.array_equal(editor.sources["display"], display)
+        assert np.array_equal(editor.sources["thumbnail"], display)
         assert editor._headroom_grid is not None
     finally:
         second_state.close()

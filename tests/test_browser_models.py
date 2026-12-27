@@ -284,7 +284,7 @@ def test_render_request_defaults_and_round_trip_match_python():
     assert default_result["value"] == RenderRequest.from_mapping({}).to_mapping()
 
     source = {
-        "quality": "display",
+        "quality": "thumbnail",
         "preview_resolution": "full",
         "edit_preview_pixels": "1200",
         "client_geometry": True,

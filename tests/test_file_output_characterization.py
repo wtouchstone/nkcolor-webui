@@ -56,8 +56,7 @@ def test_positive_file_render_applies_shared_output_at_16_bit_precision(tmp_path
     session = FileEditSession(
         path,
         "positive",
-        draft_size=8,
-        display_size=8,
+        thumbnail_size=8,
         editor_size=8,
     )
     payload = {"cms": False, "output": COMBINED_OUTPUT}
@@ -65,8 +64,8 @@ def test_positive_file_render_applies_shared_output_at_16_bit_precision(tmp_path
     expected16 = OutputRenderer().apply(SOURCE, settings)
     expected8 = ((expected16.astype(np.uint32) + 128) // 257).astype(np.uint8)
 
-    base, _metadata = session.render_post_cms(EditSettings.from_mapping(payload), "display")
-    actual, metadata = render_preview_with_output(session, payload, quality="display")
+    base, _metadata = session.render_post_cms(EditSettings.from_mapping(payload), "thumbnail")
+    actual, metadata = render_preview_with_output(session, payload, quality="thumbnail")
 
     assert np.array_equal(base, SOURCE)
     assert np.array_equal(actual, expected8)
@@ -80,8 +79,7 @@ def test_file_full_render_reports_source_and_inversion_times(tmp_path):
     session = FileEditSession(
         path,
         "positive",
-        draft_size=8,
-        display_size=8,
+        thumbnail_size=8,
         editor_size=8,
     )
 
@@ -102,8 +100,7 @@ def test_file_session_reduced_sources_have_the_saved_exact_pixels(tmp_path):
     session = FileEditSession(
         path,
         "positive",
-        draft_size=3,
-        display_size=3,
+        thumbnail_size=3,
         editor_size=3,
     )
     expected = np.asarray(
@@ -115,8 +112,7 @@ def test_file_session_reduced_sources_have_the_saved_exact_pixels(tmp_path):
     )
 
     assert np.array_equal(block_average_python(source, 3), expected)
-    assert np.array_equal(session.sources["draft"], expected)
-    assert np.array_equal(session.sources["display"], expected)
+    assert np.array_equal(session.sources["thumbnail"], expected)
     assert np.array_equal(session.sources["editor"], expected)
 
 
@@ -126,8 +122,7 @@ def test_file_session_straight_added_output_points_are_an_exact_noop(tmp_path):
     session = FileEditSession(
         path,
         "positive",
-        draft_size=8,
-        display_size=8,
+        thumbnail_size=8,
         editor_size=8,
     )
     straight = [[0, 0], [0.2, 0.2], [0.5, 0.5], [0.8, 0.8], [1, 1]]
@@ -144,6 +139,6 @@ def test_file_session_straight_added_output_points_are_an_exact_noop(tmp_path):
     }
     expected = ((SOURCE.astype(np.uint32) + 128) // 257).astype(np.uint8)
 
-    actual, _metadata = render_preview_with_output(session, payload, quality="display")
+    actual, _metadata = render_preview_with_output(session, payload, quality="thumbnail")
 
     assert np.array_equal(actual, expected)

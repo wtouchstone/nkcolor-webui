@@ -441,12 +441,12 @@
 
   function adaptRenderRequest(value) {
     const source = record(value, 'render request');
-    const quality = source.quality === undefined ? 'draft' : string(source.quality, 'render quality');
-    if (!['draft', 'display', 'editor'].includes(quality)) throw new RangeError('render quality must be draft, display, or editor');
+    const quality = source.quality === undefined ? 'editor' : string(source.quality, 'render quality');
+    if (!['thumbnail', 'editor'].includes(quality)) throw new RangeError('render quality must be thumbnail or editor');
     const previewResolution = source.preview_resolution === undefined ? 'fast' : string(source.preview_resolution, 'preview resolution');
     if (!['fast', 'full'].includes(previewResolution)) throw new RangeError('preview resolution must be fast or full');
     const previewPixels = integer(source.edit_preview_pixels, 1800, 'edit preview pixels');
-    if (previewPixels < 280 || previewPixels > 2400) throw new RangeError('edit preview pixels must be from 280 through 2400');
+    if (previewPixels < 600 || previewPixels > 2400) throw new RangeError('edit preview pixels must be from 600 through 2400');
     const edit = adaptEditInput(extraFields(source, RENDER_FIELDS));
     return {
       ...edit,
@@ -709,21 +709,28 @@
     const source = record(value, 'client Pre-cal source request');
     if (source.id === undefined) throw new RangeError('client Pre-cal source request needs an id');
     const geometry = adaptGeometry(source.geometry === undefined ? {} : source.geometry);
-    const quality = source.quality === undefined ? 'display' : string(source.quality, 'client source quality');
+    const quality = source.quality === undefined ? 'thumbnail' : string(source.quality, 'client source quality');
     // "full" is the whole scan, for the Full detail preview in the browser.
-    if (!['draft', 'display', 'editor', 'full'].includes(quality)) {
+    if (!['thumbnail', 'editor', 'full'].includes(quality)) {
       throw new RangeError('client source quality is invalid');
     }
     const applyGeometry = boolean(source.apply_geometry, true, 'client source geometry');
     if (applyGeometry && quality === 'full') {
       throw new RangeError('the full client source has no geometry');
     }
+    const hasMaxPixels = source.max_pixels !== undefined && source.max_pixels !== null;
+    const maxPixels = hasMaxPixels ? integer(source.max_pixels, null, 'client source max pixels') : null;
+    if (hasMaxPixels) {
+      if (quality === 'full') throw new RangeError('the full client source cannot set max pixels');
+      if (maxPixels < 1 || maxPixels > 2400) throw new RangeError('client source max pixels must be from 1 through 2400');
+    }
     return {
-      ...extraFields(source, ['id', 'geometry', 'quality', 'apply_geometry']),
+      ...extraFields(source, ['id', 'geometry', 'quality', 'apply_geometry', 'max_pixels']),
       id: requiredString(source.id, 'client Pre-cal source id'),
       geometry,
       quality,
       apply_geometry: applyGeometry,
+      ...(hasMaxPixels ? {max_pixels: maxPixels} : {}),
     };
   }
 
@@ -748,13 +755,20 @@
   function serializeClientPrecalReferenceRequest(value) {
     const source = record(value, 'client Pre-cal reference request');
     if (source.id === undefined) throw new RangeError('client Pre-cal reference request needs an id');
-    const quality = source.quality === undefined ? 'display' : string(source.quality, 'client reference quality');
-    if (!['draft', 'display', 'editor', 'full'].includes(quality)) throw new RangeError('client reference quality is invalid');
+    const quality = source.quality === undefined ? 'thumbnail' : string(source.quality, 'client reference quality');
+    if (!['thumbnail', 'editor', 'full'].includes(quality)) throw new RangeError('client reference quality is invalid');
+    const hasMaxPixels = source.max_pixels !== undefined && source.max_pixels !== null;
+    const maxPixels = hasMaxPixels ? integer(source.max_pixels, null, 'client reference max pixels') : null;
+    if (hasMaxPixels) {
+      if (quality === 'full') throw new RangeError('the full client reference cannot set max pixels');
+      if (maxPixels < 1 || maxPixels > 2400) throw new RangeError('client reference max pixels must be from 1 through 2400');
+    }
     return {
       id: requiredString(source.id, 'client Pre-cal reference id'),
       edit: adaptEditInput(source.edit === undefined ? {} : source.edit),
       quality,
       apply_geometry: boolean(source.apply_geometry, true, 'client reference geometry'),
+      ...(hasMaxPixels ? {max_pixels: maxPixels} : {}),
     };
   }
 

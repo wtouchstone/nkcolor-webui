@@ -95,9 +95,9 @@ def test_burst_keeps_one_active_request_and_the_latest_display_request(browser):
           const accepted=[
             state.feature.queue('draft',false),
             state.feature.queue('draft',true),
-            state.feature.queue('display',false),
+            state.feature.queue('editor',false),
             state.feature.queue('draft',false),
-            state.feature.queue('display',true),
+            state.feature.queue('editor',true),
           ];
           const before={count:state.requests.length,pending:state.feature.pending,
             active:state.feature.active,maxActive:state.getMaxActive()};
@@ -105,7 +105,7 @@ def test_burst_keeps_one_active_request_and_the_latest_display_request(browser):
           await new Promise(resolve=>setTimeout(resolve,0));
           const during={count:state.requests.length,payload:state.requests[1].payload,
             maxActive:state.getMaxActive()};
-          state.requests[1].resolve(state.response({name:'display-b',quality:'display'}));
+          state.requests[1].resolve(state.response({name:'display-b',quality:'editor'}));
           await state.feature.whenIdle();
           return {accepted,before,during,maxActive:state.getMaxActive(),events:state.events,
             urls:state.urls,live:state.imageFrame.classList.contains('live'),
@@ -119,14 +119,14 @@ def test_burst_keeps_one_active_request_and_the_latest_display_request(browser):
     assert result["accepted"] == [True, True, True, False, True]
     assert result["before"] == {
         "count": 1,
-        "pending": {"quality": "display", "original": True},
+        "pending": {"quality": "editor", "original": True},
         "active": True,
         "maxActive": 1,
     }
     assert result["during"] == {
         "count": 2,
         "payload": {
-            "quality": "display",
+            "quality": "editor",
             "original": True,
             "marker": "display:true",
             "serialized": True,
@@ -153,9 +153,9 @@ def test_old_capture_response_cannot_publish_pixels_or_geometry(browser):
         """
         (async()=>{
           const state=makeEditRenderFeature();
-          state.feature.queue('display',false);
+          state.feature.queue('editor',false);
           state.setActiveId('capture-b');
-          state.requests[0].resolve(state.response({name:'stale',quality:'display'}));
+          state.requests[0].resolve(state.response({name:'stale',quality:'editor'}));
           await state.feature.whenIdle();
           return {events:state.events,urls:state.urls,active:state.feature.active};
         })()
@@ -172,8 +172,8 @@ def test_capture_change_while_response_body_is_pending_rejects_geometry(browser)
         """
         (async()=>{
           const state=makeEditRenderFeature();
-          state.feature.queue('display',false);
-          const response=state.response({name:'stale-body',quality:'display'});
+          state.feature.queue('editor',false);
+          const response=state.response({name:'stale-body',quality:'editor'});
           let resolveBlob;
           response.blob=()=>new Promise(resolve=>{resolveBlob=resolve});
           state.requests[0].resolve(response);
@@ -195,7 +195,7 @@ def test_cleared_request_error_cannot_replace_the_current_status(browser):
         """
         (async()=>{
           const state=makeEditRenderFeature();
-          state.feature.queue('display',false);
+          state.feature.queue('editor',false);
           state.feature.clear();
           state.requests[0].reject(new Error('Old render failed.'));
           await state.feature.whenIdle();
@@ -215,8 +215,8 @@ def test_failure_does_not_block_a_following_request(browser):
           state.feature.queue('draft',false);
           state.requests[0].reject(new Error('Render failed.'));
           await new Promise(resolve=>setTimeout(resolve,0));
-          state.feature.queue('display',false);
-          state.requests[1].resolve(state.response({name:'recovered',quality:'display'}));
+          state.feature.queue('editor',false);
+          state.requests[1].resolve(state.response({name:'recovered',quality:'editor'}));
           await state.feature.whenIdle();
           return {count:state.requests.length,events:state.events,
             active:state.feature.active,busy:document.body.classList.contains('busy')};
@@ -245,12 +245,12 @@ def test_newer_render_aborts_the_active_request_and_starts_only_the_latest(brows
           const state=makeEditRenderFeature();
           state.feature.queue('draft',false);
           const firstSignal=state.requests[0].signal;
-          const replacement=state.feature.queue('display',true);
+          const replacement=state.feature.queue('editor',true);
           const afterQueue={aborted:firstSignal.aborted,requestAborted:state.requests[0].aborted,
             pending:state.feature.pending,count:state.requests.length};
           await new Promise(resolve=>setTimeout(resolve,0));
           const secondSignal=state.requests[1].signal;
-          state.requests[1].resolve(state.response({name:'latest',quality:'display'}));
+          state.requests[1].resolve(state.response({name:'latest',quality:'editor'}));
           await state.feature.whenIdle();
           return{replacement,afterQueue,secondSignal:secondSignal instanceof AbortSignal,
             aborts:state.aborts,events:state.events,requests:state.requests.map(item=>item.payload.marker),
@@ -263,7 +263,7 @@ def test_newer_render_aborts_the_active_request_and_starts_only_the_latest(brows
     assert result["afterQueue"] == {
         "aborted": True,
         "requestAborted": True,
-        "pending": {"quality": "display", "original": True},
+        "pending": {"quality": "editor", "original": True},
         "count": 1,
     }
     assert result["secondSignal"] is True
@@ -287,11 +287,11 @@ def test_rejected_draft_does_not_abort_active_work_when_display_is_pending(brows
         (async()=>{
           const state=makeEditRenderFeature();
           state.feature.queue('draft',false);
-          state.feature.queue('display',false);
+          state.feature.queue('editor',false);
           const abortedAfterDisplay=state.requests[0].signal.aborted;
           const rejected=state.feature.queue('draft',true);
           await new Promise(resolve=>setTimeout(resolve,0));
-          state.requests[1].resolve(state.response({name:'display',quality:'display'}));
+          state.requests[1].resolve(state.response({name:'display',quality:'editor'}));
           await state.feature.whenIdle();
           return{abortedAfterDisplay,rejected,aborts:state.aborts,
             requests:state.requests.map(item=>item.payload.marker)};

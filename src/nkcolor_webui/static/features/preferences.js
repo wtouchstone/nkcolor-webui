@@ -123,7 +123,7 @@
     const modules = options.modules || DEFAULT_MODULES;
     const quickActions = options.quickActions || DEFAULT_QUICK_ACTIONS;
     const merged = mergeDefaults(defaults, value || {});
-    merged.editPreviewPixels = normalizedLimit(merged.editPreviewPixels, 1800, 280, 2400);
+    merged.editPreviewPixels = normalizedLimit(merged.editPreviewPixels, 1800, 600, 2400);
     merged.openZoom = OPEN_ZOOM_VALUES.includes(merged.openZoom) ? merged.openZoom : 'buffer';
     merged.showHistogram = merged.showHistogram !== false;
     merged.histogramScale = HISTOGRAM_SCALES.includes(merged.histogramScale) ? merged.histogramScale : 'log';
@@ -267,8 +267,8 @@
 
   // Preview speed readout: one row per setting, server against this device.
   const PERFORMANCE_ROWS = Object.freeze({
-    precal: 'Roll previews',
-    precalCms: 'Roll previews, Nikon CMS',
+    precal: 'Frame thumbnails',
+    precalCms: 'Frame thumbnails, Nikon CMS',
     editor: 'Edit previews',
     editorCms: 'Edit previews, Nikon CMS',
   });
@@ -351,13 +351,6 @@
       catalogIds(this._modules);
       catalogIds(this._quickActions);
       this._onSave = options.onSave || (() => {});
-      const presets = options.precalibrationPresets || {};
-      this._presetServices = {
-        list: typeof presets.list === 'function' ? presets.list : null,
-        save: typeof presets.save === 'function' ? presets.save : null,
-        apply: typeof presets.apply === 'function' ? presets.apply : null,
-        remove: typeof presets.remove === 'function' ? presets.remove : null,
-      };
       this._isAvailable = options.isAvailable === undefined
         ? () => true
         : (() => {
@@ -382,15 +375,9 @@
       this._moduleClick = event => this._moveRow(event);
       this._saveClick = () => this.save();
       this._openClick = () => this.open();
-      this._precalToggleChange = () => this._syncPrecalPresetsVisibility();
-      this._presetSaveClick = () => { void this._savePrecalPreset(); };
-      this._presetListClick = event => { void this._handlePresetListClick(event); };
       elements.moduleList.addEventListener('click', this._moduleClick);
       elements.saveButton.addEventListener('click', this._saveClick);
       for (const button of this._openButtons) button.addEventListener('click', this._openClick);
-      elements.experimentalPrecalibration?.addEventListener('change', this._precalToggleChange);
-      elements.presetSaveButton?.addEventListener('click', this._presetSaveClick);
-      elements.presetList?.addEventListener('click', this._presetListClick);
     }
 
     get preferences() {
@@ -448,7 +435,6 @@
       if (elements.experimentalPrecalibration) {
         elements.experimentalPrecalibration.checked = this._preferences.experimental.precalibration;
       }
-      this._syncPrecalPresetsVisibility();
       this._renderHotkeys();
 
       const labels = new Map(this._modules);
@@ -564,117 +550,8 @@
       return this.preferences;
     }
 
-    _syncPrecalPresetsVisibility() {
-      const section = this._elements.precalPresetsSection;
-      if (!section) return;
-      const enabled = this._elements.experimentalPrecalibration
-        ? this._elements.experimentalPrecalibration.checked
-        : this._preferences.experimental.precalibration;
-      section.classList.toggle('hidden', !enabled);
-    }
-
-    renderPrecalPresets(presets = []) {
-      const list = this._elements.presetList;
-      if (!list) return false;
-      list.replaceChildren();
-      for (const preset of presets) {
-        const row = this._document.createElement('div');
-        row.className = 'preference-row';
-        row.dataset.presetId = String(preset.id);
-        const label = this._document.createElement('span');
-        label.textContent = `${preset.stock} / ${preset.development}`;
-        const actions = this._document.createElement('span');
-        actions.className = 'preference-moves';
-        const applyBtn = this._document.createElement('button');
-        applyBtn.type = 'button';
-        applyBtn.textContent = 'Apply';
-        applyBtn.dataset.presetAction = 'apply';
-        actions.append(applyBtn);
-        if (!preset.built_in) {
-          const deleteBtn = this._document.createElement('button');
-          deleteBtn.type = 'button';
-          deleteBtn.textContent = 'Delete';
-          deleteBtn.dataset.presetAction = 'delete';
-          actions.append(deleteBtn);
-        }
-        row.append(label, actions);
-        list.append(row);
-      }
-      return true;
-    }
-
-    async refreshPrecalPresets() {
-      if (!this._elements.presetList || !this._presetServices.list) return [];
-      const enabled = this._preferences.experimental.precalibration;
-      if (!enabled) {
-        this._elements.presetList.replaceChildren();
-        return [];
-      }
-      try {
-        const presets = await this._presetServices.list();
-        if (!this._disposed && Array.isArray(presets)) {
-          this.renderPrecalPresets(presets);
-        }
-        return Array.isArray(presets) ? presets : [];
-      } catch (error) {
-        if (!this._disposed && this._elements.presetStatus) {
-          this._elements.presetStatus.textContent = error.message || String(error);
-        }
-        return [];
-      }
-    }
-
-    async _savePrecalPreset() {
-      if (!this._presetServices.save) return false;
-      const stock = this._elements.presetStock?.value || '';
-      const development = this._elements.presetDevelopment?.value || '';
-      try {
-        const saved = await this._presetServices.save(stock, development);
-        if (this._disposed || !saved) return false;
-        if (this._elements.presetStock) this._elements.presetStock.value = '';
-        if (this._elements.presetDevelopment) this._elements.presetDevelopment.value = '';
-        if (this._elements.presetStatus) {
-          this._elements.presetStatus.textContent = `Saved ${saved.stock} / ${saved.development}.`;
-        }
-        return true;
-      } catch (error) {
-        if (!this._disposed && this._elements.presetStatus) {
-          this._elements.presetStatus.textContent = error.message || String(error);
-        }
-        return false;
-      }
-    }
-
-    async _handlePresetListClick(event) {
-      const button = event.target.closest('[data-preset-action]');
-      if (!button || !this._elements.presetList?.contains(button)) return;
-      const row = button.closest('[data-preset-id]');
-      const id = row?.dataset.presetId;
-      if (!id) return;
-      const action = button.dataset.presetAction;
-      try {
-        if (action === 'apply' && this._presetServices.apply) {
-          const ok = await this._presetServices.apply(id);
-          if (!this._disposed && this._elements.presetStatus && ok) {
-            this._elements.presetStatus.textContent = 'Applied preset to this roll.';
-          }
-        } else if (action === 'delete' && this._presetServices.remove) {
-          const ok = await this._presetServices.remove(id);
-          if (!this._disposed && this._elements.presetStatus && ok) {
-            this._elements.presetStatus.textContent = 'Deleted preset.';
-          }
-        }
-      } catch (error) {
-        if (!this._disposed && this._elements.presetStatus) {
-          this._elements.presetStatus.textContent = error.message || String(error);
-        }
-      }
-    }
-
     open(value = this._preferences) {
       const rendered = this.render(value);
-      if (this._elements.presetStatus) this._elements.presetStatus.textContent = '';
-      void this.refreshPrecalPresets();
       this._elements.fileMenu?.classList.add('hidden');
       this._elements.dialog.showModal();
       return rendered;
@@ -728,9 +605,6 @@
       this._elements.moduleList.removeEventListener('click', this._moduleClick);
       this._elements.saveButton.removeEventListener('click', this._saveClick);
       for (const button of this._openButtons) button.removeEventListener('click', this._openClick);
-      this._elements.experimentalPrecalibration?.removeEventListener('change', this._precalToggleChange);
-      this._elements.presetSaveButton?.removeEventListener('click', this._presetSaveClick);
-      this._elements.presetList?.removeEventListener('click', this._presetListClick);
       for (const {button, listener} of this._quickButtons.values()) {
         button.removeEventListener('click', listener);
       }

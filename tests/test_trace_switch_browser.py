@@ -82,8 +82,8 @@ def test_the_preferences_switch_turns_the_trace_on_and_off(browser):
         """
     )
 
-    assert result["section"] == "Diagnostics"
-    assert result["label"] == "Record a trace"
+    assert result["section"] == "Experimental"
+    assert result["label"] == "Enable trace logging."
     assert result["startChecked"] is False and result["startStatus"] == ""
     assert result["onChecked"] is True and result["browserOn"] is True and result["level"] == "light"
     assert result["onStatus"].startswith("The trace is on until ") and result["onStatus"].endswith(".")
