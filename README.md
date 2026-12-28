@@ -1,5 +1,7 @@
 # nkcolor-webui
 
+<img width="1728" height="1053" alt="image" src="https://github.com/user-attachments/assets/1b759622-5cf4-4c4a-a7b2-6f99a139a3d8" />
+
 nkcolor-webui is a modernized replacement for Nikon Scan intended to run headless on a computer connected to the scanner and connected to via a client on another machine. It features Nikon's exact color pipeline. Most features that Nikon Scan offered remain, as well as some major quality of life improvements.
 
 The software is currently in beta. The main scanning flow is pretty well-tested, but some more edge case features may be buggy.
