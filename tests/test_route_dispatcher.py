@@ -22,7 +22,8 @@ def test_dispatch_table_matches_every_declared_route_exactly():
     # 2026-12-18: +1 for dust training/tuning feedback log (/api/library/dust-feedback).
     # 2026-12-18: +1 for remote server restart (/api/server/restart).
     # 2026-12-25: +1 for cancelling an active export (/api/export/cancel).
-    assert len(route_keys()) == len(ROUTES) == 82
+    # 2026-12-27: -1 for removing banding diagnostics capture route.
+    assert len(route_keys()) == len(ROUTES) == 81
 
 
 def test_dispatch_table_assigns_each_path_once():

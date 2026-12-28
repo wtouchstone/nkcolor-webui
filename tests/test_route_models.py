@@ -94,7 +94,6 @@ def test_scan_settings_defaults_match_current_scan_request_defaults():
         "force_autofocus": False,
         "exposures": None,
         "nikon_pipeline": True,
-        "thumbnail": False,
         "no_eject": True,
         "cms": True,
         "frame": None,

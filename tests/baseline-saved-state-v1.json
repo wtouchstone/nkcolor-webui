@@ -32,6 +32,7 @@
       "lockPipeline": true,
       "meter": true,
       "nikonMeter": true,
+      "opticalCaptureIr": false,
       "previewDpi": "500",
       "samples": "1",
       "scanFolder": "",
