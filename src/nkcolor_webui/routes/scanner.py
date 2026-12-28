@@ -166,15 +166,6 @@ def post(request: HttpRequest, state) -> RouteResponse:
         return HttpResponse.json_response(
             ScannerEjectResponse.from_mapping(value).to_mapping()
         )
-    if request.path == "/api/scanner/banding/diagnostics":
-        ScanSettings.from_mapping(data)
-        data = state.scanner_options(data)
-        state.remember_scanner_settings(data.get("ui_scanner"))
-        data["diagnostics_folder"] = str(state.banding_diagnostics_folder(data))
-        value = ScanJobState.from_mapping(
-            state.scan_service.queue_banding_diagnostics(data)
-        ).to_mapping()
-        return HttpResponse.json_response(value, status=202)
     if request.path == "/api/scanner/scan-folder":
         folder_path = str(data.get("path", "")).strip() if isinstance(data, dict) else ""
         return HttpResponse.json_response(

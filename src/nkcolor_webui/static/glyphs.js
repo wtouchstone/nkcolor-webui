@@ -17,6 +17,7 @@
     more: {text: '…'},
     zoomOut: {text: '−'},
     zoomIn: {text: '+'},
+    plus: {path: 'M12 5v14M5 12h14'},
     fullscreen: {text: '⛶'},
     warning: {text: '!'},
     help: {text: '?'},

@@ -58,6 +58,7 @@
       this._endTimers = new Set();
       this._renderPending = false;
       this._forceCanvasMedia = false;
+      this._lastQueueAnchor = null;
       this._disposed = false;
 
       const adapterOptions = {
@@ -68,6 +69,9 @@
       if (media.load) adapterOptions.loadImage = media.load;
       if (media.release) adapterOptions.releaseImage = media.release;
       this._mediaDispose = media.dispose || noAction;
+      this._isScannerConnected = typeof options.isScannerConnected === 'function'
+        ? options.isScannerConnected
+        : () => true;
       this._adapter = this._createScanModeAdapter(adapterOptions);
       this._list = new this._KeyedList(elements.grid, {
         key: view => view.key,
@@ -219,8 +223,7 @@
         this.beginControl(kind, frame);
       } else if (name === 'queue') {
         const before = model.queued;
-        model.queued = Boolean(value);
-        this._update(controller, model);
+        const changed = this._applyQueueToggle(model, Boolean(value), Boolean(event?.shiftKey));
         this.renderSummary();
         this._notify('queue-change', {
           frame,
@@ -228,6 +231,7 @@
           controller,
           before,
           after: model.queued,
+          changedCount: changed,
           event,
         });
       } else if (name === 'queue-end') {
@@ -276,6 +280,52 @@
         },
       });
       this._scrubs.set(controller, scrub);
+      controller.element.addEventListener('click', event => {
+        if (this._disposed) return;
+        const target = event.target;
+        if (target?.closest?.('button, input, select, textarea, label, a, [data-frame-control]')) {
+          return;
+        }
+        const model = this._model(controller.item);
+        const before = Boolean(model.queued);
+        const changed = this._applyQueueToggle(model, !before, Boolean(event.shiftKey));
+        this.renderSummary();
+        this._notify('queue-change', {
+          frame: model.frame,
+          model,
+          controller,
+          before,
+          after: model.queued,
+          changedCount: changed,
+          event,
+        });
+      });
+    }
+
+    _applyQueueToggle(targetModel, nextQueued, useRange) {
+      const frames = this._listFrames();
+      if (useRange && this._lastQueueAnchor) {
+        const anchorIndex = frames.findIndex(item => item.frame === this._lastQueueAnchor.frame);
+        const targetIndex = frames.findIndex(item => item.frame === targetModel.frame);
+        if (anchorIndex !== -1 && targetIndex !== -1) {
+          const start = Math.min(anchorIndex, targetIndex);
+          const end = Math.max(anchorIndex, targetIndex);
+          const value = Boolean(this._lastQueueAnchor.queued);
+          for (let index = start; index <= end; index += 1) {
+            const entry = frames[index];
+            entry.queued = value;
+            const entryController = this._controllers.get(`frame:${entry.index ?? index}`);
+            if (entryController) this._update(entryController, entry);
+          }
+          this._lastQueueAnchor = {frame: targetModel.frame, queued: value};
+          return end - start + 1;
+        }
+      }
+      targetModel.queued = Boolean(nextQueued);
+      const controller = this._controllers.get(`frame:${targetModel.index ?? frames.indexOf(targetModel)}`);
+      if (controller) this._update(controller, targetModel);
+      this._lastQueueAnchor = {frame: targetModel.frame, queued: targetModel.queued};
+      return 1;
     }
 
     _disposeCard(item, context, controller) {
@@ -290,16 +340,42 @@
       this._elements.summary.textContent = frames.length
         ? `${frames.length} frame${frames.length === 1 ? '' : 's'} · `
           + `${frames.filter(item => item.queued).length} queued`
-        : 'Get thumbnails to begin.';
+        : '';
+      this._notify('summary', {count: frames.length, queued: frames.filter(item => item.queued).length});
       return this._elements.summary.textContent;
     }
 
     _emptyCard() {
-      const empty = this._elements.grid.ownerDocument.createElement('div');
+      const doc = this._elements.grid.ownerDocument;
+      const connected = Boolean(this._isScannerConnected());
+      if (!connected) {
+        const empty = doc.createElement('div');
+        empty.className = 'scan-frame-empty scan-frame-empty-disconnected';
+        empty.dataset.listKey = 'empty';
+        empty.dataset.renderKey = 'empty-disconnected';
+        empty.dataset.connected = 'false';
+        empty.textContent = 'No scanner detected';
+        return empty;
+      }
+      const empty = doc.createElement('button');
+      empty.type = 'button';
       empty.className = 'scan-frame-empty';
       empty.dataset.listKey = 'empty';
-      empty.dataset.renderKey = 'empty';
-      empty.textContent = 'Get thumbnails to find frames.';
+      empty.dataset.renderKey = 'empty-connected';
+      empty.dataset.connected = 'true';
+      const icon = doc.createElement('span');
+      icon.className = 'scan-frame-empty-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.dataset.glyph = 'plus';
+      globalThis.NkcolorGlyphs?.render(icon, 'plus');
+      const label = doc.createElement('span');
+      label.className = 'scan-frame-empty-text';
+      label.textContent = 'Get thumbnails to begin';
+      empty.append(icon, label);
+      empty.addEventListener('click', event => {
+        if (this._disposed) return;
+        this._notify('discover', {event});
+      });
       return empty;
     }
 
@@ -313,7 +389,15 @@
     }
 
     _updateListNode(node, view) {
-      if (view.empty) return node;
+      if (view.empty) {
+        const connected = String(Boolean(this._isScannerConnected()));
+        if (node.dataset.connected !== connected) {
+          const replacement = this._emptyCard();
+          node.replaceWith(replacement);
+          return replacement;
+        }
+        return node;
+      }
       const controller = this._controllers.get(String(view.key));
       if (!controller) throw new Error(`ScanFrameListFeature lost card ${view.key}.`);
       controller.update(view, undefined, {forceCanvas: this._forceCanvasMedia});

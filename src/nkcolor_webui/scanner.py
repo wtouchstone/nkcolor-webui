@@ -275,7 +275,9 @@ def build_scan_command(
         raise ValueError("unknown white-balance mode")
 
     mode = selected_mode(options)
-    if mode == "after_scan":
+    if mode == "after_scan" or (
+        mode == "optical_ml" and bool(options.get("optical_capture_ir", False))
+    ):
         command.append("--ir")
     if mode == "during_scan":
         command.append("--clean")
@@ -289,10 +291,8 @@ def build_scan_command(
         ("meter", "--meter"),
         ("nikon_meter", "--nikon-meter"),
         ("superfine", "--superfine"),
-        ("superfine_pair", "--superfine-pair"),
         ("full_width", "--full-width"),
         ("no_eject", "--no-eject"),
-        ("thumbnail", "--thumbnail"),
         ("force_autofocus", "--refocus-before-scan"),
     ):
         if bool(options.get(key, False)):

@@ -24,7 +24,7 @@ from .scan import DEFAULT_SCAN_QUARTER_TURNS, ScanFrameRequest
 
 FILMS = ("positive", "negative", "kodachrome", "mono")
 FORMATS = ("", "135", "half", "IX240", "16", "645", "66", "67", "68", "69")
-IR_DUST_MODES = ("during_scan", "after_scan", "none")
+IR_DUST_MODES = ("during_scan", "after_scan", "optical_ml", "none")
 DUST_QUALITIES = ("normal", "fine")
 WHITE_BALANCE_MODES = ("default", "unlocked", "locked")
 FOCUS_MODES = ("default", "point", "position")
@@ -52,6 +52,7 @@ _SCAN_FIELDS = (
     "ir_dust_removal",
     "dust_quality",
     "optical_dust_detect",
+    "optical_capture_ir",
     "dust_driver",
     "preview_dust",
     "infrared",
@@ -66,7 +67,6 @@ _SCAN_FIELDS = (
     "force_autofocus",
     "exposures",
     "nikon_pipeline",
-    "thumbnail",
     "no_eject",
     "cms",
     "frame",
@@ -171,6 +171,7 @@ class ScanSettings:
     ir_dust_removal: str = "during_scan"
     dust_quality: str = "normal"
     optical_dust_detect: bool = False
+    optical_capture_ir: bool = False
     white_balance: str = "default"
     lock_ae: bool = False
     meter: bool = True
@@ -181,7 +182,6 @@ class ScanSettings:
     force_autofocus: bool = False
     exposures: Optional[Tuple[int, int, int]] = None
     nikon_pipeline: bool = True
-    thumbnail: bool = False
     no_eject: bool = True
     cms: bool = True
     frame: Optional[int] = None
@@ -254,6 +254,9 @@ class ScanSettings:
             optical_dust_detect=boolean(
                 data.get("optical_dust_detect", False), "optical dust detection"
             ),
+            optical_capture_ir=boolean(
+                data.get("optical_capture_ir", False), "optical capture IR"
+            ),
             white_balance=_choice(
                 data.get("white_balance", "default"),
                 "white-balance mode",
@@ -276,7 +279,6 @@ class ScanSettings:
             nikon_pipeline=boolean(
                 data.get("nikon_pipeline", True), "Nikon pipeline"
             ),
-            thumbnail=boolean(data.get("thumbnail", False), "saved thumbnail"),
             no_eject=boolean(data.get("no_eject", True), "no-eject setting"),
             cms=boolean(data.get("cms", True), "Nikon CMS"),
             frame=frame,
@@ -320,6 +322,7 @@ class ScanSettings:
                 "ir_dust_removal": self.ir_dust_removal,
                 "dust_quality": self.dust_quality,
                 "optical_dust_detect": self.optical_dust_detect,
+                "optical_capture_ir": self.optical_capture_ir,
                 "white_balance": self.white_balance,
                 "lock_ae": self.lock_ae,
                 "meter": self.meter,
@@ -330,7 +333,6 @@ class ScanSettings:
                 "force_autofocus": self.force_autofocus,
                 "exposures": None if self.exposures is None else list(self.exposures),
                 "nikon_pipeline": self.nikon_pipeline,
-                "thumbnail": self.thumbnail,
                 "no_eject": self.no_eject,
                 "cms": self.cms,
                 "frame": self.frame,

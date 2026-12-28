@@ -42,7 +42,6 @@ from nkcolor_webui.file_editor import FileEditSession
 from nkcolor_webui.image_primitives import encode_jpeg, thumbnail_film_pixels
 from nkcolor_webui.models import FramePlacementRecord, ScanFrameRequest, ScanJobState
 from nkcolor_webui.project import Project
-from nkcolor_webui.services import banding_diagnostics_service as diagnostics
 from nkcolor_webui.services.banding_record_service import BandingRecordService
 from nkcolor_webui.scanner import (
     NkscanCli,
@@ -100,32 +99,6 @@ def _close_memmap(array) -> None:
                 mapping.close()
             return
         current = getattr(current, "base", None)
-
-
-def _diagnostics_build() -> Dict[str, object]:
-    """Return what identifies this build of the app, for a diagnostics manifest."""
-    import sys
-
-    import nkcolor_webui
-    from nkcolor_webui.prepared_image import render_build
-
-    try:
-        build = render_build()
-    except Exception as error:
-        build = f"unknown: {error}"
-    return {
-        "app_build": build,
-        "app_version": getattr(nkcolor_webui, "__version__", None),
-        "frozen": bool(getattr(sys, "frozen", False)),
-        "executable": sys.executable,
-        "python": sys.version,
-        # platform.platform() can start a child process. sys gives the same
-        # facts without one.
-        "platform": sys.platform,
-        "windows_version": (
-            list(sys.getwindowsversion())[:5] if hasattr(sys, "getwindowsversion") else None
-        ),
-    }
 
 
 def _nkscan_creation_flags(platform: Optional[str] = None) -> int:
@@ -607,213 +580,6 @@ class ScanService:
         self._job.enqueue_operation("focus", [{"frame": source_frame}], focus)
         return self._job.status()
 
-    def _banding_pair_request(
-        self, options: Dict[str, object], action: str
-    ) -> tuple[str, int, int, Dict[str, object], Dict[str, object]]:
-        """Check a banding pair request and build its nkscan options.
-
-        Return the scanner model, the frame, the resolution, the selected
-        frame item and the nkscan options of the matched pair. ``action``
-        names the work in the error messages.
-        """
-        request = dict(options)
-        scanner_model = str(request.get("scanner_model", "")).strip()
-        if not scanner_model:
-            raise ValueError(f"select a scanner before you {action}")
-        frame_items = [dict(item) for item in request.get("frame_items", [])]
-        if not frame_items:
-            raise ValueError(f"select a frame to {action}")
-        frame_item = frame_items[0]
-        source_frame = int(frame_item["frame"])
-        dpi = int(request.get("dpi") or 0)
-        if dpi < 1:
-            raise ValueError(f"set the scan resolution before you {action}")
-        frame_rects = [
-            {"frame": int(item["frame"]), "rect": list(item["rect"])}
-            for item in request.get("frame_table_items", [])
-            if isinstance(item.get("rect"), (list, tuple)) and len(item["rect"]) == 4
-        ]
-        if isinstance(frame_item.get("rect"), (list, tuple)) and not any(
-            int(item["frame"]) == source_frame for item in frame_rects
-        ):
-            frame_rects.append({"frame": source_frame, "rect": list(frame_item["rect"])})
-        pair_options = {
-            key: value
-            for key, value in request.items()
-            if key not in (
-                "scan_folder", "frame_items", "frame_table_items", "diagnostics_folder"
-            )
-        }
-        pair_options.update({
-            "frames": [source_frame],
-            "frame_rects": frame_rects,
-            "base_density": frame_table_base_density(request.get("frame_table_items", [])),
-            "frame_offsets": [
-                {"frame": source_frame, "offset": frame_item.get("adjustment", 0)}
-            ],
-            "superfine": False,
-            "superfine_pair": True,
-            "ir_dust_removal": "none",
-            "thumbnail": False,
-            "no_eject": True,
-            "meter": True,
-            "nikon_meter": False,
-        })
-        pair_options = prepare_scan_options(pair_options)
-        return scanner_model, source_frame, dpi, frame_item, pair_options
-
-    def queue_banding_diagnostics(self, options: Dict[str, object]) -> Dict[str, object]:
-        """Queue one matched pair scan and write everything banding needs.
-
-        nkscan scans one frame in the normal multi-line mode and in Super Fine
-        with the same window and exposure. The pair, the multi-line scan with
-        the per-frame correction (:mod:`nkcolor.banding_frame`), the
-        measurements, plots and a manifest go into a new folder under
-        ``diagnostics_folder``.
-        """
-        project = str(options.get("diagnostics_folder", "") or "").strip()
-        if not project:
-            raise ValueError("open a folder before you capture banding diagnostics")
-        scanner_model, source_frame, dpi, frame_item, pair_options = (
-            self._banding_pair_request(options, "capture banding diagnostics")
-        )
-        device = str(options.get("device", ""))
-
-        def diagnose() -> None:
-            self._job.begin_aux(
-                "banding-diagnostics", source_frame, "starting banding diagnostics"
-            )
-            started = datetime.now(timezone.utc)
-            manifest: Dict[str, object] = {
-                # v2 (2026-11-03): the correction is the per-frame one; no
-                # saved calibration file.
-                "format": "nkcolor-banding-diagnostics-manifest-v2",
-                "started_utc": started.isoformat(),
-                "scanner_model": scanner_model,
-                "device": device,
-                "dpi": dpi,
-                "frame": source_frame,
-                "frame_item": frame_item,
-                "frame_rects": pair_options.get("frame_rects"),
-                "request": {
-                    key: value for key, value in options.items() if key != "ui_scanner"
-                },
-                "scan_options": pair_options,
-            }
-            folder: Optional[Path] = None
-            try:
-                folder = diagnostics.new_diagnostics_folder(Path(project), source_frame, started)
-                manifest["folder"] = str(folder)
-                manifest.update(_diagnostics_build())
-                manifest["nkscan_version"] = self._cli.version()
-                with self.operation():
-                    manifest["capabilities"] = self._diagnostics_capabilities(device)
-                    self._direct.close()
-                    command = build_scan_command(self._cli.executable, folder / "scan", pair_options)
-                    manifest["nkscan_command"] = command
-                    manifest["nkscan_command_line"] = subprocess.list2cmdline(command)
-                    self._run_banding_pair(command, folder, "banding diagnostics")
-                manifest["scan_finished_utc"] = datetime.now(timezone.utc).isoformat()
-                for name in (diagnostics.MULTI_LINE_FILE, diagnostics.SUPER_FINE_FILE):
-                    if not (folder / name).is_file():
-                        raise RuntimeError(f"nkscan did not write {name}")
-                self.set_media_loaded(True)
-                self._job.phase_aux("measuring banding")
-                manifest.update(
-                    diagnostics.analyze_folder(folder)
-                )
-                manifest["finished_utc"] = datetime.now(timezone.utc).isoformat()
-                self._write_diagnostics_manifest(folder, manifest)
-                log_status(
-                    LOGGER, "NKCOLOR_BANDING", "diagnostics",
-                    scanner=scanner_model, dpi=dpi, frame=source_frame, folder=str(folder),
-                )
-                self._job.finish_aux(
-                    f"Banding diagnostics saved in {folder}",
-                    {"frame": source_frame, "folder": str(folder)},
-                )
-            except Exception as error:
-                log_status(
-                    LOGGER, "NKCOLOR_BANDING", "diagnostics failed", level=logging.ERROR,
-                    scanner=scanner_model, error=str(error),
-                )
-                if folder is not None:
-                    manifest["error"] = str(error)
-                    manifest["traceback"] = traceback.format_exc()
-                    manifest["finished_utc"] = datetime.now(timezone.utc).isoformat()
-                    try:
-                        self._write_diagnostics_manifest(folder, manifest)
-                    except Exception as write_error:
-                        LOGGER.warning("could not write the diagnostics manifest: %s", write_error)
-                    error = RuntimeError(f"{error}. What was captured is in {folder}")
-                self._job.fail_aux(error)
-
-        self._job.enqueue_operation(
-            "banding-diagnostics", [{"frame": source_frame}], diagnose
-        )
-        return self._job.status()
-
-    def _diagnostics_capabilities(self, device: str) -> Dict[str, object]:
-        """Read the scanner capabilities for the manifest, or the reason not."""
-        if not self._direct.available:
-            return {"error": "the direct scanner binding is not available"}
-        try:
-            return dict(self._direct.capabilities(device))
-        except Exception as error:
-            return {"error": str(error)}
-
-    def _write_diagnostics_manifest(self, folder: Path, manifest: Dict[str, object]) -> None:
-        log = folder / "nkscan.log"
-        manifest["nkscan_log"] = (
-            log.read_text(encoding="utf-8", errors="replace") if log.is_file() else None
-        )
-        manifest["job_log"] = list(self._job.status().get("log", []))
-        manifest["zip"] = str(diagnostics.zip_path(folder))
-        diagnostics.write_manifest(folder, manifest)
-        diagnostics.zip_without_scans(folder)
-
-    def _run_banding_pair(
-        self, command: List[str], root: Path, purpose: str = "banding diagnostics"
-    ) -> None:
-        """Run the pair scan and report its two passes as progress."""
-        (root / "command.json").write_text(json.dumps(command, indent=2) + "\n")
-        self._job._append("NKSCAN_CLI_COMMAND " + subprocess.list2cmdline(command))
-        environment = dict(os.environ)
-        environment["NKSCAN_PROGRESS_LINES"] = "1"
-        environment["RUST_LOG"] = "nkscan=info,nusb=warn"
-        with (root / "nkscan.log").open("w") as log:
-            process = _start_nkscan(command, environment)
-            started = _log_nkscan_process_start(process, purpose, command)
-            tail = deque(maxlen=20)
-            self._job.attach(process)
-            if self._job.cancellation_requested:
-                self._job.request_stop(process)
-            assert process.stdout is not None
-            for line in self._job.lines(process):
-                log.write(line)
-                tail.append(line)
-                self._job._append(line)
-                match = re.search(
-                    r"NKSCAN_PROGRESS frame=\d+ phase=(\w+) bytes=(\d+) total=(\d+)", line
-                )
-                if match:
-                    phase, done, total = match.groups()
-                    # The Super Fine pass is the second of the two scans.
-                    pass_number = 2 if phase == "superfine" else 1
-                    if not self._job.progress_aux(
-                        phase, int(done), int(total), pass_number, log=False
-                    ):
-                        _request_nkscan_cancel(process)
-            code = process.wait()
-            _log_nkscan_process_end(process, purpose, code, started, tail)
-        with self._job.lock:
-            if self._job.process is process:
-                self._job.process = None
-        if self._job.cancellation_requested:
-            raise RuntimeError("scanner operation cancelled")
-        if code:
-            raise RuntimeError(f"nkscan stopped with exit code {code}")
-
     def capture_preview(self, options: Dict[str, object]) -> tuple[str, tuple]:
         """Run a low-resolution nkscan capture with complete Nikon evidence."""
         frame_index = int(options.get("frame", 0))
@@ -857,7 +623,6 @@ class ScanService:
             "frame_rects": frame_rects,
             "base_density": base_density,
             "frame_offsets": [{"frame": source_frame, "offset": adjustment}],
-            "thumbnail": False,
             "no_eject": True,
         })
         preview_options, exact_nikon = prepare_preview_capture_options(

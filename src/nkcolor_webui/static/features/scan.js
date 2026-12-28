@@ -10,6 +10,7 @@
   const FULL_WIDTH_UNAVAILABLE = 'This scanner cannot read past the holder opening.';
   const FULL_WIDTH_SMALL_FORMAT = 'Choose a 120 format, or From holder.';
   const SMALL_FORMATS = Object.freeze(['135', 'half', 'IX240', '16']);
+  const MEDIUM_FORMATS = Object.freeze(['645', '66', '67', '68', '69']);
   // The label of the empty format value, as index.html writes it
   const FROM_HOLDER_LABEL = 'From holder';
 
@@ -46,6 +47,7 @@
     'superfine',
     'irDustRemoval',
     'dustQuality',
+    'opticalCaptureIr',
     'scanOpticalDust',
     'whiteBalance',
     'lockAe',
@@ -60,7 +62,6 @@
     'exposureG',
     'exposureB',
     'lockPipeline',
-    'saveThumbnail',
     'ejectAfterScan',
   ]);
   const SCAN_PRESET_EXCLUDED = Object.freeze([
@@ -485,7 +486,10 @@
         superfine: this._control('superfine').checked,
         ir_dust_removal: this._control('irDustRemoval').value,
         dust_quality: this._control('dustQuality').value,
-        optical_dust_detect: Boolean(this._controls.scanOpticalDust?.checked),
+        optical_dust_detect: this._control('irDustRemoval').value === 'optical_ml'
+          || Boolean(this._controls.scanOpticalDust?.checked),
+        optical_capture_ir: this._control('irDustRemoval').value === 'optical_ml'
+          && Boolean(this._controls.opticalCaptureIr?.checked),
         white_balance: this._control('whiteBalance').value,
         lock_ae: this._control('lockAe').checked,
         meter: this._control('meter').checked,
@@ -501,7 +505,6 @@
           ? exposures
           : null,
         nikon_pipeline: this._control('lockPipeline').checked,
-        thumbnail: this._control('saveThumbnail').checked,
         no_eject: !this._control('ejectAfterScan').checked,
         cms: Boolean(this._getCms()),
       };
@@ -678,6 +681,16 @@
       // direction, 2026-12-05).
       const mode = this._control('irDustRemoval').value;
       this._control('dustSettings').classList.toggle('hidden', mode !== 'during_scan');
+      if (this._controls.opticalDustSettings) {
+        this._controls.opticalDustSettings.classList.toggle('hidden', mode !== 'optical_ml');
+      }
+    }
+
+    syncPipelineWarning() {
+      const warning = this._controls.lockPipelineWarning;
+      const pipeline = this._controls.lockPipeline;
+      if (!warning || !pipeline) return;
+      warning.classList.toggle('hidden', Boolean(pipeline.checked));
     }
 
     _clampFocusPosition() {
@@ -727,8 +740,10 @@
       const perforation = this._framing.toLowerCase() === 'perforation';
       const film = this._controls.film ? String(this._controls.film.value) : 'negative';
       const unsupportedFilm = film !== 'negative';
-      control.disabled = perforation || unsupportedFilm;
-      if (perforation || unsupportedFilm) control.value = '0';
+      const format = this._controls.format ? String(this._controls.format.value) : '';
+      const unsupportedFormat = !MEDIUM_FORMATS.includes(format);
+      control.disabled = perforation || unsupportedFilm || unsupportedFormat;
+      if (perforation || unsupportedFilm || unsupportedFormat) control.value = '0';
       else {
         const value = Number(control.value);
         if (!Number.isFinite(value) || value < 0) control.value = '0';
@@ -805,6 +820,7 @@
       if (!values.includes(String(select.value))) select.value = values[0];
       if (String(select.value) !== previous) {
         this.syncFullWidthControl();
+        this.syncOverscanControls();
         this._scheduleState();
       }
       return String(select.value);
@@ -857,6 +873,7 @@
         ? ''
         : `Exact Nikon reconstruction is not verified for ${this._model}.`;
       if (!exactNikon) pipeline.checked = false;
+      this.syncPipelineWarning();
 
       const meter = this._control('nikonMeter');
       meter.disabled = !nikonMeter;
@@ -945,6 +962,25 @@
         capabilities: caps,
       });
       this._notify('capabilities', state);
+      const maxFrames = Number(caps.max_frames);
+      const xBoundary = Number(caps.x_boundary);
+      const yBoundary = Number(caps.y_boundary);
+      const adapterKey = maxFrames === 1 && xBoundary > 0 && yBoundary > 0
+        ? `${this._model}:${caps.framing || ''}:${xBoundary}x${yBoundary}`
+        : '';
+      if (adapterKey && (adapterKey !== this._lastSingleAdapterKey || this._frames.list().length === 0)) {
+        this._lastSingleAdapterKey = adapterKey;
+        this._notify('single-frame-ready', {
+          id: `single-adapter:${adapterKey}`,
+          frames: [[0, 0, yBoundary, xBoundary]],
+          thumbnail: false,
+          default_offsets: [0],
+          thumbnail_bounds: null,
+          thumbnail_frames: null,
+        });
+      } else if (!adapterKey) {
+        this._lastSingleAdapterKey = '';
+      }
       return state;
     }
 
@@ -1313,10 +1349,14 @@
       if (this._controls.format) {
         this._listen(this._controls.format, 'change', () => {
           this.syncFullWidthControl();
+          this.syncOverscanControls();
           this._scheduleState();
         });
       }
       this._listen(this._controls.irDustRemoval, 'change', () => this.syncDustControls());
+      if (this._controls.lockPipeline) {
+        this._listen(this._controls.lockPipeline, 'change', () => this.syncPipelineWarning());
+      }
       if (this._controls.nikonMeter) {
         this._listen(this._controls.nikonMeter, 'change', () => this.syncWhiteBalanceControl());
       }
@@ -1330,6 +1370,7 @@
       this.syncOverscanControls();
       this.syncFullWidthControl();
       this.syncFocusControls();
+      this.syncPipelineWarning();
       if (this._controls.nameExample && this._controls.startingIndex) this._renderNameExample();
       return this;
     }

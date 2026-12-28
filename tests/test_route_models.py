@@ -83,6 +83,7 @@ def test_scan_settings_defaults_match_current_scan_request_defaults():
         "ir_dust_removal": "during_scan",
         "dust_quality": "normal",
         "optical_dust_detect": False,
+        "optical_capture_ir": False,
         "white_balance": "default",
         "lock_ae": False,
         "meter": True,

@@ -16,3 +16,28 @@
 /* A task row: the name takes its own width up to half the row; the status takes the rest, wraps at its spaces and lines up right (user report, 2026-12-05: the frame names collapsed to nothing beside long step times). */
 .scanner-task{grid-template-columns:fit-content(50%) minmax(0,1fr)}
 .scanner-task>span:last-child{min-width:0;text-align:right;overflow-wrap:break-word}
+/* Inline warning icon beside the pipeline data toggle when unchecked. */
+.inline-warning-icon{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:rgba(233,174,72,.18);color:var(--gold);border:1px solid var(--gold);font-size:11px;font-weight:700;line-height:1;cursor:help;flex:0 0 auto}
+/* Remove duplicate separator below the debug log at the bottom of the Scan panel. */
+#scanPanel>section:last-of-type,#scanPanel .scan-panel-scroll>section:last-of-type{border-bottom:0;margin-bottom:0;padding-bottom:0}
+#debugLogSection{border-bottom:0;margin-bottom:0;padding-bottom:0}
+/* Keep Get thumbnails, Scan, and Cancel pinned at the bottom of the Scan sidebar. */
+#scanPanel.active{display:flex;flex-direction:column;padding:0;overflow:hidden}
+#scanPanel .scan-panel-scroll{flex:1 1 auto;min-height:0;overflow:auto;padding:15px}
+.scan-pinned-actions{flex:0 0 auto;display:grid;grid-template-columns:1.25fr 1fr auto;gap:8px;padding:12px 15px;border-top:1px solid var(--line);background:var(--panel)}
+.scan-pinned-actions button{min-height:56px;padding:12px 14px;font-size:15px;font-weight:600;white-space:nowrap}
+/* Clickable empty thumbnail entry point. */
+.scan-frame-empty{flex-direction:column;gap:8px;width:100%;padding:24px;border-radius:4px;background:#161616;font:inherit}
+button.scan-frame-empty{cursor:pointer;transition:border-color .14s ease,background-color .14s ease,color .14s ease}
+button.scan-frame-empty:hover{border-color:var(--gold);background:#1e1b14;color:var(--text)}
+button.scan-frame-empty:focus-visible{outline:1px solid var(--gold);outline-offset:2px}
+.scan-frame-empty-disconnected{cursor:default}
+.scan-frame-empty-icon{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;color:var(--gold)}
+.scan-frame-empty-icon svg{width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.scan-frame-empty-text{font-size:13px}
+/* Whole-card selection state on Scan thumbnails. */
+.scan-frame-card{cursor:pointer;transition:border-color .12s ease,background-color .12s ease,opacity .12s ease}
+.scan-frame-card:not(.selected){opacity:.76}
+.scan-frame-card.selected{border-color:rgba(233,174,72,.55);background:#1f1c15;opacity:1}
+.scan-frame-card:hover{border-color:#686868}
+.scan-frame-card.selected:hover{border-color:rgba(233,174,72,.85)}

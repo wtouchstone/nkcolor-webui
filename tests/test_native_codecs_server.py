@@ -166,21 +166,6 @@ def test_render_png_matches_the_python_reference(compression):
     assert native == reference
 
 
-def test_banding_plot_png_matches_opencv(tmp_path):
-    from nkcolor_webui.services import banding_diagnostics_service as diagnostics
-
-    image = _picture(4, np.uint8, 120, 300)
-    paths = iter([tmp_path / "native.png", tmp_path / "reference.png"])
-
-    def run():
-        path = next(paths)
-        diagnostics._write_png(path, image)
-        return path.read_bytes()
-
-    native, reference = _both(run)
-    assert native == reference
-
-
 @pytest.mark.parametrize("quality", [72, 86, 92])
 def test_preview_jpeg_and_reductions_match_the_python_reference(quality):
     from nkcolor_webui.image_primitives import encode_jpeg

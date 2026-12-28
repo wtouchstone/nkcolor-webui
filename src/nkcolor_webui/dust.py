@@ -6,7 +6,7 @@ import re
 from typing import Dict, Mapping
 
 
-MODES = ("during_scan", "after_scan", "none")
+MODES = ("during_scan", "after_scan", "optical_ml", "none")
 
 
 def nkscan_dust_supported(scanner_model: object) -> bool:
@@ -56,8 +56,12 @@ def prepare_scan_options(
     result["ir_dust_removal"] = mode
     result["clean"] = mode == "during_scan"
     # nkscan always captures IR internally while it cleans. --ir means retain
-    # the plane, so only the after-scan mode sets it.
-    result["infrared"] = mode == "after_scan"
+    # the plane, so after-scan and optical (ML) with capture IR checked set it.
+    result["infrared"] = mode == "after_scan" or (
+        mode == "optical_ml" and bool(result.get("optical_capture_ir", False))
+    )
+    if mode == "optical_ml":
+        result["optical_dust_detect"] = True
     result.pop("dust_driver", None)
     result.pop("preview_dust", None)
     return result

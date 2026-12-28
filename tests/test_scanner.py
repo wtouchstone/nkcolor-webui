@@ -93,7 +93,6 @@ def test_scan_command_covers_nkscan_controls():
             "dust_quality": "fine",
             "force_autofocus": True,
             "no_eject": True,
-            "thumbnail": True,
             "focus_mode": "point",
             "focus": [.25, .75],
             "frame_offset": [-10, 20],
@@ -107,7 +106,7 @@ def test_scan_command_covers_nkscan_controls():
     for flag in (
         "--dpi", "--overscan", "--samples", "--frames", "--format", "--unlock-wb", "--lock-ae",
         "--meter", "--nikon-meter", "--superfine", "--clean", "--no-eject",
-        "--thumbnail", "--focus", "--refocus-before-scan", "--frame-offset", "--frame-offset-for",
+        "--focus", "--refocus-before-scan", "--frame-offset", "--frame-offset-for",
         "--clean-quality", "--full-width",
     ):
         assert flag in command

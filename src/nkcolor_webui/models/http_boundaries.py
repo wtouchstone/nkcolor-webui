@@ -51,7 +51,6 @@ STATIC_ASSETS = (
     "features/dust-mode.js",
     "features/frame-library.js",
     "features/precalibration-client.js",
-    "features/banding.js",
     "features/edit-hsl.js",
     "features/edit-quick-tones.js",
     "features/edit-lens-correction.js",

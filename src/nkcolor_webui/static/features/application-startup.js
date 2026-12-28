@@ -224,7 +224,7 @@
       }
       const currentEditState = requireObject(this.state.readEditState(), 'edit state');
       this.elements.cms.checked = Boolean(currentEditState.cms);
-      this.elements.connection.textContent = status.nkscan_version || 'nkscan executable not found';
+      this.elements.connection.textContent = status.nkscan_version ? '' : 'nkscan executable not found';
 
       this.state.applyOpenFolder(status.project_path || '', status.project_generation);
       if (!this.elements.exportFolder.value && status.project_path) {

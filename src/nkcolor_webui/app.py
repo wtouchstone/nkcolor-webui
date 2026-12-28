@@ -316,7 +316,10 @@ def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -
     defaults = defaults if isinstance(defaults, Mapping) else {}
     edit.setdefault("highlight_recovery", defaults.get("highlightRecovery") is True)
     scanner = saved.get("scanner")
-    if isinstance(scanner, Mapping) and scanner.get("scanOpticalDust") is True:
+    if isinstance(scanner, Mapping) and (
+        scanner.get("scanOpticalDust") is True
+        or scanner.get("irDustRemoval") == "optical_ml"
+    ):
         edit.setdefault("optical_dust_detect", True)
     # On unless the user turned the default off; a single-line scan has
     # nothing to correct and the server skips it (2026-11-03).
@@ -380,6 +383,7 @@ DEFAULT_SCANNER_STATE = {
     "superfine": False,
     "irDustRemoval": "during_scan",
     "dustQuality": "normal",
+    "opticalCaptureIr": False,
     "whiteBalance": "default",
     "lockAe": False,
     "meter": True,
@@ -393,7 +397,6 @@ DEFAULT_SCANNER_STATE = {
     "exposureG": "",
     "exposureB": "",
     "lockPipeline": True,
-    "saveThumbnail": False,
     "ejectAfterScan": False,
 }
 
@@ -2839,19 +2842,6 @@ class State:
             )
             return True
         return False
-
-    def banding_diagnostics_folder(self, options: Mapping[str, object]) -> Path:
-        """Return the folder that receives a banding diagnostics capture.
-
-        The capture goes into the open folder. Without one it goes into the
-        scan folder of the Scan panel.
-        """
-        if self.project is not None:
-            return self.project.root
-        requested = str(options.get("scan_folder", "")).strip()
-        if requested:
-            return Path(requested).expanduser().resolve()
-        raise ValueError("open a folder before you capture banding diagnostics")
 
     def scanner_options(self, value: Dict[str, object]) -> Dict[str, object]:
         """Attach the model read from the selected scanner to an operation."""

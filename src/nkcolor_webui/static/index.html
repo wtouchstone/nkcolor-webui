@@ -304,6 +304,7 @@
     </aside>
 
     <aside id="scanPanel" class="panel active">
+      <div class="scan-panel-scroll">
       <section>
         <h2>Scanner</h2>
         <label>Device<select id="device"><option value="" disabled selected>No scanners connected</option></select></label>
@@ -323,22 +324,22 @@
         <h2>Film</h2>
         <label>Film<select id="film"><option value="negative" selected>Color negative</option><option value="positive">Positive</option><option value="kodachrome">Kodachrome</option><option value="mono">Black and white negative</option></select></label>
         <label>Format<select id="format"><option value="">From holder</option><option>135</option><option>half</option><option>IX240</option><option>16</option><option>645</option><option>66</option><option>67</option><option>68</option><option>69</option></select></label>
-        <button id="thumbnailButton" class="full-action">Get thumbnails</button>
       </section>
       <section>
         <h2>Scan quality</h2>
         <label>Scan DPI<input id="dpi" type="number" min="1" value="4000"></label>
         <label>Preview DPI<input id="previewDpi" type="number" min="1" value="500"></label>
-        <label>Overscan margin (mm)<input id="overscan" type="number" min="0" max="2" step="0.1" value="0"></label>
-        <label class="toggle"><input id="fullWidth" type="checkbox"><span>Scan 120 with film border</span></label>
         <label>Samples<select id="samples"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="16">16</option></select></label>
         <label class="toggle"><input id="superfine" type="checkbox"><span>Superfine single-line mode</span></label>
-        <div class="row"><button id="bandingDiagnostics" type="button" disabled>Banding diagnostics</button></div>
-        <label><span>IR Dust Removal <span class="info-icon" tabindex="0" aria-label="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy." title="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy.">ⓘ</span></span><select id="irDustRemoval"><option value="during_scan">During scan (nkscan)</option><option value="after_scan">After scan (capture separate IR layer)</option><option value="none">None</option></select></label>
+        <label><span>Dust removal <span class="info-icon" tabindex="0" aria-label="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy. Optical (ML) detects dust from the RGB image without infrared unless Capture infrared layer is checked." title="During scan uses nkscan and saves a smaller TIFF without infrared. After scan stores infrared in the RGBI TIFF for nkcolor and external software such as NegPy. Optical (ML) detects dust from the RGB image without infrared unless Capture infrared layer is checked.">ⓘ</span></span><select id="irDustRemoval"><option value="during_scan">During scan (nkscan)</option><option value="after_scan">After scan (capture separate IR layer)</option><option value="optical_ml">Optical (ML)</option><option value="none">None</option></select></label>
         <div id="dustSettings" class="dust-driver-settings">
           <label>Quality<select id="dustQuality"><option value="normal">Normal</option><option value="fine">Fine</option></select></label>
         </div>
-        <label class="toggle" title="Detect optical dust on newly scanned frames without infrared. Sets Auto-detect dust (optical) on scanned frames in the Edit tab."><input id="scanOpticalDust" type="checkbox"><span>Optical dust removal</span></label>
+        <div id="opticalDustSettings" class="dust-driver-settings hidden">
+          <label class="toggle"><input id="opticalCaptureIr" type="checkbox"><span>Capture infrared layer</span></label>
+        </div>
+        <label>Overscan margin (mm)<input id="overscan" type="number" min="0" max="2" step="0.1" value="0"></label>
+        <label class="toggle"><input id="fullWidth" type="checkbox"><span>Scan 120 with film border</span></label>
       </section>
       <section>
         <h2>Meter and focus</h2>
@@ -350,7 +351,7 @@
         <p id="focusModeHelp" class="field-help hidden"></p>
         <div id="focusPointControls" class="two hidden"><label>X<input id="focusX" type="number" min="0" max="1" step="0.01" value="0.5"></label><label>Y<input id="focusY" type="number" min="0" max="1" step="0.01" value="0.5"></label></div>
         <label id="focusPositionControl" class="hidden">Position<input id="focusPosition" type="number" min="0" max="65535" value="0"></label>
-        <label class="toggle"><input id="forceAutofocus" type="checkbox"><span>Force autofocus before scan</span></label>
+        <label class="toggle"><input id="forceAutofocus" type="checkbox"><span>Force autofocus before each scan</span></label>
       </section>
       <details>
         <summary>Analog gain</summary>
@@ -361,13 +362,18 @@
         </div>
       </details>
       <section>
-        <label class="toggle"><input id="lockPipeline" type="checkbox" checked><span>Capture full Nikon pipeline data</span></label>
-        <label class="toggle"><input id="saveThumbnail" type="checkbox"><span>Keep framing thumbnail</span></label>
+        <label class="toggle"><input id="lockPipeline" type="checkbox" checked><span>Capture full Nikon pipeline data</span><span id="lockPipelineWarning" class="inline-warning-icon hidden" role="img" tabindex="0" aria-label="Exact Nikon inversion requires pipeline data." title="Exact Nikon inversion requires pipeline data." data-glyph="warning"></span></label>
         <label class="toggle"><input id="ejectAfterScan" type="checkbox"><span>Eject after scan</span></label>
-        <div class="row"><button id="scanButton" class="primary">Scan</button><button id="cancelButton">Cancel</button><button id="ejectButton">Eject</button><button id="calibrateButton" type="button" title="Calibrate light source, for correcting streaking along film travel direction">Calibrate</button></div>
+        <div class="row"><button id="ejectButton">Eject</button><button id="calibrateButton" type="button" title="Calibrate light source, for correcting streaking along film travel direction">Calibrate</button></div>
         <details id="scanLogSection" class="scan-log-section"><summary>nkscan log</summary><pre id="scanLog"></pre></details>
         <details id="debugLogSection" class="scan-log-section" open><summary>Debug log</summary><div class="row"><button id="copyDebugLog" type="button">Copy</button><button id="downloadDebugLog" type="button">Download</button><button id="clearDebugLog" type="button">Clear</button></div><pre id="debugLog"></pre></details>
       </section>
+      </div>
+      <div id="scanPinnedActions" class="scan-pinned-actions">
+        <button id="thumbnailButton" type="button" class="primary">Get thumbnails</button>
+        <button id="scanButton" type="button">Scan</button>
+        <button id="cancelButton" type="button">Cancel</button>
+      </div>
     </aside>
 
     <aside id="exportPanel" class="panel">
@@ -399,7 +405,7 @@
     <div id="editRailResize" class="edit-rail-resize" title="Drag to resize thumbnails"></div>
 
     <section id="scanWorkspace" class="scan-workspace">
-      <div class="scan-workspace-head"><h2>Frames</h2><span id="scanWorkspaceStatus">Get thumbnails to begin.</span></div>
+      <div class="scan-workspace-head"><h2>Frames</h2><span id="scanWorkspaceStatus"></span></div>
       <div id="scanFrameGrid" class="scan-frame-grid"></div>
     </section>
 
@@ -505,8 +511,7 @@
   <script src="/static/features/scan-workspace.js"></script>
   <script src="/static/features/edit-workspace.js"></script>
   <script src="/static/features/precalibration-client.js"></script>
-  <script src="/static/features/banding.js"></script>
-  <script src="/static/features/roll-negative.js"></script>
+    <script src="/static/features/roll-negative.js"></script>
   <script src="/static/features/roll-analysis.js"></script>
   <script src="/static/features/test-chart-identifier.js"></script>
   <script src="/static/features/precalibration.js"></script>

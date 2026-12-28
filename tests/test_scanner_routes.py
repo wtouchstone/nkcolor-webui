@@ -97,12 +97,6 @@ class _ScanService:
         self.events.append(("calibrate", device))
         return "Calibrated"
 
-    def queue_banding_diagnostics(self, data):
-        self.events.append(
-            ("banding-diagnostics", data["scanner_model"], data["dpi"], data["diagnostics_folder"])
-        )
-        return {"state": "queued", "kind": "banding-diagnostics", "items": [], "log": []}
-
 
 class _WorkQueue:
     def __init__(self, events):
@@ -154,10 +148,6 @@ class _State:
     def queue_scanner_thumbnails(self, data):
         self.events.append(("discover", dict(data)))
         return {"state": "queued", "items": []}
-
-    def banding_diagnostics_folder(self, data):
-        self.events.append(("diagnostics-folder", data.get("scan_folder")))
-        return Path("/roll")
 
     def scanner_options(self, data):
         self.events.append(("options", dict(data)))
@@ -429,42 +419,20 @@ def test_post_calibrate_runs_the_scanner_calibration_then_returns_shared_state()
     ]
 
 
-def test_calibrate_banding_routes_are_gone():
-    """User, 2026-11-03: Calibrate banding is archived; only diagnostics stays."""
+def test_banding_routes_are_gone():
+    """Banding calibrate and diagnostics routes are removed."""
     from nkcolor_webui.routes.dispatcher import POST_HANDLERS
 
-    assert "/api/scanner/banding" not in POST_HANDLERS
-    assert "/api/scanner/banding/calibrate" not in POST_HANDLERS
-    assert "/api/scanner/banding/diagnostics" in POST_HANDLERS
-    for path in ("/api/scanner/banding", "/api/scanner/banding/calibrate"):
+    for path in (
+        "/api/scanner/banding",
+        "/api/scanner/banding/calibrate",
+        "/api/scanner/banding/diagnostics",
+    ):
+        assert path not in POST_HANDLERS
         state = _State()
         response = post(HttpRequest.from_target("POST", path, {"device": "usb:1"}), state)
         assert response is None
         assert state.events == []
-
-
-def test_banding_diagnostics_reads_the_model_and_the_folder_then_queues_the_pair_scan():
-    state = _State()
-    data = {
-        "device": "usb:1",
-        "dpi": 4000,
-        "scan_folder": "/scans",
-        "ui_scanner": {"noEject": True},
-        "frame_items": [{"frame": 2}],
-    }
-
-    response = post(
-        HttpRequest.from_target("POST", "/api/scanner/banding/diagnostics", data), state
-    )
-
-    assert response.status == 202
-    assert _json(response)["kind"] == "banding-diagnostics"
-    assert state.events[0][0] == "options"
-    assert state.events[1:] == [
-        ("remember", {"noEject": True}),
-        ("diagnostics-folder", "/scans"),
-        ("banding-diagnostics", "LS-50 ED", 4000, str(Path("/roll"))),
-    ]
 
 
 def test_unmatched_or_wrong_method_returns_none():

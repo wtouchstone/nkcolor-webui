@@ -422,9 +422,6 @@ ROUTES = (
         "SharedStateEnvelope",
         "json",
     ),
-    RouteBoundary(
-        "POST", "/api/scanner/banding/diagnostics", "ScanSettings", "ScanJobState", "json"
-    ),
 )
 
 

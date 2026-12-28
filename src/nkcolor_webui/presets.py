@@ -28,6 +28,7 @@ SCAN_SETTING_KEYS = (
     "superfine",
     "irDustRemoval",
     "dustQuality",
+    "opticalCaptureIr",
     "scanOpticalDust",
     "whiteBalance",
     "lockAe",
@@ -42,7 +43,6 @@ SCAN_SETTING_KEYS = (
     "exposureG",
     "exposureB",
     "lockPipeline",
-    "saveThumbnail",
 )
 
 from .models.persistence import PrecalPresetFileRecord, ScanPresetFileRecord  # noqa: E402

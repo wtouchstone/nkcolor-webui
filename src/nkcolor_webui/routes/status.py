@@ -62,7 +62,6 @@ _STATIC_TYPES = {
     "features/dust-mode.js": "text/javascript; charset=utf-8",
     "features/frame-library.js": "text/javascript; charset=utf-8",
     "features/precalibration-client.js": "text/javascript; charset=utf-8",
-    "features/banding.js": "text/javascript; charset=utf-8",
     "features/edit-hsl.js": "text/javascript; charset=utf-8",
     "features/edit-quick-tones.js": "text/javascript; charset=utf-8",
     "features/edit-lens-correction.js": "text/javascript; charset=utf-8",

@@ -219,13 +219,12 @@ def test_disabled_controls_keep_their_reason_in_hover_text(browser):
             reasons:['enhancementRoc','enhancementGem'].every(id=>document.getElementById(id).title.startsWith('Unavailable.')),
             deeTitles:ids.slice(2).every(id=>!document.getElementById(id).title),
             selectTitle:select.title===label.title&&select.title.length>0,
-            selectPointer:getComputedStyle(select).pointerEvents,
-            diagnose:document.getElementById('bandingDiagnostics').textContent};
+            selectPointer:getComputedStyle(select).pointerEvents};
         })()
         """
     )
 
     assert result == {
         "inline": None, "border": "0px", "padding": "0px", "disabled": True, "reasons": True,
-        "deeTitles": True, "selectTitle": True, "selectPointer": "none", "diagnose": "Banding diagnostics",
+        "deeTitles": True, "selectTitle": True, "selectPointer": "none",
     }
