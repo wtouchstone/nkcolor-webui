@@ -102,7 +102,7 @@ def test_scan_command_covers_nkscan_controls():
             ],
         },
     )
-    assert command[:6] == ["nkscan", "scan", "--basename", "/tmp/session/scan", "--film", "negative"]
+    assert command[:6] == ["nkscan", "scan", "--basename", str(Path("/tmp/session/scan")), "--film", "negative"]
     for flag in (
         "--dpi", "--overscan", "--samples", "--frames", "--format", "--unlock-wb", "--lock-ae",
         "--meter", "--nikon-meter", "--superfine", "--clean", "--no-eject",

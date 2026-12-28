@@ -384,7 +384,12 @@ def test_project_discover_survives_out_of_folder_symlink(tmp_path, monkeypatch):
     target.write_bytes(b"packed-placeholder")
     roll = tmp_path / "roll"
     roll.mkdir()
-    (roll / "scan.tiff").symlink_to(target)
+    try:
+        (roll / "scan.tiff").symlink_to(target)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("creating symlinks requires Developer Mode or elevation on Windows")
+        raise
 
     monkeypatch.setattr(project_module, "is_packed_tiff", lambda _path: True)
     project = Project(roll, data_root=tmp_path / "cache")

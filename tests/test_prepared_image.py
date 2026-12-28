@@ -271,6 +271,12 @@ def test_a_rescan_never_writes_over_a_mapped_preview(tmp_path, monkeypatch):
     # The mapped files stay until a later save can remove them
     assert all((folder / name).exists() for name in first.values())
     mapped.clear()
+    # Close the open frame's mappings so Windows permits unlinking them
+    for array in (*opened.sources.values(), *opened.infrared_sources.values(), opened.density_bounds):
+        mapping = getattr(array, "_mmap", None)
+        if mapping is not None:
+            mapping.close()
+    del opened
     store.save("item", source, rescanned, np.zeros((3, 2)), (2, 3, 3))
     assert not any((folder / name).exists() for name in first.values())
 

@@ -252,7 +252,7 @@ def test_create_folder_post_preserves_201_and_named_response():
 
     _assert_json(response, 201)
     assert state.events == [("create", "/roll", "new")]
-    assert _json(response)["path"] == "/roll/new"
+    assert _json(response)["path"] == str(Path("/roll/new"))
 
 
 def test_open_project_post_preserves_order_work_queue_and_response():
@@ -274,7 +274,7 @@ def test_open_project_post_preserves_order_work_queue_and_response():
         {"category": "project"},
     )
     assert _json(response) == {
-        "project_path": "/roll/new",
+        "project_path": str(Path("/roll/new")),
         "project_generation": 4,
         "active_capture_id": "frame-a",
         "library": [_item()],

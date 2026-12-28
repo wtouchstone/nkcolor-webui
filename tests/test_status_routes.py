@@ -349,7 +349,7 @@ def test_status_route_preserves_the_complete_current_response(static_root, monke
 
     assert_json_response(response)
     body = decoded(response)
-    assert body["capture"] == "/tmp/roll/frame-01.tiff"
+    assert body["capture"] == str(Path("/tmp/roll/frame-01.tiff"))
     assert body["active_capture_id"] == "capture-1"
     assert body["library"][0]["name"] == "frame-01.tiff"
     assert body["cms_supported"] is True
@@ -365,7 +365,7 @@ def test_status_route_preserves_the_complete_current_response(static_root, monke
     assert body["job"]["state"] == "idle"
     assert body["render"]["state"] == "idle"
     assert body["work"]["workers"] == 4
-    assert body["project_path"] == "/tmp/roll"
+    assert body["project_path"] == str(Path("/tmp/roll"))
     assert body["export_formats"] == {
         "tiff": True,
         "png": True,

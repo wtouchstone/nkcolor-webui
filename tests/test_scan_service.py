@@ -257,7 +257,8 @@ def test_scan_cancel_waits_for_nkscan_cleanup_and_never_terminates_it(tmp_path):
     job.cancel()
     stopping = job.status()
 
-    assert process.signals == [signal.SIGINT]
+    expected_signal = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+    assert process.signals == [expected_signal]
     assert stopping["state"] == "cancelling"
     assert stopping["items"][0]["state"] == "cancelling"
     assert stopping["items"][0]["phase"] == "stopping at the next safe point"
@@ -316,6 +317,7 @@ def test_cancel_leaves_an_nkscan_that_has_spoken_to_reach_its_safe_point(tmp_pat
     code = (
         "import signal, sys, time\n"
         "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "if hasattr(signal, 'SIGBREAK'): signal.signal(signal.SIGBREAK, signal.SIG_IGN)\n"
         "print('nkscan started', flush=True)\n"
         "time.sleep(1.5)\n"
     )

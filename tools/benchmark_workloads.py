@@ -10,7 +10,10 @@ import json
 import os
 import platform
 from pathlib import Path
-import resource
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 from statistics import median
 import subprocess
 import tempfile
@@ -143,6 +146,31 @@ def current_rss_bytes():
 
 
 def peak_rss_bytes() -> int:
+    if resource is None:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class _Counters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _Counters()
+            counters.cb = ctypes.sizeof(counters)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return int(counters.PeakWorkingSetSize)
+        return 0
     value = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     # macOS reports bytes. Linux and most other Unix systems report KiB.
     return value if platform.system() == "Darwin" else value * 1024
