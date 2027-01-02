@@ -178,7 +178,7 @@ def test_exact_mode_and_highlight_recovery_are_visible_and_opt_in():
     application = (STATIC.parent / "app.py").read_text()
     assert 'id="exactModeStatus"' in html
     assert 'id="highlightRecovery" type="checkbox"' in html
-    assert "highlight_recovery:false" in javascript
+    assert "highlight_recovery:preferences?.defaults?.highlightRecovery===true" in javascript
     assert "recovery_bounds=recovery_raw_bounds(" in application
     assert "EditorPreviewCache(" in application and "autocrop.bounds" in application
 
@@ -225,7 +225,9 @@ def test_edit_tab_places_ir_dust_removal_beside_nikon_enhancements():
     assert 'id="dustRemovalSection"' in html
     assert 'id="nikonEnhancementsSection"' in html
     assert 'id="editorDustRemoval"' in html
-    assert "verified infrared channel" in html
+    assert "IR Normal" in html
+    assert "IR Fine" in html
+    assert "Optical (ML)" in html
     assert 'id="enhancementRoc"' in html
     assert 'id="enhancementGem"' in html
     assert 'id="enhancementDeeEnabled"' in html
@@ -252,7 +254,7 @@ def test_raw_negative_button_uses_a_separate_unedited_preview():
     editor_routes = (STATIC.parent / "routes" / "editor.py").read_text()
 
     assert 'id="rawNegative"' in html
-    assert html.index('class="background-controls"') < html.index('id="rawNegative"')
+    assert html.index('id="fullDetail"') < html.index('id="rawNegative"') < html.index('class="zoom-controls"') < html.index('class="background-controls"') < html.index('id="followSession"') < html.index('id="fullscreenViewer"')
     assert "'/api/raw-negative.jpg'" in javascript
     assert "Raw negative scan" in edit_preview
     assert 'request.path == "/api/raw-negative.jpg"' in editor_routes
@@ -1426,7 +1428,7 @@ def test_preferences_sections_order_and_trace_logging():
     dialog = html[start:html.index("</dialog>", start)]
 
     headings = [
-        "Default Inversion Settings</h2>",
+        "Default Edit Settings</h2>",
         "<h2>UI settings</h2>",
         "Keyboard shortcuts</h2>",
         "<h2>Performance Settings</h2>",

@@ -65,7 +65,7 @@
           'scan workspace status',
           'textContent',
         ),
-        renderStatus: requireElement(elements.renderStatus, 'render status', 'textContent'),
+        renderStatus: elements.renderStatus || null,
       });
       this._appliedDiscoveryId = '';
     }
@@ -193,14 +193,16 @@
           this.positioning.clearScanCapture(frame, actual.id);
         }
         if (current.activeCaptureId === actual.id) this.services.clearEditor();
-        if (nextLibrary.length) {
+        if (nextLibrary.length && this.elements.renderStatus) {
           this.elements.renderStatus.textContent = `Moved to ${result.recoverable_from}`;
         }
         this.services.renderFrames(true);
         this.services.scheduleState();
         return true;
       } catch (error) {
-        this.elements.renderStatus.textContent = error instanceof Error ? error.message : String(error);
+        if (this.elements.renderStatus) {
+          this.elements.renderStatus.textContent = error instanceof Error ? error.message : String(error);
+        }
         return false;
       }
     }

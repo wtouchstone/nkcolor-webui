@@ -1083,10 +1083,19 @@
         this._listen(elements.infraredDust, 'change', () => {
           const value = elements.infraredDust.value;
           if ((value === 'normal' || value === 'fine') && !this._infraredAvailable) {
-            elements.infraredDust.value = String(this.state.infrared_dust || 'off');
+            elements.infraredDust.value = this.state.optical_dust_detect
+              ? 'optical'
+              : String(this.state.infrared_dust || 'off');
             return;
           }
-          this.state.infrared_dust = value;
+          if (value === 'optical') {
+            this.state.infrared_dust = 'off';
+            this.state.optical_dust_detect = true;
+            this.state.optical_dust_model = 'ml';
+          } else {
+            this.state.infrared_dust = value;
+            this.state.optical_dust_detect = false;
+          }
           this._syncHealTools();
           this._commit('infrared-dust');
         });
@@ -1129,13 +1138,19 @@
         else input.disabled = !enhancement.dee.enabled;
       }
       if (elements.infraredDust) {
-        let value = String(this.state.infrared_dust || 'off');
-        if (value === 'optical') {
-          value = 'off';
+        if (this.state.optical_dust_detect === true) {
           this.state.infrared_dust = 'off';
+          this.state.optical_dust_model = 'ml';
+          elements.infraredDust.value = 'optical';
+        } else {
+          let value = String(this.state.infrared_dust || 'off');
+          if (value === 'optical') {
+            value = 'off';
+            this.state.infrared_dust = 'off';
+          }
+          elements.infraredDust.value = (value === 'normal' || value === 'fine') && !this._infraredAvailable ? 'off' : value;
+          if (elements.infraredDust.value !== this.state.infrared_dust) this.state.infrared_dust = elements.infraredDust.value;
         }
-        elements.infraredDust.value = (value === 'normal' || value === 'fine') && !this._infraredAvailable ? 'off' : value;
-        if (elements.infraredDust.value !== this.state.infrared_dust) this.state.infrared_dust = elements.infraredDust.value;
       }
       this._syncHealTools();
     }
@@ -1153,23 +1168,23 @@
       this._infraredAvailable = Boolean(available);
       const {infraredDust, infraredDustControl, infraredDustHelp} = this._elements;
       if (infraredDust) {
-        infraredDust.disabled = !this._infraredAvailable;
+        infraredDust.disabled = false;
         for (const option of infraredDust.options || []) {
           if (option.value === 'normal' || option.value === 'fine') option.disabled = !this._infraredAvailable;
         }
       }
       if (infraredDustControl) {
-        infraredDustControl.classList.toggle('unavailable', !this._infraredAvailable);
-        infraredDustControl.setAttribute('aria-disabled', String(!this._infraredAvailable));
+        infraredDustControl.classList.remove('unavailable');
+        infraredDustControl.removeAttribute('aria-disabled');
         infraredDustControl.title = this._infraredAvailable
-          ? "Removes dust before inversion using the scan's infrared layer. The original scan stays unchanged."
-          : 'This scan has no infrared layer. Scan with During scan or After scan to capture infrared.';
+          ? 'IR Normal and IR Fine use the infrared layer. Optical (ML) detects dust without infrared.'
+          : 'No infrared layer on this scan. IR Normal and IR Fine are unavailable; Optical (ML) works without infrared.';
         if (infraredDust) infraredDust.title = infraredDustControl.title;
       }
       if (infraredDustHelp) {
         infraredDustHelp.textContent = this._infraredAvailable
-          ? 'Normal and Fine use the packed TIFF infrared channel. The original scan stays unchanged.'
-          : 'This scan has no infrared layer. Scan with During scan or After scan to capture infrared.';
+          ? 'IR Normal and IR Fine use the packed TIFF infrared channel. Optical (ML) detects dust without infrared.'
+          : 'No infrared layer on this scan. Optical (ML) works without infrared.';
       }
       this._syncEnhancementControls();
       return this._infraredAvailable;

@@ -23,6 +23,8 @@
         autoDetect: elements.autoDetect || null,
         modelSelect: elements.modelSelect || null,
         brush: elements.brush || null,
+        lightButton: elements.lightButton || null,
+        darkButton: elements.darkButton || null,
         eye: elements.eye || null,
         undo: elements.undo || null,
         clear: elements.clear || null,
@@ -44,6 +46,7 @@
       };
       this._maskBuster = 0;
       this._brushActive = false;
+      this._polarity = 'light'; // 'light' | 'dark'
       this._eyeOn = false;
       this._stroke = null;
       this._hover = null;
@@ -87,6 +90,8 @@
         });
       }
       if (brush) brush.addEventListener('click', () => this.toggleBrush());
+      if (this._elements.lightButton) this._elements.lightButton.addEventListener('click', () => this.setPolarity('light'));
+      if (this._elements.darkButton) this._elements.darkButton.addEventListener('click', () => this.setPolarity('dark'));
       if (eye) eye.addEventListener('click', () => this.toggleEye());
       if (undo) undo.addEventListener('click', () => this.undoStroke());
       if (clear) clear.addEventListener('click', () => this.clearStrokes());
@@ -166,6 +171,12 @@
       this._brushActive = force === undefined ? !this._brushActive : Boolean(force);
       if (!this._brushActive) this._strokeCancel();
       this.sync();
+    }
+
+    setPolarity(polarity) {
+      this._polarity = polarity === 'dark' ? 'dark' : 'light';
+      this.sync();
+      this._paintStrokePreview();
     }
 
     toggleEye(force) {
@@ -265,7 +276,7 @@
     schedulePendingOpticalRefresh(captureId) {
       if (!captureId || !this.state.optical_dust_detect) return;
       if (captureId !== this._services.activeCapture()) return;
-      const model = this.state.optical_dust_model === 'heuristic' ? 'heuristic' : 'ml';
+      const model = 'ml';
       const pendingKey = `${captureId}:${model}`;
       if (this._pendingOpticalKey === pendingKey) return;
       if (this._pendingOpticalController) {
@@ -289,7 +300,7 @@
         .then(blob => {
           if (controller?.signal?.aborted) return;
           if (this._services.activeCapture() !== captureId || !this.state.optical_dust_detect) return;
-          const activeModel = this.state.optical_dust_model === 'heuristic' ? 'heuristic' : 'ml';
+          const activeModel = 'ml';
           if (`${captureId}:${activeModel}` !== pendingKey) return;
           if (blob && this._eyeOn && !this._services.cropEditing() && typeof root.URL?.createObjectURL === 'function') {
             this._ensureLayers();
@@ -360,10 +371,10 @@
 
     sync() {
       this._ensureLayers();
-      const {autoDetect, modelSelect, brush, eye, undo, clear, strokeCount, hint} = this._elements;
+      const {autoDetect, modelSelect, brush, lightButton, darkButton, eye, undo, clear, strokeCount, hint} = this._elements;
       if (autoDetect) autoDetect.checked = Boolean(this.state.optical_dust_detect);
       if (modelSelect) {
-        modelSelect.value = this.state.optical_dust_model === 'heuristic' ? 'heuristic' : 'ml';
+        modelSelect.value = 'ml';
       }
       const strokes = Array.isArray(this.state.dust_strokes) ? this.state.dust_strokes : [];
       const brushOn = this.brushActive;
@@ -371,6 +382,14 @@
       if (brush) {
         brush.classList.toggle('active', brushOn);
         brush.setAttribute('aria-pressed', brushOn ? 'true' : 'false');
+      }
+      if (lightButton) {
+        lightButton.classList.toggle('active', this._polarity === 'light');
+        lightButton.setAttribute('aria-pressed', this._polarity === 'light' ? 'true' : 'false');
+      }
+      if (darkButton) {
+        darkButton.classList.toggle('active', this._polarity === 'dark');
+        darkButton.setAttribute('aria-pressed', this._polarity === 'dark' ? 'true' : 'false');
       }
       if (eye) {
         eye.classList.toggle('active', eyeOn);
@@ -626,6 +645,7 @@
         points: [point],
         size: this._brushSize(),
         erase: event.button === 2,
+        ...(event.button !== 2 && this._polarity === 'dark' ? {polarity: 'dark'} : {}),
       };
       this._paintStrokePreview();
     }
@@ -715,7 +735,9 @@
       // Live ephemeral stroke only while dragging; committed results show in
       // the real mask overlay once healed.
       if (this._stroke) {
-        const color = this._stroke.erase ? 'rgba(255,90,90,0.45)' : 'rgba(110,255,140,0.45)';
+        const color = this._stroke.erase
+          ? 'rgba(255,90,90,0.45)'
+          : (this._stroke.polarity === 'dark' ? 'rgba(64,196,255,0.45)' : 'rgba(110,255,140,0.45)');
         this._drawPath(context, this._stroke, color);
       }
 
@@ -730,7 +752,9 @@
         context.strokeStyle = 'rgba(0,0,0,0.75)';
         context.lineWidth = 3;
         context.stroke();
-        context.strokeStyle = this._hover.erase ? 'rgba(255,100,100,0.95)' : 'rgba(120,255,150,0.95)';
+        context.strokeStyle = this._hover.erase
+          ? 'rgba(255,100,100,0.95)'
+          : (this._polarity === 'dark' ? 'rgba(76,195,255,0.95)' : 'rgba(120,255,150,0.95)');
         context.lineWidth = 1.5;
         context.stroke();
         context.restore();

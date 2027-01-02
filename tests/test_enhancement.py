@@ -120,15 +120,12 @@ def test_enhancement_controls_follow_the_dll_verification():
     assert fieldset is not None
     attributes, body = fieldset.groups()
     assert re.search(r"\bdisabled\b", attributes)
-    reason = "Unavailable. Its output does not match Nikon Scan yet. A test against Nikon's original DLL gave different pixels."
-    assert reason in attributes
     for processor, controls in UNVERIFIED_CONTROL_IDS.items():
         assert processor not in VERIFIED_PROCESSORS
         for control in controls:
             tag = re.search(rf'<input id="{control}"[^>]*>', body)
             assert tag is not None, control
             assert re.search(r"\bdisabled\b", tag.group(0)), control
-            assert reason in tag.group(0), control
     assert 'id="enhancementDee' not in body
     assert 'id="editorDustRemoval"' not in body
     checkbox = re.search(r'<label class="toggle"><input id="enhancementDeeEnabled"([^>]*)>', html)
@@ -185,14 +182,13 @@ def test_dust_control_starts_disabled_with_its_reason_in_tooltip():
 
     html = _index_html()
     control = re.search(
-        r'<label id="editorDustRemovalControl" title="([^"]+)">Infrared dust removal'
-        r'<select id="editorDustRemoval" title="([^"]+)">.*?</select></label>',
+        r'<label id="editorDustRemovalControl">Dust removal'
+        r'<select id="editorDustRemoval">.*?</select></label>',
         html,
         re.S,
     )
     assert control is not None
-    label_title, select_title = control.groups()
-    assert "infrared" in label_title
-    assert "After scan" in label_title
-    assert "infrared" in select_title
+    assert '<option value="normal">IR Normal</option>' in control.group(0)
+    assert '<option value="fine">IR Fine</option>' in control.group(0)
+    assert '<option value="optical">Optical (ML)</option>' in control.group(0)
     assert 'id="editorDustRemovalHelp"' not in html

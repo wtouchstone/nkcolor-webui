@@ -98,13 +98,13 @@
         });
       }
       if (el.modelSelect) {
-        el.modelSelect.value = this.state.optical_dust_model === 'heuristic' ? 'heuristic' : 'ml';
+        el.modelSelect.value = 'ml';
         el.modelSelect.addEventListener('change', () => {
-          this.state.optical_dust_model = el.modelSelect.value === 'heuristic' ? 'heuristic' : 'ml';
+          this.state.optical_dust_model = 'ml';
           el.modelSelect.blur();
           this.services.syncDustCount?.();
           this._recordFeedback('change_optical_model', {
-            optical_dust_model: this.state.optical_dust_model,
+            optical_dust_model: 'ml',
           });
           this._tileCache.clear();
           this._inflight.clear();
@@ -634,7 +634,7 @@
 
     _ensureEntryDetectedMask(entry) {
       if (!entry) return {detectedMask: null, hasDetected: false};
-      const model = this.state.optical_dust_model === 'heuristic' ? 'heuristic' : 'ml';
+      const model = 'ml';
       if (!entry.detectedMask) {
         if (model === 'ml') {
           if (!entry.serverAutoMask) {

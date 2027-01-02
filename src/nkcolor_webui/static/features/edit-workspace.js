@@ -86,7 +86,7 @@
       const elements = requireObject(options.elements, 'elements');
       for (const name of [
         'window', 'editPanel', 'levelOverlay', 'emptyPreview', 'viewLabel', 'timing',
-        'renderStatus', 'cms', 'highlightRecovery',
+        'cms', 'highlightRecovery',
       ]) requireObject(elements[name], `elements.${name}`);
       requireFunction(elements.window.addEventListener, 'elements.window.addEventListener');
       requireFunction(elements.window.removeEventListener, 'elements.window.removeEventListener');

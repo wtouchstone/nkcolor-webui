@@ -157,7 +157,7 @@ def test_the_inversion_tab_and_preferences_have_the_controls():
     static = Path(app.__file__).resolve().parent / "static"
     html = (static / "index.html").read_text()
     javascript = (static / "app.js").read_text()
-    inversion = html[html.index('id="inversionSection"'):html.index('id="colorSection"')]
+    inversion = html[html.index('id="inversionSection"'):html.index('id="dustRemovalSection"')]
     assert '<div id="ls5000BlackSection" class="hidden">' in inversion
     assert 'id="ls5000BlackClip" type="checkbox"' in inversion
     assert 'id="ls5000ChannelMix" type="checkbox"' in inversion
@@ -165,7 +165,7 @@ def test_the_inversion_tab_and_preferences_have_the_controls():
     tip = "Nikon Scan prevents the LS-8000 from ever rendering true black, unlike other Nikon scanners."
     assert f'<label class="toggle" title="{tip}"><input id="ls5000BlackClip" type="checkbox"><span>LS-8000 black point fix</span></label>' in inversion
     assert "field-help" not in inversion[inversion.index('id="ls5000BlackSection"'):inversion.index('id="ls5000ChannelMix"') + 200]
-    defaults = html[html.index("Default Inversion Settings</h2>"):]
+    defaults = html[html.index("Default Edit Settings</h2>"):]
     defaults = defaults[:defaults.index("</section>")]
     assert 'id="preferenceDefaultLs5000BlackClip" type="checkbox"' in defaults
     assert f'<label class="toggle" title="{tip}"><input id="preferenceDefaultLs5000BlackClip" type="checkbox"><span>LS-8000 black point fix</span></label>' in defaults

@@ -7,7 +7,7 @@
 .exact-mode-status.emulated{border-color:#665e43;background:#242117;color:#d7c98f}
 /* Exact Nikon that no Nikon Scan output has been compared with (2026-11-13) */
 .exact-mode-status.unvalidated{border-style:dashed}
-.deviation-control{padding:5px 0 11px;border-bottom:1px solid #363636}
+.deviation-control{padding:5px 0 6px}
 .deviation-control small{margin-left:auto;padding:2px 5px;border:1px solid #80612c;border-radius:3px;color:#e6b95e;font-size:9px;text-transform:uppercase;letter-spacing:.04em}
 .pixel-probe-line{stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke;opacity:.85;pointer-events:none}
 .pixel-probe-label{font-size:10px;font-variant-numeric:tabular-nums;pointer-events:none;paint-order:stroke;stroke:#0a0a0a;stroke-width:3px}
@@ -154,9 +154,14 @@
 /* UI audit, 2026-11-13: the viewer toolbar never cuts off a button or a label.
    Each item keeps one line; the toolbar takes a second row when the window is
    narrow, and the viewer takes the height that is left. */
-.viewer-head>*{flex-shrink:0;white-space:nowrap}
-.viewer-head #viewLabel,.viewer-head #timing{flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-@media(min-width:851px){.edit-mode #editWorkspace{display:flex;flex-direction:column;overflow:hidden}:where(body:not(.viewer-only)) .viewer-head{flex-wrap:wrap;justify-content:flex-start;height:auto;min-height:30px;row-gap:4px;padding-bottom:6px}:where(body:not(.viewer-only)) .viewer-head #timing{margin-left:auto}:where(body:not(.viewer-only)) #editWorkspace>.viewer{flex:1 1 0;height:auto;min-height:0}}
+.viewer-head{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;min-height:30px}
+.viewer-head-left,.viewer-head-center,.viewer-head-right{display:flex;align-items:center;gap:8px;min-width:0}
+.viewer-head-left{justify-content:flex-start}
+.viewer-head-center{justify-content:center;flex-wrap:wrap}
+.viewer-head-right{justify-content:flex-end}
+.viewer-head>*,.viewer-head-left>*,.viewer-head-center>*,.viewer-head-right>*{flex-shrink:0;white-space:nowrap}
+.viewer-head #viewLabel,.viewer-head #timing{display:none}
+@media(min-width:851px){.edit-mode #editWorkspace{display:flex;flex-direction:column;overflow:hidden}:where(body:not(.viewer-only)) .viewer-head{height:auto;min-height:30px;row-gap:4px;padding-bottom:6px}:where(body:not(.viewer-only)) #editWorkspace>.viewer{flex:1 1 0;height:auto;min-height:0}}
 /* The rail caption sits inside its card: a stretched card made the square
    image taller than the card's own row. */
 .edit-frame-list{align-items:start}

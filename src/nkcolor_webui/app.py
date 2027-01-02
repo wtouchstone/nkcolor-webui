@@ -315,12 +315,26 @@ def _apply_scan_defaults(edit: Dict[str, object], saved: Mapping[str, object]) -
     defaults = preferences.get("defaults") if isinstance(preferences, Mapping) else None
     defaults = defaults if isinstance(defaults, Mapping) else {}
     edit.setdefault("highlight_recovery", defaults.get("highlightRecovery") is True)
+    edit.setdefault("fringe_correction", defaults.get("lensCorrection") is True)
+    geometry = edit.get("geometry")
+    if not isinstance(geometry, dict):
+        geometry = {}
+        edit["geometry"] = geometry
+    geometry.setdefault("autocrop", defaults.get("autocrop") is not False)
+    try:
+        buffer_px = float(defaults.get("autocropBuffer", 0) or 0)
+    except (TypeError, ValueError):
+        buffer_px = 0.0
+    geometry.setdefault("autocrop_buffer", max(0.0, min(1000.0, buffer_px)))
     scanner = saved.get("scanner")
     if isinstance(scanner, Mapping) and (
         scanner.get("scanOpticalDust") is True
+        or scanner.get("optical_dust_detect") is True
         or scanner.get("irDustRemoval") == "optical_ml"
+        or scanner.get("ir_dust_removal") == "optical_ml"
     ):
         edit.setdefault("optical_dust_detect", True)
+        edit.setdefault("optical_dust_model", "ml")
     # On unless the user turned the default off; a single-line scan has
     # nothing to correct and the server skips it (2026-11-03).
     edit.setdefault("banding_correction", _default_banding(saved))

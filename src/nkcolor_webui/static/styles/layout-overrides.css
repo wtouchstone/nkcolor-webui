@@ -81,7 +81,7 @@ aside.panel,.edit-rail{overflow-x:hidden;overflow-y:scroll;scrollbar-gutter:stab
 .dust-mode-polarity button{border-radius:0}
 .dust-mode-polarity button:first-child{border-radius:4px 0 0 4px}
 .dust-mode-polarity button:last-child{border-radius:0 4px 4px 0;margin-left:-1px}
-.dust-mode-polarity #dustModeDark.active{border-color:#4cc3ff;color:#7cd4ff;background:#162936}
+.dust-mode-polarity #dustModeDark.active,.dust-mode-polarity #dustBrushDark.active{border-color:#4cc3ff;color:#7cd4ff;background:#162936}
 .dust-kbd{display:inline-block;margin-left:4px;padding:1px 4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;line-height:1.2;color:var(--muted);background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.18);border-radius:3px;box-shadow:0 1px 0 rgba(0,0,0,0.5);vertical-align:middle}
 button.primary .dust-kbd{color:#1a1508;background:rgba(0,0,0,0.18);border-color:rgba(0,0,0,0.3);box-shadow:none}
 .dust-mode-size{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}

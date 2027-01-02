@@ -511,7 +511,7 @@ def test_dust_mode_feature_syncs_optical_dust_detect_without_fake_strokes():
       for (let i = 0; i < input.w * input.h * 4; i++) cleanImg.data[i] = 200;
       feat.active = true;
       feat._plan = {count: 1, cols: 1, tiles: [{index: 0, row: 0, col: 0}]};
-      feat._tileCache.set(0, {meta: input.meta, cleanImageData: cleanImg, densityU16: u16});
+      feat._tileCache.set(0, {meta: input.meta, cleanImageData: cleanImg, densityU16: u16, serverAutoMask: new Uint8Array(input.w * input.h).fill(1)});
       feat._current = {...feat._tileCache.get(0), mask: null, lightMask: null, darkMask: null};
       feat._recomputeTileHeal();
       const initialMaskHits = feat._current.mask ? feat._current.mask.reduce((a, b) => a + b, 0) : 0;
@@ -1484,11 +1484,12 @@ def test_export_uses_roll_dmax_and_matches_full_preview(tmp_path):
     finally:
         state.close()
 
-    # Check index.html defaults both optical detector dropdowns to ML v6.
+    # Check index.html has unified Dust removal dropdown with Optical (ML) and no ML/Heuristic selector.
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert "DustPatchNet v2" not in html
-    assert '<option value="ml" selected>ML v6</option>' in html
-    assert html.count('<option value="ml" selected>ML v6</option>') == 2
+    assert '<option value="optical">Optical (ML)</option>' in html
+    assert 'id="opticalDustModel"' not in html
+    assert 'id="dustModeModel"' not in html
 
 
 def test_closing_dust_dropdown_disables_brush():

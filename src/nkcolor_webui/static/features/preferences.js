@@ -28,7 +28,6 @@
       'curves',
       'color-balance',
       'lch',
-      'output',
     ]),
     quickActions: Object.freeze(['rotate-ccw', 'rotate-cw', 'auto-black']),
     // Edit settings that every newly scanned image starts with. The two
@@ -38,6 +37,9 @@
       bandingCorrection: true,
       ls5000BlackClip: false,
       ls5000ChannelMix: false,
+      lensCorrection: false,
+      autocrop: true,
+      autocropBuffer: 0,
     }),
     // Pre-calibration is experimental and off by default: the release is
     // "nikonscan but headless" (user direction, 2026-11-09).
@@ -52,7 +54,6 @@
     Object.freeze(['lch', 'LCH Editor']),
     Object.freeze(['basic-adjustments', 'HSL']),
     Object.freeze(['color-grading', 'Color grading']),
-    Object.freeze(['output', 'Output']),
   ]);
 
   const DEFAULT_QUICK_ACTIONS = Object.freeze([
@@ -132,6 +133,9 @@
       bandingCorrection: merged.defaults?.bandingCorrection !== false,
       ls5000BlackClip: merged.defaults?.ls5000BlackClip === true,
       ls5000ChannelMix: merged.defaults?.ls5000ChannelMix === true,
+      lensCorrection: merged.defaults?.lensCorrection === true,
+      autocrop: merged.defaults?.autocrop !== false,
+      autocropBuffer: normalizedLimit(merged.defaults?.autocropBuffer, 0, 0, 1000),
     };
     merged.experimental = {precalibration: merged.experimental?.precalibration === true};
     merged.hotkeys = normalizedHotkeys(merged.hotkeys, options.hotkeys || HOTKEY_CATALOG);
@@ -432,6 +436,15 @@
       if (elements.defaultLs5000ChannelMix) {
         elements.defaultLs5000ChannelMix.checked = this._preferences.defaults.ls5000ChannelMix;
       }
+      if (elements.defaultLensCorrection) {
+        elements.defaultLensCorrection.checked = this._preferences.defaults.lensCorrection;
+      }
+      if (elements.defaultAutocrop) {
+        elements.defaultAutocrop.checked = this._preferences.defaults.autocrop;
+      }
+      if (elements.defaultAutocropBuffer) {
+        elements.defaultAutocropBuffer.value = String(this._preferences.defaults.autocropBuffer);
+      }
       if (elements.experimentalPrecalibration) {
         elements.experimentalPrecalibration.checked = this._preferences.experimental.precalibration;
       }
@@ -582,6 +595,15 @@
           ls5000ChannelMix: this._elements.defaultLs5000ChannelMix
             ? this._elements.defaultLs5000ChannelMix.checked
             : this._preferences.defaults.ls5000ChannelMix,
+          lensCorrection: this._elements.defaultLensCorrection
+            ? this._elements.defaultLensCorrection.checked
+            : this._preferences.defaults.lensCorrection,
+          autocrop: this._elements.defaultAutocrop
+            ? this._elements.defaultAutocrop.checked
+            : this._preferences.defaults.autocrop,
+          autocropBuffer: this._elements.defaultAutocropBuffer
+            ? this._elements.defaultAutocropBuffer.value
+            : this._preferences.defaults.autocropBuffer,
         },
         experimental: {
           precalibration: this._elements.experimentalPrecalibration

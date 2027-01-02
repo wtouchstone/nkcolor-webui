@@ -62,7 +62,7 @@
       this.state = requireLifecycleObject(options.state, 'state');
       this.elements = requireLifecycleObject(options.elements, 'elements');
       for (const name of [
-        'levelOverlay', 'emptyPreview', 'viewLabel', 'timing', 'renderStatus',
+        'levelOverlay', 'emptyPreview', 'viewLabel', 'timing',
         'cms', 'highlightRecovery',
       ]) {
         requireLifecycleObject(this.elements[name], `elements.${name}`);
@@ -140,7 +140,7 @@
       this.elements.emptyPreview.style.display = 'flex';
       this.elements.viewLabel.textContent = 'No image';
       this.elements.timing.textContent = '';
-      this.elements.renderStatus.textContent = 'No capture is open.';
+      if (this.elements.renderStatus) this.elements.renderStatus.textContent = 'No capture is open.';
       this.setProcessing(false, '');
       if (typeof color.setInfraredAvailability === 'function') {
         color.setInfraredAvailability(false);

@@ -47,7 +47,7 @@ const clientBuild='2026-09-14-client-processing-3';
 const defaultScanQuarterTurns=apiModels.DEFAULT_SCAN_QUARTER_TURNS;
 const identity=()=>[[0,0],[1,1]];
 const hueIdentity=()=>[];
-const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],shadow_rolloff:false,analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:false,highlight_recovery_knee:0.90,inversion_balance:{nikon:true},banding_correction:preferences?.defaults?.bandingCorrection!==false,fringe_correction:false,ls5000_black:{clip:preferences?.defaults?.ls5000BlackClip===true,channel_mix:preferences?.defaults?.ls5000ChannelMix===true},enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',optical_dust_detect:false,optical_dust_model:'ml',dust_strokes:[],quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:true,autocrop_buffer:0,debug_crop:false}});
+const editDefaults=()=>({curves:{red:identity(),green:identity(),blue:identity()},matrix:[[1,0,0],[0,1,0],[0,0,1]],shadow_rolloff:false,analysis_rect:null,output:{curves:{master:identity(),red:identity(),green:identity(),blue:identity()},curve_gamma:{master:1,red:1,green:1,blue:1},brightness:0,contrast:0,balance:[0,0,0],temperature:0,luminance:0,saturation:0,vibrance:0,hue:0,lch:{lightness:identity(),chroma:identity(),hue:hueIdentity(),hue_offset:0},grading:{shadows:[0,0],midtones:[0,0],highlights:[0,0]}},grading_set:{shadows:false,midtones:false,highlights:false},cms:true,highlight_recovery:preferences?.defaults?.highlightRecovery===true,highlight_recovery_knee:0.90,inversion_balance:{nikon:true},banding_correction:preferences?.defaults?.bandingCorrection!==false,fringe_correction:preferences?.defaults?.lensCorrection===true,ls5000_black:{clip:preferences?.defaults?.ls5000BlackClip===true,channel_mix:preferences?.defaults?.ls5000ChannelMix===true},enhancement:{gem:0,roc:0,dee:{enabled:false,shadow:0,highlight:0,threshold:0}},infrared_dust:'off',optical_dust_detect:false,optical_dust_model:'ml',dust_strokes:[],quality:'display',geometry:{quarter_turns:0,flip_horizontal:false,flip_vertical:false,rotation:0,crop:[0,0,1,1],crop_modified:false,autocrop:preferences?.defaults?.autocrop!==false,autocrop_buffer:Number(preferences?.defaults?.autocropBuffer)||0,debug_crop:false}});
 const sharedStateSchema=apiModels.SHARED_STATE_SCHEMA;
 let preferences=JSON.parse(JSON.stringify(preferenceDefaults));
 const scannerDefaults={device:'',scanFolder:'',namePrefix:'Scan (',startingIndex:'1',nameDigits:'3',nameSuffix:')',film:'negative',format:'',dpi:'4000',previewDpi:'500',overscan:'0',fullWidth:false,samples:'1',superfine:false,irDustRemoval:'during_scan',dustQuality:'normal',opticalCaptureIr:false,scanOpticalDust:false,whiteBalance:'default',lockAe:false,meter:true,nikonMeter:true,focusMode:'default',focusX:'0.5',focusY:'0.5',focusPosition:'0',forceAutofocus:false,exposureR:'',exposureG:'',exposureB:'',lockPipeline:true,ejectAfterScan:false};
@@ -284,7 +284,7 @@ projectFeature=new ProjectFeature({
   notify:handleProjectFeature,
 }).bind();
 const preferencesFeature=new PreferencesFeature({
-  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),showHistogram:$('preferenceShowHistogram'),defaultHighlightRecovery:$('preferenceDefaultHighlightRecovery'),defaultBandingCorrection:$('preferenceDefaultBandingCorrection'),defaultLs5000BlackClip:$('preferenceDefaultLs5000BlackClip'),defaultLs5000ChannelMix:$('preferenceDefaultLs5000ChannelMix'),experimentalPrecalibration:$('preferenceExperimentalPrecalibration'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),histogram:$('editHistogram'),colorSection:$('colorSection'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[$('geometrySection'),$('colorSection'),document.querySelector('[data-control-module="output"]')]},
+  elements:{dialog:$('preferencesDialog'),fileMenu:$('fileMenu'),previewPixels:$('preferencePreviewPixels'),moduleList:$('preferenceModuleList'),quickList:$('preferenceQuickList'),openZoom:$('preferenceOpenZoom'),showHistogram:$('preferenceShowHistogram'),defaultHighlightRecovery:$('preferenceDefaultHighlightRecovery'),defaultBandingCorrection:$('preferenceDefaultBandingCorrection'),defaultLs5000BlackClip:$('preferenceDefaultLs5000BlackClip'),defaultLs5000ChannelMix:$('preferenceDefaultLs5000ChannelMix'),defaultLensCorrection:$('preferenceDefaultLensCorrection'),defaultAutocrop:$('preferenceDefaultAutocrop'),defaultAutocropBuffer:$('preferenceDefaultAutocropBuffer'),experimentalPrecalibration:$('preferenceExperimentalPrecalibration'),hotkeyList:$('preferenceHotkeyList'),saveButton:$('savePreferences'),openButtons:[$('preferencesButton')],editPanel:$('editPanel'),quickActionsHost:$('quickActions'),histogram:$('editHistogram'),moduleRoots:[...document.querySelectorAll('[data-control-module]')],topModuleRoots:[$('geometrySection'),$('quickTonesSection'),$('toneCurveSection'),$('colorBalanceSection'),$('basicAdjustmentsSection'),$('lchSection'),$('colorGradingSection')]},
   defaults:preferenceDefaults,
   modules:moduleCatalog,
   quickActionSpecs:[
@@ -370,7 +370,7 @@ forceClientProcessingControl.addEventListener('change',()=>{
   renderFrameLists(true);
   if(editorIsAvailable())void rebuildNikon();
 });
-function setRenderStatus(message){$('renderStatus').textContent=message}
+function setRenderStatus(message){const el=$('renderStatus');if(el)el.textContent=message}
 function curveIsIdentity(points){return points.length>=2&&points[0][0]===0&&points[0][1]===0&&points.at(-1)[0]===1&&points.at(-1)[1]===1&&points.every(point=>Math.abs(point[0]-point[1])<1e-12)}
 const {hueCurveIsIdentity}=globalThis.NkcolorHueCurve;
 // "Preview without Nikon color balance" in the Pre-calibration header
@@ -591,16 +591,15 @@ editHealFeature=new EditHealFeature({
   state,
   elements:{
     imageFrame:$('imageFrame'),
-    autoDetect:$('opticalAutoDetect'),
-    modelSelect:$('opticalDustModel'),
     brush:$('dustBrush'),
+    lightButton:$('dustBrushLight'),
+    darkButton:$('dustBrushDark'),
     eye:$('dustMaskEye'),
     undo:$('dustUndo'),
     clear:$('dustClear'),
     size:$('dustBrushSize'),
     sizeValue:$('dustBrushSizeValue'),
     strokeCount:$('dustStrokeCount'),
-    hint:$('dustBrushHint'),
     tools:$('dustHealTools'),
   },
   services:{
@@ -632,7 +631,6 @@ dustModeFeature=new DustModeFeature({
     counterText:$('dustModeCounter'),
     miniGrid:$('dustModeGrid'),
     autoDetectCheckbox:$('dustModeAutoDetect'),
-    modelSelect:$('dustModeModel'),
     lightButton:$('dustModeLight'),
     darkButton:$('dustModeDark'),
     contrastButton:$('dustModeContrast'),
@@ -1016,12 +1014,8 @@ shellFeature=new ShellFeature({
 function applyOpticalDustMlLabel(label){
   const text=typeof label==='string'?label.trim():'';
   if(!text)return;
-  for(const id of ['opticalDustModel','dustModeModel']){
-    const opt=$(id)?.querySelector?.('option[value="ml"]');
-    if(opt)opt.textContent=text;
-  }
-  const control=$('opticalDustModelControl');
-  if(control)control.title=`Choose ${text} optical dust detector (default) or heuristic detector.`;
+  const opt=$('editorDustRemoval')?.querySelector?.('option[value="optical"]');
+  if(opt)opt.textContent=`Optical (${text})`;
   dustModeFeature?.setMlLabel?.(text);
 }
 applicationStartup=new ApplicationStartupController({

@@ -259,16 +259,16 @@ def test_the_open_image_routes_resolve_the_measurement(monkeypatch):
 def test_the_lens_correction_tab_sits_between_inversion_and_color():
     html = (STATIC / "index.html").read_text()
     javascript = (STATIC / "app.js").read_text()
-    start, inversion, color = (html.index(f'id="{name}"') for name in
-                               ("lensCorrectionSection", "inversionSection", "colorSection"))
-    assert inversion < start < color
-    section = html[start:color]
+    start, inversion, tones = (html.index(f'id="{name}"') for name in
+                               ("lensCorrectionSection", "inversionSection", "quickTonesSection"))
+    assert inversion < start < tones
+    section = html[start:tones]
     assert "<summary>Lens correction</summary>" in section
     assert 'id="fringeCorrection" type="checkbox"' in section
     assert "<span>Color fringe correction</span>" in section
     assert 'id="fringeCorrectionStatus"' in section
     assert html.index("features/edit-lens-correction.js") < html.index('src="/static/app.js"')
-    assert "fringe_correction:false" in javascript
+    assert "fringe_correction:preferences?.defaults?.lensCorrection===true" in javascript
     saved = (STATIC / "features" / "saved-edit-state.js").read_text()
     assert saved.count("'fringe_correction'") == 2
 

@@ -52,7 +52,7 @@
         zoomIn: requireElement(elements.zoomIn, 'zoom in button'),
         zoomButtons: elementList(elements.zoomButtons, 'zoom preset button'),
         backgroundButtons: elementList(elements.backgroundButtons, 'background button'),
-        showOriginal: requireElement(elements.showOriginal, 'show original button'),
+        showOriginal: elements.showOriginal || null,
       });
 
       const components = options.components || {};
@@ -169,9 +169,11 @@
       this._listen(this.elements.viewer, 'gesturestart', this._handlers.gestureStart, {passive: false});
       this._listen(this.elements.viewer, 'gesturechange', this._handlers.gestureChange, {passive: false});
       this._listen(this.elements.viewer, 'gestureend', this._handlers.gestureEnd, {passive: false});
-      this._listen(this.elements.showOriginal, 'pointerdown', this._handlers.originalDown);
-      this._listen(this.elements.showOriginal, 'pointerup', this._handlers.originalUp);
-      this._listen(this.elements.showOriginal, 'pointerleave', this._handlers.originalLeave);
+      if (this.elements.showOriginal) {
+        this._listen(this.elements.showOriginal, 'pointerdown', this._handlers.originalDown);
+        this._listen(this.elements.showOriginal, 'pointerup', this._handlers.originalUp);
+        this._listen(this.elements.showOriginal, 'pointerleave', this._handlers.originalLeave);
+      }
       return true;
     }
 
